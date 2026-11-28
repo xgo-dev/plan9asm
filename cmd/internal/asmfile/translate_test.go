@@ -3,7 +3,10 @@ package asmfile
 import (
 	"go/token"
 	"go/types"
+	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -259,5 +262,77 @@ func TestLLVMArgsAndFrameSlotsForTupleInterfaceParam(t *testing.T) {
 	}
 	if nextOff != 16 {
 		t.Fatalf("nextOff mismatch: got=%d want=16", nextOff)
+	}
+}
+
+func TestTranslatePackageFileABI(t *testing.T) {
+	p := types.NewPackage("example", "example")
+	data := types.NewNamed(types.NewTypeName(token.NoPos, p, "Bytes", nil), types.NewSlice(types.Typ[types.Uint8]), nil)
+	param := types.NewVar(token.NoPos, p, "s", data)
+	result := types.NewVar(token.NoPos, p, "ret", types.Typ[types.Int])
+	p.Scope().Insert(types.NewFunc(token.NoPos, p, "Len", types.NewSignature(nil, types.NewTuple(param), types.NewTuple(result), false)))
+	p.Scope().Insert(types.NewFunc(token.NoPos, p, "Done", types.NewSignature(nil, nil, nil, false)))
+	pkg := plan9asm.GoPackage{Path: p.Path(), Types: p}
+	for _, tc := range []struct {
+		os, arch, triple, src, name, ret, ir string
+		args                                 []string
+	}{
+		{"linux", "386", "i686-unknown-linux-gnu", "TEXT ·Len(SB),4,$0-16\nMOVL s_len+4(FP), AX\nMOVL AX, ret+12(FP)\nRET", "Len", "i32", `extractvalue \{ ptr, i32, i32 \} %[^,\n]+, 1\b`, []string{"{ ptr, i32, i32 }"}},
+		{"linux", "amd64", "x86_64-unknown-linux-gnu", "TEXT ·Len(SB),4,$0-32\nMOVQ s_len+8(FP), AX\nMOVQ AX, ret+24(FP)\nRET", "Len", "i64", `extractvalue \{ ptr, i64, i64 \} %[^,\n]+, 1\b`, []string{"{ ptr, i64, i64 }"}},
+		{"js", "wasm", "wasm32-unknown-unknown", "#define FINISH RET\nTEXT ·Done(SB),4,$0-0\nFINISH", "Done", "void", `define i32 @example\.Done\(i32 %pc_b\)`, []string{}},
+	} {
+		t.Run(tc.arch, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "entry.s")
+			if err := os.WriteFile(path, []byte(tc.src+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			mod, funcs, err := TranslatePackageFile(pkg, types.SizesFor("gc", tc.arch), path, tc.os, tc.arch, tc.triple, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer mod.Dispose()
+			want := []FunctionInfo{{Symbol: "·" + tc.name, Resolved: "example." + tc.name, Args: tc.args, Ret: tc.ret}}
+			if !reflect.DeepEqual(funcs, want) {
+				t.Fatalf("metadata = %#v, want %#v", funcs, want)
+			}
+			if !regexp.MustCompile(tc.ir).MatchString(mod.String()) {
+				t.Fatalf("expected IR matching %q\n%s", tc.ir, mod.String())
+			}
+		})
+	}
+}
+
+func TestDefinedAggregateABI0Slots(t *testing.T) {
+	iface := types.NewInterfaceType(nil, nil).Complete()
+	for _, tc := range []struct {
+		name  string
+		repr  types.Type
+		words int
+	}{
+		{"String", types.Typ[types.String], 2},
+		{"Bytes", types.NewSlice(types.Typ[types.Byte]), 3},
+		{"Interface", iface, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defined := types.NewNamed(types.NewTypeName(token.NoPos, nil, tc.name, nil), tc.repr, nil)
+			for _, arch := range []string{"386", "amd64"} {
+				size := types.SizesFor("gc", arch)
+				for _, result := range []bool{false, true} {
+					layout := func(typ types.Type) ([]plan9asm.LLVMType, []plan9asm.FrameSlot, int64) {
+						t.Helper()
+						args, slots, end, err := llvmArgsAndFrameSlotsForTuple(types.NewTuple(types.NewVar(token.NoPos, nil, "v", typ)), arch, size, 0, result)
+						if err != nil {
+							t.Fatal(err)
+						}
+						return args, slots, end
+					}
+					args, slots, end := layout(defined)
+					wantArgs, wantSlots, wantEnd := layout(tc.repr)
+					if len(slots) != tc.words || end != wantEnd || !reflect.DeepEqual(slots, wantSlots) || !reflect.DeepEqual(args, wantArgs) {
+						t.Errorf("%s result=%v: defined type layout (%v, %v, %d), underlying type layout (%v, %v, %d)", arch, result, args, slots, end, wantArgs, wantSlots, wantEnd)
+					}
+				}
+			}
+		})
 	}
 }

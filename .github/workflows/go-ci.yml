@@ -213,10 +213,6 @@ jobs:
           chmod +x scripts/check-stdlib-corpus.sh
           scripts/check-stdlib-corpus.sh
 
-      - name: Verify plan9asmll standard library objects
-        if: matrix.os == 'ubuntu-latest' && matrix.go-version == '1.27.x'
-        run: scripts/check-plan9asmll-stdlib.sh
-
       - name: Official Go assembler coverage regression
         shell: bash
         run: |
@@ -413,8 +409,8 @@ jobs:
         run: |
           set -euo pipefail
           go test -coverpkg=./... ./... -coverprofile=coverage-windows-root.out
-          (cd cmd/plan9asm && go test ./... -coverprofile=../../coverage-windows-plan9asm.out)
-          (cd cmd/plan9asmll && go test ./... -coverprofile=../../coverage-windows-plan9asmll.out)
+          (cd cmd/plan9asm && go test -coverpkg=./...,github.com/xgo-dev/plan9asm/cmd/internal/asmfile ./... -coverprofile=../../coverage-windows-plan9asm.out)
+          (cd cmd/plan9asmll && go test -coverpkg=./...,github.com/xgo-dev/plan9asm/cmd/internal/asmfile ./... -coverprofile=../../coverage-windows-plan9asmll.out)
 
       - name: Go test (Windows)
         if: runner.os == 'Windows' && matrix.go-version != '1.27.x'
@@ -552,21 +548,26 @@ jobs:
 
       - name: Go test with coverage (cmd/plan9asm)
         run: |
-          go test ./... -coverprofile=coverage-plan9asm.out
+          go test -coverpkg=./...,github.com/xgo-dev/plan9asm/cmd/internal/asmfile ./... -coverprofile=coverage-plan9asm.out
           go tool cover -func=coverage-plan9asm.out | tail -n 1
         working-directory: cmd/plan9asm
 
       - name: Go test with coverage (cmd/plan9asmll)
         run: |
-          go test ./... -coverprofile=coverage-plan9asmll.out
+          go test -coverpkg=./...,github.com/xgo-dev/plan9asm/cmd/internal/asmfile ./... -coverprofile=coverage-plan9asmll.out
           go tool cover -func=coverage-plan9asmll.out | tail -n 1
         working-directory: cmd/plan9asmll
+
+      - name: Verify plan9asmll standard library objects and collect driver coverage
+        env:
+          PLAN9ASMLL_COVERPROFILE: coverage-stdlib-driver.out
+        run: scripts/check-plan9asmll-stdlib.sh
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7
         with:
           use_oidc: true
-          files: ./coverage-root.out
+          files: ./coverage-root.out,./coverage-stdlib-driver.out,./cmd/plan9asm/coverage-plan9asm.out,./cmd/plan9asmll/coverage-plan9asmll.out
           disable_search: true
           flags: unittests
           name: ubuntu-go1.27

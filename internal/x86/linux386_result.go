@@ -18,30 +18,28 @@ func linux386SeekOutput(instrs []asm.Instr, branch int, resultBytes map[int64]bo
 	rhs := cmp.Args[1]
 	isZeroCmp := cmp.Op == "CMPL" && rhs.Kind == asm.OpImm && rhs.ImmRaw == "" && rhs.Imm == 0 ||
 		cmp.Op == "TESTL" && rhs.Kind == asm.OpReg && rhs.Reg == asm.AX
-	isErrnoBoundCmp := cmp.Op == "CMPL" && rhs.Kind == asm.OpImm && rhs.ImmRaw == "" && uint32(rhs.Imm) == 0xfffff001
-	if !isZeroCmp && !isErrnoBoundCmp {
-		return
-	}
+	immCmp := cmp.Op == "CMPL" && rhs.Kind == asm.OpImm && rhs.ImmRaw == ""
+	// Signed -4095 is the first error in unsigned order. Equality with
+	// that value must follow the failure edge.
+	const firstErrno = 0xfffff001
+	strictBound := immCmp && uint32(rhs.Imm) == firstErrno
+	inclusiveBound := immCmp && uint32(rhs.Imm) == firstErrno-1
+	var valid bool
 	switch instrs[branch].Op {
 	case "JE", "JEQ", "JZ":
-		if !isZeroCmp {
-			return
-		}
-		successTaken = true
+		successTaken, valid = true, isZeroCmp
 	case "JNE", "JNZ":
-		if !isZeroCmp {
-			return
-		}
-	case "JLS", "JBE", "JNA", "JLO", "JB", "JNAE", "JC", "JCS":
-		if !isErrnoBoundCmp {
-			return
-		}
-		successTaken = true
-	case "JHI", "JA", "JNBE", "JHS", "JAE", "JNB", "JNC", "JCC":
-		if !isErrnoBoundCmp {
-			return
-		}
-	default:
+		valid = isZeroCmp
+	case "JLO", "JB", "JNAE", "JC", "JCS":
+		successTaken, valid = true, strictBound
+	case "JHS", "JAE", "JNB", "JNC", "JCC":
+		valid = strictBound
+	case "JLS", "JBE", "JNA":
+		successTaken, valid = true, inclusiveBound
+	case "JHI", "JA", "JNBE":
+		valid = inclusiveBound
+	}
+	if !valid {
 		return
 	}
 	if trap.Op != "INT" || len(trap.Args) != 1 || trap.Args[0].Kind != asm.OpImm || trap.Args[0].ImmRaw != "" || trap.Args[0].Imm != 0x80 {

@@ -3,7 +3,13 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-go build -C "$root/cmd/plan9asmll" -o "$tmp/plan9asmll" .
+build_flags=(-C "$root/cmd/plan9asmll")
+if [[ -n ${PLAN9ASMLL_COVERPROFILE:-} ]]; then
+  export GOCOVERDIR="$tmp/coverage"
+  mkdir -p "$GOCOVERDIR"
+  build_flags+=(-cover -coverpkg=.,github.com/xgo-dev/plan9asm/cmd/internal/asmfile)
+fi
+go build "${build_flags[@]}" -o "$tmp/plan9asmll" .
 args=(-patterns std -targets linux/386,linux/amd64,linux/arm,linux/arm64,js/wasm -out "$tmp/objects" -repo-root "$root" -strict-load)
 CGO_ENABLED=0 "$tmp/plan9asmll" "${args[@]}" -list-only >"$tmp/tasks.json"
 CGO_ENABLED=0 "$tmp/plan9asmll" "${args[@]}" -compile -keep-obj
@@ -24,3 +30,10 @@ for target in targets:
             sys.exit(f"missing or empty object: {obj}")
     print(f'{target["target"]}: {len(outputs)} nonempty objects')
 PY
+if [[ -n ${PLAN9ASMLL_COVERPROFILE:-} ]]; then
+  go tool covdata textfmt -pkg=github.com/xgo-dev/plan9asm/cmd/internal/asmfile -i="$GOCOVERDIR" -o="$PLAN9ASMLL_COVERPROFILE"
+  if ! awk '/\/cmd\/internal\/asmfile\/translate\.go:/ && $NF > 0 { hit=1 } END { exit !hit }' "$PLAN9ASMLL_COVERPROFILE"; then
+    echo "missing executed asmfile translation counters in $PLAN9ASMLL_COVERPROFILE" >&2
+    exit 1
+  fi
+fi

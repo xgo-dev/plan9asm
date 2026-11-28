@@ -321,8 +321,12 @@ func TestGoModule386SyscallResultOnSuccess(t *testing.T) {
 	}{
 		{"zero-taken", setup + trap + "CMPL AX, $0\nJE done\n" + failure + "done:\nRET", true},
 		{"zero-fallthrough", setup + trap + "TESTL AX, AX\nJNE fail\nRET\nfail:\n" + failure + "RET", true},
-		{"errno-bound-taken", setup + trap + "CMPL AX, $0xfffff001\nJLS done\n" + failure + "done:\nRET", true},
-		{"errno-bound-fallthrough", setup + trap + "CMPL AX, $0xfffff001\nJHI fail\nRET\nfail:\n" + failure + "RET", true},
+		{"below-first-errno", setup + trap + "CMPL AX, $0xfffff001\nJCS done\n" + failure + "done:\nRET", true},
+		{"at-or-above-first-errno", setup + trap + "CMPL AX, $0xfffff001\nJCC fail\nRET\nfail:\n" + failure + "RET", true},
+		{"at-last-nonerror", setup + trap + "CMPL AX, $0xfffff000\nJLS done\n" + failure + "done:\nRET", true},
+		{"above-last-nonerror", setup + trap + "CMPL AX, $0xfffff000\nJHI fail\nRET\nfail:\n" + failure + "RET", true},
+		{"equality-can-be-error-taken", setup + trap + "CMPL AX, $0xfffff001\nJLS done\n" + failure + "done:\nRET", false},
+		{"equality-can-be-error-fallthrough", setup + trap + "CMPL AX, $0xfffff001\nJHI fail\nRET\nfail:\n" + failure + "RET", false},
 		{"error-can-return", setup + trap + "RET", false},
 		{"other-syscall", setup + "MOVL $20, AX\n" + trap + "CMPL AX, $0\nJE done\n" + failure + "done:\nRET", false},
 		{"subreg-clobber-AL", setup + "MOVL $20, AL\n" + trap + "CMPL AX, $0\nJE done\n" + failure + "done:\nRET", false},
@@ -335,7 +339,10 @@ func TestGoModule386SyscallResultOnSuccess(t *testing.T) {
 				defer tr.Module.Dispose()
 			}
 			if (err == nil) != tc.want {
-				t.Fatalf("accepted=%t, err=%v", tc.want, err)
+				t.Fatalf("accepted=%t, want %t, err=%v", err == nil, tc.want, err)
+			}
+			if !tc.want && !strings.Contains(err.Error(), "uninitialized result byte") {
+				t.Fatalf("expected missing result initialization, got %v", err)
 			}
 		})
 	}

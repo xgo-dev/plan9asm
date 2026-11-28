@@ -573,7 +573,7 @@ func llvmArgsAndFrameSlotsForTuple(tup *types.Tuple, goarch string, sz types.Siz
 			continue
 		}
 
-		switch u := unaliasType(t).(type) {
+		switch u := t.Underlying().(type) {
 		case *types.Basic:
 			if u.Kind() == types.String {
 				if flattenAgg {
