@@ -330,6 +330,12 @@ func compileAndRunRuntimeTestWithCompiler(t *testing.T, llc string, compiler []s
 
 func compileAndRunRuntimeTestWithCompilerOutput(t *testing.T, llc string, compiler []string, name, triple, ll, mainC string, runPrefix []string) string {
 	t.Helper()
+	exePath := compileRuntimeTestExecutable(t, llc, compiler, name, triple, ll, mainC)
+	return runRuntimeTestExecutable(t, exePath, runPrefix)
+}
+
+func compileRuntimeTestExecutable(t *testing.T, llc string, compiler []string, name, triple, ll, mainC string) string {
+	t.Helper()
 	if len(compiler) == 0 {
 		t.Fatal("empty compiler command")
 	}
@@ -361,7 +367,11 @@ func compileAndRunRuntimeTestWithCompilerOutput(t *testing.T, llc string, compil
 	if out, err := compilerCmd.CombinedOutput(); err != nil {
 		t.Fatalf("compile/link with %s failed: %v\n%s", compiler[0], err, string(out))
 	}
+	return exePath
+}
 
+func runRuntimeTestExecutable(t *testing.T, exePath string, runPrefix []string) string {
+	t.Helper()
 	runArgs := append(append([]string(nil), runPrefix...), exePath)
 	runCmd := exec.Command(runArgs[0], runArgs[1:]...)
 	out, err := runCmd.CombinedOutput()

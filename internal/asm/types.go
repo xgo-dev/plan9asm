@@ -1101,6 +1101,9 @@ func ParseMem(s string) (MemRef, bool) {
 	}
 	baseStr := strings.TrimSpace(rest[1:j])
 	rest = strings.TrimSpace(rest[j+1:])
+	isZVector := func(r Reg) bool {
+		return strings.HasPrefix(string(r), "Z") && strings.Contains(string(r), ".")
+	}
 	// Go's x86 assembler permits a static-base symbol followed by an index,
 	// for example masks<>(SB)(BX*8). Keep the symbol as the address base and
 	// let the architecture lowering add the scaled register index.
@@ -1141,6 +1144,9 @@ func ParseMem(s string) (MemRef, bool) {
 			base2 := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(rest, "("), ")"))
 			if br, ok := ParseReg(base2); ok {
 				if idx, ext, scale, idxOK := parseIndexScale(baseStr); idxOK {
+					if isZVector(br) && isZVector(idx) && strings.Contains(baseStr, "*") {
+						return MemRef{}, false
+					}
 					return MemRef{Base: br, Index: idx, IndexExt: ext, Scale: scale}, true
 				}
 			}
@@ -1225,6 +1231,14 @@ func ParseMem(s string) (MemRef, bool) {
 	idx, ext, scale, ok := parseIndexScale(inner)
 	if !ok {
 		return MemRef{}, false
+	}
+	// SVE vector address generation uses (index)(base) even when the
+	// index has no shift or extension.
+	if isZVector(base) && isZVector(idx) {
+		if offPart != "" || !strings.EqualFold(inner, string(idx)) {
+			return MemRef{}, false
+		}
+		mem.Base, idx = idx, base
 	}
 	mem.Index = idx
 	mem.IndexExt = ext

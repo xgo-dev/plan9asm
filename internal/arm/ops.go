@@ -877,7 +877,7 @@ func parseARMFloatDollar(sym string) (float64, bool) {
 	if fv, err := strconv.ParseFloat(s, 64); err == nil {
 		return fv, true
 	}
-	return 0, false
+	return asm.ParseImmFloatExpr(s)
 }
 
 func (c *armCtx) lowerARMDeclarativeFP(spec asm.OpSpec, cond string, ins asm.Instr) error {
@@ -1121,7 +1121,7 @@ func (c *armCtx) lowerARMMOVFOrD(op, cond string, postInc bool, ins asm.Instr) e
 		bits = 32
 	}
 	src, dst := ins.Args[0], ins.Args[1]
-	if cond != "" && (dst.Kind == asm.OpMem || dst.Kind == asm.OpSym || dst.Kind == asm.OpFP) {
+	if cond != "" && (armMoveReadsMemory(src) || dst.Kind == asm.OpMem || dst.Kind == asm.OpSym || dst.Kind == asm.OpFP) {
 		return c.emitConditionalEffect(cond, func() error {
 			return c.lowerARMMOVFOrD(op, "", postInc, ins)
 		})

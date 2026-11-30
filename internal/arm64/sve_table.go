@@ -23,6 +23,78 @@ var arm64SVESpecs = []asm.OpSpec{
 	{Op: "SYSL", Family: asm.FamilySystem, Effect: asm.EffectWriteOnly, LLVMOp: "sys"},
 	{Op: "TLBI", Family: asm.FamilySystem, Effect: asm.EffectReadOnly, LLVMOp: "sys"},
 
+	// Interleaved structure loads and stores.
+	{Op: "ZLD2B", Family: asm.FamilyMove, Width: 8, SubOp: 2, Effect: asm.EffectWriteOnly, LLVMOp: "sve_struct"},
+	{Op: "ZLD2H", Family: asm.FamilyMove, Width: 16, SubOp: 2, Effect: asm.EffectWriteOnly, LLVMOp: "sve_struct"},
+	{Op: "ZLD2W", Family: asm.FamilyMove, Width: 32, SubOp: 2, Effect: asm.EffectWriteOnly, LLVMOp: "sve_struct"},
+	{Op: "ZLD2D", Family: asm.FamilyMove, Width: 64, SubOp: 2, Effect: asm.EffectWriteOnly, LLVMOp: "sve_struct"},
+	{Op: "ZLD2Q", Family: asm.FamilyMove, Width: 128, SubOp: 2, Effect: asm.EffectWriteOnly, LLVMOp: "sve_struct"},
+	{Op: "ZLD3B", Family: asm.FamilyMove, Width: 8, SubOp: 3, Effect: asm.EffectWriteOnly, LLVMOp: "sve_struct"},
+	{Op: "ZLD3H", Family: asm.FamilyMove, Width: 16, SubOp: 3, Effect: asm.EffectWriteOnly, LLVMOp: "sve_struct"},
+	{Op: "ZLD3W", Family: asm.FamilyMove, Width: 32, SubOp: 3, Effect: asm.EffectWriteOnly, LLVMOp: "sve_struct"},
+	{Op: "ZLD3D", Family: asm.FamilyMove, Width: 64, SubOp: 3, Effect: asm.EffectWriteOnly, LLVMOp: "sve_struct"},
+	{Op: "ZLD3Q", Family: asm.FamilyMove, Width: 128, SubOp: 3, Effect: asm.EffectWriteOnly, LLVMOp: "sve_struct"},
+	{Op: "ZLD4B", Family: asm.FamilyMove, Width: 8, SubOp: 4, Effect: asm.EffectWriteOnly, LLVMOp: "sve_struct"},
+	{Op: "ZLD4H", Family: asm.FamilyMove, Width: 16, SubOp: 4, Effect: asm.EffectWriteOnly, LLVMOp: "sve_struct"},
+	{Op: "ZLD4W", Family: asm.FamilyMove, Width: 32, SubOp: 4, Effect: asm.EffectWriteOnly, LLVMOp: "sve_struct"},
+	{Op: "ZLD4D", Family: asm.FamilyMove, Width: 64, SubOp: 4, Effect: asm.EffectWriteOnly, LLVMOp: "sve_struct"},
+	{Op: "ZLD4Q", Family: asm.FamilyMove, Width: 128, SubOp: 4, Effect: asm.EffectWriteOnly, LLVMOp: "sve_struct"},
+	{Op: "ZST2B", Family: asm.FamilyMove, Width: 8, SubOp: 2, Effect: asm.EffectReadOnly, LLVMOp: "sve_struct"},
+	{Op: "ZST2H", Family: asm.FamilyMove, Width: 16, SubOp: 2, Effect: asm.EffectReadOnly, LLVMOp: "sve_struct"},
+	{Op: "ZST2W", Family: asm.FamilyMove, Width: 32, SubOp: 2, Effect: asm.EffectReadOnly, LLVMOp: "sve_struct"},
+	{Op: "ZST2D", Family: asm.FamilyMove, Width: 64, SubOp: 2, Effect: asm.EffectReadOnly, LLVMOp: "sve_struct"},
+	{Op: "ZST2Q", Family: asm.FamilyMove, Width: 128, SubOp: 2, Effect: asm.EffectReadOnly, LLVMOp: "sve_struct"},
+	{Op: "ZST3B", Family: asm.FamilyMove, Width: 8, SubOp: 3, Effect: asm.EffectReadOnly, LLVMOp: "sve_struct"},
+	{Op: "ZST3H", Family: asm.FamilyMove, Width: 16, SubOp: 3, Effect: asm.EffectReadOnly, LLVMOp: "sve_struct"},
+	{Op: "ZST3W", Family: asm.FamilyMove, Width: 32, SubOp: 3, Effect: asm.EffectReadOnly, LLVMOp: "sve_struct"},
+	{Op: "ZST3D", Family: asm.FamilyMove, Width: 64, SubOp: 3, Effect: asm.EffectReadOnly, LLVMOp: "sve_struct"},
+	{Op: "ZST3Q", Family: asm.FamilyMove, Width: 128, SubOp: 3, Effect: asm.EffectReadOnly, LLVMOp: "sve_struct"},
+	{Op: "ZST4B", Family: asm.FamilyMove, Width: 8, SubOp: 4, Effect: asm.EffectReadOnly, LLVMOp: "sve_struct"},
+	{Op: "ZST4H", Family: asm.FamilyMove, Width: 16, SubOp: 4, Effect: asm.EffectReadOnly, LLVMOp: "sve_struct"},
+	{Op: "ZST4W", Family: asm.FamilyMove, Width: 32, SubOp: 4, Effect: asm.EffectReadOnly, LLVMOp: "sve_struct"},
+	{Op: "ZST4D", Family: asm.FamilyMove, Width: 64, SubOp: 4, Effect: asm.EffectReadOnly, LLVMOp: "sve_struct"},
+	{Op: "ZST4Q", Family: asm.FamilyMove, Width: 128, SubOp: 4, Effect: asm.EffectReadOnly, LLVMOp: "sve_struct"},
+
+	// Scalable index and register permutations.
+	// FFR-updating loads and fixed-block replication.
+	{Op: "ZLDFF1B", Family: asm.FamilyMove, Width: 8, SubOp: sveFirstFault, Effect: asm.EffectWriteOnly, LLVMOp: "sve_special_load"},
+	{Op: "ZLDFF1H", Family: asm.FamilyMove, Width: 16, SubOp: sveFirstFault, Effect: asm.EffectWriteOnly, LLVMOp: "sve_special_load"},
+	{Op: "ZLDFF1W", Family: asm.FamilyMove, Width: 32, SubOp: sveFirstFault, Effect: asm.EffectWriteOnly, LLVMOp: "sve_special_load"},
+	{Op: "ZLDFF1D", Family: asm.FamilyMove, Width: 64, SubOp: sveFirstFault, Effect: asm.EffectWriteOnly, LLVMOp: "sve_special_load"},
+	{Op: "ZLDFF1SB", Family: asm.FamilyMove, Width: 8, SubOp: sveFirstFault, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "sve_special_load"},
+	{Op: "ZLDFF1SH", Family: asm.FamilyMove, Width: 16, SubOp: sveFirstFault, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "sve_special_load"},
+	{Op: "ZLDFF1SW", Family: asm.FamilyMove, Width: 32, SubOp: sveFirstFault, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "sve_special_load"},
+	{Op: "ZLDNF1B", Family: asm.FamilyMove, Width: 8, SubOp: sveNonFault, Effect: asm.EffectWriteOnly, LLVMOp: "sve_special_load"},
+	{Op: "ZLDNF1H", Family: asm.FamilyMove, Width: 16, SubOp: sveNonFault, Effect: asm.EffectWriteOnly, LLVMOp: "sve_special_load"},
+	{Op: "ZLDNF1W", Family: asm.FamilyMove, Width: 32, SubOp: sveNonFault, Effect: asm.EffectWriteOnly, LLVMOp: "sve_special_load"},
+	{Op: "ZLDNF1D", Family: asm.FamilyMove, Width: 64, SubOp: sveNonFault, Effect: asm.EffectWriteOnly, LLVMOp: "sve_special_load"},
+	{Op: "ZLDNF1SB", Family: asm.FamilyMove, Width: 8, SubOp: sveNonFault, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "sve_special_load"},
+	{Op: "ZLDNF1SH", Family: asm.FamilyMove, Width: 16, SubOp: sveNonFault, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "sve_special_load"},
+	{Op: "ZLDNF1SW", Family: asm.FamilyMove, Width: 32, SubOp: sveNonFault, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "sve_special_load"},
+	{Op: "ZLD1RQB", Family: asm.FamilyMove, Width: 8, SubOp: sveReplicateQuad, Effect: asm.EffectWriteOnly, LLVMOp: "sve_special_load"},
+	{Op: "ZLD1RQH", Family: asm.FamilyMove, Width: 16, SubOp: sveReplicateQuad, Effect: asm.EffectWriteOnly, LLVMOp: "sve_special_load"},
+	{Op: "ZLD1RQW", Family: asm.FamilyMove, Width: 32, SubOp: sveReplicateQuad, Effect: asm.EffectWriteOnly, LLVMOp: "sve_special_load"},
+	{Op: "ZLD1RQD", Family: asm.FamilyMove, Width: 64, SubOp: sveReplicateQuad, Effect: asm.EffectWriteOnly, LLVMOp: "sve_special_load"},
+	{Op: "ZLD1ROB", Family: asm.FamilyMove, Width: 8, SubOp: sveReplicateOcta, Effect: asm.EffectWriteOnly, LLVMOp: "sve_special_load"},
+	{Op: "ZLD1ROH", Family: asm.FamilyMove, Width: 16, SubOp: sveReplicateOcta, Effect: asm.EffectWriteOnly, LLVMOp: "sve_special_load"},
+	{Op: "ZLD1ROW", Family: asm.FamilyMove, Width: 32, SubOp: sveReplicateOcta, Effect: asm.EffectWriteOnly, LLVMOp: "sve_special_load"},
+	{Op: "ZLD1ROD", Family: asm.FamilyMove, Width: 64, SubOp: sveReplicateOcta, Effect: asm.EffectWriteOnly, LLVMOp: "sve_special_load"},
+
+	{Op: "ZINDEX", Family: asm.FamilyVecBinOp, Effect: asm.EffectWriteOnly, LLVMOp: "sve_index"},
+	{Op: "ZINDEXW", Family: asm.FamilyVecBinOp, Effect: asm.EffectWriteOnly, LLVMOp: "sve_index"},
+	{Op: "ZADR", Family: asm.FamilyVecBinOp, Effect: asm.EffectWriteOnly, LLVMOp: "sve_addr"},
+	{Op: "ZPMOV", Family: asm.FamilyMove, Effect: asm.EffectReadWrite, LLVMOp: "sve_pmov"},
+	{Op: "ZZIP1", Family: asm.FamilyVecShuffle, Effect: asm.EffectWriteOnly, LLVMOp: "sve_permute"},
+	{Op: "ZZIP2", Family: asm.FamilyVecShuffle, Effect: asm.EffectWriteOnly, LLVMOp: "sve_permute"},
+	{Op: "ZUZP1", Family: asm.FamilyVecShuffle, Effect: asm.EffectWriteOnly, LLVMOp: "sve_permute"},
+	{Op: "ZUZP2", Family: asm.FamilyVecShuffle, Effect: asm.EffectWriteOnly, LLVMOp: "sve_permute"},
+	{Op: "ZTRN1", Family: asm.FamilyVecShuffle, Effect: asm.EffectWriteOnly, LLVMOp: "sve_permute"},
+	{Op: "ZTRN2", Family: asm.FamilyVecShuffle, Effect: asm.EffectWriteOnly, LLVMOp: "sve_permute"},
+	{Op: "ZZIPQ1", Family: asm.FamilyVecShuffle, Effect: asm.EffectWriteOnly, LLVMOp: "sve_permute"},
+	{Op: "ZZIPQ2", Family: asm.FamilyVecShuffle, Effect: asm.EffectWriteOnly, LLVMOp: "sve_permute"},
+	{Op: "ZUZPQ1", Family: asm.FamilyVecShuffle, Effect: asm.EffectWriteOnly, LLVMOp: "sve_permute"},
+	{Op: "ZUZPQ2", Family: asm.FamilyVecShuffle, Effect: asm.EffectWriteOnly, LLVMOp: "sve_permute"},
+
 	// 2. Scalable SVE scalar VL/PL arithmetic & loop termination (11)
 	{Op: "ADDPL", Family: asm.FamilyALU, Effect: asm.EffectWriteOnly, LLVMOp: "sve_scalar"},
 	{Op: "ADDVL", Family: asm.FamilyALU, Effect: asm.EffectWriteOnly, LLVMOp: "sve_scalar"},
@@ -51,6 +123,7 @@ var arm64SVESpecs = []asm.OpSpec{
 	{Op: "PBRKPAS", Family: asm.FamilyMask, Effect: asm.EffectWriteOnly, Flags: asm.FlagsWrite, LLVMOp: "sve_pred"},
 	{Op: "PBRKPB", Family: asm.FamilyMask, Effect: asm.EffectWriteOnly, LLVMOp: "sve_pred"},
 	{Op: "PBRKPBS", Family: asm.FamilyMask, Effect: asm.EffectWriteOnly, Flags: asm.FlagsWrite, LLVMOp: "sve_pred"},
+	{Op: "PPEXT", Family: asm.FamilyMask, Effect: asm.EffectWriteOnly, LLVMOp: "sve_pred"},
 	{Op: "PCNTP", Family: asm.FamilyMask, Effect: asm.EffectWriteOnly, LLVMOp: "sve_pred"},
 	{Op: "PDECP", Family: asm.FamilyMask, Effect: asm.EffectWriteOnly, LLVMOp: "sve_pred"},
 	{Op: "PEOR", Family: asm.FamilyMask, Effect: asm.EffectWriteOnly, LLVMOp: "sve_pred"},
@@ -82,6 +155,9 @@ var arm64SVESpecs = []asm.OpSpec{
 	{Op: "PSQINCP", Family: asm.FamilyMask, Effect: asm.EffectWriteOnly, LLVMOp: "sve_pred"},
 	{Op: "PSQINCPW", Family: asm.FamilyMask, Effect: asm.EffectWriteOnly, LLVMOp: "sve_pred"},
 	{Op: "PSTR", Family: asm.FamilyMask, Effect: asm.EffectReadOnly, LLVMOp: "sve_pred"},
+	{Op: "PPFIRST", Family: asm.FamilyMask, Effect: asm.EffectReadWrite, Flags: asm.FlagsWrite, LLVMOp: "sve_pred_iter"},
+	{Op: "PPNEXT", Family: asm.FamilyMask, Effect: asm.EffectReadWrite, Flags: asm.FlagsWrite, LLVMOp: "sve_pred_iter"},
+	{Op: "PSEL", Family: asm.FamilyMask, Effect: asm.EffectWriteOnly, LLVMOp: "sve_pred_select"},
 	{Op: "PTRN1", Family: asm.FamilyMask, Effect: asm.EffectWriteOnly, LLVMOp: "sve_pred"},
 	{Op: "PTRN2", Family: asm.FamilyMask, Effect: asm.EffectWriteOnly, LLVMOp: "sve_pred"},
 	{Op: "PUQDECP", Family: asm.FamilyMask, Effect: asm.EffectWriteOnly, LLVMOp: "sve_pred"},
@@ -104,6 +180,8 @@ var arm64SVESpecs = []asm.OpSpec{
 	{Op: "PWHILELOW", Family: asm.FamilyMask, Effect: asm.EffectWriteOnly, Flags: asm.FlagsWrite, LLVMOp: "sve_pred"},
 	{Op: "PWHILELS", Family: asm.FamilyMask, Effect: asm.EffectWriteOnly, Flags: asm.FlagsWrite, LLVMOp: "sve_pred"},
 	{Op: "PWHILELSW", Family: asm.FamilyMask, Effect: asm.EffectWriteOnly, Flags: asm.FlagsWrite, LLVMOp: "sve_pred"},
+	{Op: "PWHILERW", Family: asm.FamilyMask, Effect: asm.EffectWriteOnly, Flags: asm.FlagsWrite, LLVMOp: "sve_pred"},
+	{Op: "PWHILEWR", Family: asm.FamilyMask, Effect: asm.EffectWriteOnly, Flags: asm.FlagsWrite, LLVMOp: "sve_pred"},
 	{Op: "PWHILELT", Family: asm.FamilyMask, Effect: asm.EffectWriteOnly, Flags: asm.FlagsWrite, LLVMOp: "sve_pred"},
 	{Op: "PWHILELTW", Family: asm.FamilyMask, Effect: asm.EffectWriteOnly, Flags: asm.FlagsWrite, LLVMOp: "sve_pred"},
 	{Op: "SETFFR", Family: asm.FamilyMask, Effect: asm.EffectWriteOnly, LLVMOp: "sve_pred"},
@@ -113,6 +191,7 @@ var arm64SVESpecs = []asm.OpSpec{
 
 	// 4. Scalable SVE memory loads, stores & prefetches (35)
 	{Op: "ZLD1B", Family: asm.FamilyMove, Effect: asm.EffectWriteOnly, LLVMOp: "sve_mem"},
+	{Op: "ZLD1Q", Family: asm.FamilyMove, Effect: asm.EffectWriteOnly, LLVMOp: "sve_quad_mem"},
 	{Op: "ZLD1D", Family: asm.FamilyMove, Effect: asm.EffectWriteOnly, LLVMOp: "sve_mem"},
 	{Op: "ZLD1H", Family: asm.FamilyMove, Effect: asm.EffectWriteOnly, LLVMOp: "sve_mem"},
 	{Op: "ZLD1RB", Family: asm.FamilyMove, Effect: asm.EffectWriteOnly, LLVMOp: "sve_mem"},
@@ -139,6 +218,7 @@ var arm64SVESpecs = []asm.OpSpec{
 	{Op: "ZPRFH", Family: asm.FamilyMove, Effect: asm.EffectReadOnly, LLVMOp: "sve_mem"},
 	{Op: "ZPRFW", Family: asm.FamilyMove, Effect: asm.EffectReadOnly, LLVMOp: "sve_mem"},
 	{Op: "ZST1B", Family: asm.FamilyMove, Effect: asm.EffectReadOnly, LLVMOp: "sve_mem"},
+	{Op: "ZST1Q", Family: asm.FamilyMove, Effect: asm.EffectReadOnly, LLVMOp: "sve_quad_mem"},
 	{Op: "ZST1D", Family: asm.FamilyMove, Effect: asm.EffectReadOnly, LLVMOp: "sve_mem"},
 	{Op: "ZST1H", Family: asm.FamilyMove, Effect: asm.EffectReadOnly, LLVMOp: "sve_mem"},
 	{Op: "ZST1W", Family: asm.FamilyMove, Effect: asm.EffectReadOnly, LLVMOp: "sve_mem"},
@@ -150,6 +230,8 @@ var arm64SVESpecs = []asm.OpSpec{
 
 	// 5. Scalable SVE vector compares (19)
 	{Op: "ZCMPEQ", Family: asm.FamilyCompare, Effect: asm.EffectWriteOnly, Flags: asm.FlagsWrite, LLVMOp: "sve_cmp"},
+	{Op: "ZMATCH", Family: asm.FamilyCompare, Effect: asm.EffectWriteOnly, Flags: asm.FlagsWrite, LLVMOp: "sve_match"},
+	{Op: "ZNMATCH", Family: asm.FamilyCompare, Effect: asm.EffectWriteOnly, Flags: asm.FlagsWrite, LLVMOp: "sve_match"},
 	{Op: "ZCMPGE", Family: asm.FamilyCompare, Effect: asm.EffectWriteOnly, Flags: asm.FlagsWrite, LLVMOp: "sve_cmp"},
 	{Op: "ZCMPGT", Family: asm.FamilyCompare, Effect: asm.EffectWriteOnly, Flags: asm.FlagsWrite, LLVMOp: "sve_cmp"},
 	{Op: "ZCMPHI", Family: asm.FamilyCompare, Effect: asm.EffectWriteOnly, Flags: asm.FlagsWrite, LLVMOp: "sve_cmp"},
@@ -172,8 +254,6 @@ var arm64SVESpecs = []asm.OpSpec{
 	// 6. Scalable SVE floating-point arithmetic, rounding, FMA & conversion (26)
 	{Op: "ZFABS", Family: asm.FamilyVecFMA, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "sve_fp"},
 	{Op: "ZFADD", Family: asm.FamilyVecFMA, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "sve_fp"},
-	{Op: "ZFCVTZS", Family: asm.FamilyVecFMA, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "sve_fp"},
-	{Op: "ZFCVTZU", Family: asm.FamilyVecFMA, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "sve_fp"},
 	{Op: "ZFDIV", Family: asm.FamilyVecFMA, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "sve_fp"},
 	{Op: "ZFMAD", Family: asm.FamilyVecFMA, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "sve_fp"},
 	{Op: "ZFMAX", Family: asm.FamilyVecFMA, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "sve_fp"},
@@ -194,8 +274,6 @@ var arm64SVESpecs = []asm.OpSpec{
 	{Op: "ZFRINTZ", Family: asm.FamilyVecFMA, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "sve_fp"},
 	{Op: "ZFSQRT", Family: asm.FamilyVecFMA, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "sve_fp"},
 	{Op: "ZFSUB", Family: asm.FamilyVecFMA, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "sve_fp"},
-	{Op: "ZSCVTF", Family: asm.FamilyVecFMA, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "sve_fp"},
-	{Op: "ZUCVTF", Family: asm.FamilyVecFMA, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "sve_fp"},
 
 	// 7. Scalable SVE integer ALU, shifts, unary, saturating, min/max & select (28)
 	{Op: "ZABS", Family: asm.FamilyVecBinOp, Effect: asm.EffectWriteOnly, LLVMOp: "sve_alu"},
@@ -230,4 +308,17 @@ var arm64SVESpecs = []asm.OpSpec{
 	{Op: "ZUQSUB", Family: asm.FamilyVecBinOp, Effect: asm.EffectWriteOnly, LLVMOp: "sve_alu"},
 }
 
-var arm64SVETable = asm.NewOpTable(arm64SVESpecs)
+var arm64SVETable = asm.NewOpTable(arm64SVESpecs, sveIntOpSpecs(), sveLaneOpSpecs(), sveReduceOpSpecs(), sveFPOpSpecs(), sveExtendedOpSpecs())
+
+func sveLaneOpSpecs() []asm.OpSpec {
+	var specs []asm.OpSpec
+	for _, op := range []asm.Op{"ZEXT", "ZEXTQ", "ZREV", "ZINSR", "ZINSRW", "ZINSRB", "ZINSRH", "ZINSRS", "ZINSRD", "ZCOMPACT", "ZEXPAND", "ZSPLICE"} {
+		specs = append(specs, asm.OpSpec{Op: op, Family: asm.FamilyVecShuffle, Effect: asm.EffectReadWrite, LLVMOp: "sve_lane"})
+	}
+	for _, stem := range []string{"ZLASTA", "ZLASTB", "ZCLASTA", "ZCLASTB"} {
+		for _, suffix := range []string{"", "W", "B", "H", "S", "D"} {
+			specs = append(specs, asm.OpSpec{Op: asm.Op(stem + suffix), Family: asm.FamilyVecShuffle, Effect: asm.EffectReadWrite, LLVMOp: "sve_last"})
+		}
+	}
+	return specs
+}

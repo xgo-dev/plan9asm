@@ -586,7 +586,19 @@ func parseOperandForArch(arch Arch, s string) (Operand, error) {
 		}
 	}
 	op, err := ParseOperand(s)
-	if err == nil && arch == ArchARM64 {
+	if err != nil {
+		return op, err
+	}
+	switch arch {
+	case ArchARM:
+		// Keep floating immediates identifiable to the ARM FP loader;
+		// their binary64 bits must not be interpreted as an integer.
+		if op.Kind == OpImm && op.ImmRaw == "" {
+			if _, integer := ParseImmExpr(strings.TrimSpace(s[1:])); !integer {
+				op = Operand{Kind: OpSym, Sym: s}
+			}
+		}
+	case ArchARM64:
 		preserveARM64PhysicalStackPointer(s, &op)
 	}
 	return op, err

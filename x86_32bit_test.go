@@ -148,6 +148,13 @@ func TestTranslate386RejectsInvalidInstructionForms(t *testing.T) {
 		goarch      string
 		triple      string
 	}{
+		{name: "crc32q", instruction: "CRC32Q AX, BX", want: "requires 64-bit mode"},
+		{name: "rdrandq", instruction: "RDRANDQ AX", want: "requires 64-bit mode"},
+		{name: "rdseedq", instruction: "RDSEEDQ AX", want: "requires 64-bit mode"},
+		{name: "read fsbase", instruction: "RDFSBASEL AX", want: "requires 64-bit mode"},
+		{name: "read gsbase", instruction: "RDGSBASEL AX", want: "requires 64-bit mode"},
+		{name: "write fsbase", instruction: "WRFSBASEL AX", want: "requires 64-bit mode"},
+		{name: "write gsbase", instruction: "WRGSBASEL AX", want: "requires 64-bit mode"},
 		{name: "adjsp operand", instruction: "ADJSP AX", want: "ADJSP expects an immediate"},
 		{name: "cld operand", instruction: "CLD AX", want: "CLD takes no operands"},
 		{name: "std operand", instruction: "STD AX", want: "STD takes no operands"},
@@ -200,6 +207,8 @@ func TestTranslate386RejectsInvalidInstructionForms(t *testing.T) {
 		{name: "popfl on amd64", instruction: "POPFL", want: "requires GOARCH=386", goarch: "amd64", triple: "x86_64-unknown-linux-gnu"},
 		{name: "pushal on amd64", instruction: "PUSHAL", want: "requires GOARCH=386", goarch: "amd64", triple: "x86_64-unknown-linux-gnu"},
 		{name: "popal on amd64", instruction: "POPAL", want: "requires GOARCH=386", goarch: "amd64", triple: "x86_64-unknown-linux-gnu"},
+		{name: "pushaw on amd64", instruction: "PUSHAW", want: "requires GOARCH=386", goarch: "amd64", triple: "x86_64-unknown-linux-gnu"},
+		{name: "popaw on amd64", instruction: "POPAW", want: "requires GOARCH=386", goarch: "amd64", triple: "x86_64-unknown-linux-gnu"},
 		{name: "vector low destination", instruction: "MOVL X0, $1", want: "MOVL from X reg unsupported dst"},
 	}
 

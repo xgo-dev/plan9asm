@@ -17,13 +17,17 @@ import (
 // division so LLVM lowers them inline with zero external runtime libcalls
 // across 386, amd64, arm64, arm, wasm, Linux, macOS, and Windows MSVC.
 func emitX87SoftwareArithHelpers(b *strings.Builder, file *asm.File) {
-	needAdd, needMul, needDiv, needSqrt := false, false, false, false
+	needAdd, needMul, needDiv, needSqrt, needScale, needReduce := false, false, false, false, false, false
 	for _, fn := range file.Funcs {
 		for _, ins := range fn.Instrs {
 			op := asm.NormalizeInstructionOpcode(ins.Op)
-			if op == "FSQRT" {
+			switch op {
+			case "FSQRT":
 				needSqrt = true
-				continue
+			case "FSCALE":
+				needScale = true
+			case "FPREM", "FPREM1":
+				needReduce = true
 			}
 			if spec, ok := x87ArithSpecs[asm.Op(op)]; ok {
 				switch spec.llvmOp {
@@ -37,10 +41,12 @@ func emitX87SoftwareArithHelpers(b *strings.Builder, file *asm.File) {
 			}
 		}
 	}
-	if !needAdd && !needMul && !needDiv && !needSqrt {
-		return
+	if needAdd || needMul || needDiv || needSqrt || needScale {
+		b.WriteString(x87SoftFPRoundPackIR)
 	}
-	b.WriteString(x87SoftFPRoundPackIR)
+	if needReduce {
+		b.WriteString(x87SoftFPReduceIR)
+	}
 	if needAdd {
 		b.WriteString(x87SoftFPAddIR)
 	}

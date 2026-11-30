@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/xgo-dev/plan9asm"
+	"github.com/xgo-dev/plan9asm/internal/asm"
 	"github.com/xgo-dev/plan9asm/internal/diffreport"
 )
 
@@ -219,13 +220,13 @@ func verifyObjChunk(llcPath, goarch, tmpDir string, arch plan9asm.Arch, items []
 			return
 		} else if len(items) == 1 {
 			mu.Lock()
-			failed[items[0].form] = llcErr.Error()
+			failed[items[0].form] = fmt.Sprintf("%s: %v", items[0].ins.Raw, llcErr)
 			mu.Unlock()
 			return
 		}
 	} else if len(items) == 1 {
 		mu.Lock()
-		failed[items[0].form] = err.Error()
+		failed[items[0].form] = fmt.Sprintf("%s: %v", items[0].ins.Raw, err)
 		mu.Unlock()
 		return
 	}
@@ -250,12 +251,16 @@ func verifyObjectCompilation(arch plan9asm.Arch, goarch string, forms map[string
 		if st.UnsupportedCount > 0 || (st.ContextCount > 0 && st.SupportedCount == 0) {
 			continue
 		}
-		if !st.HasSample {
-			continue
+		for _, ins := range st.ObjectSamples {
+			items = append(items, objProbeItem{form: st.Descriptor.Form, ins: ins})
 		}
-		items = append(items, objProbeItem{form: st.Descriptor.Form, ins: st.SampleInstr})
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].form < items[j].form })
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].form == items[j].form {
+			return items[i].ins.Raw < items[j].ins.Raw
+		}
+		return items[i].form < items[j].form
+	})
 
 	compiled := make(map[string]bool, len(items))
 	failed := make(map[string]string)
@@ -282,10 +287,10 @@ func verifyObjectCompilation(arch plan9asm.Arch, goarch string, forms map[string
 			go func() {
 				defer wg.Done()
 				for it := range ch {
-					ir, ok := translateWASMSampleForObj(it.ins)
-					if !ok {
+					ir, err := translateWASMSampleForObj(it.ins)
+					if err != nil {
 						mu.Lock()
-						failed[it.form] = "failed to synthesize wasm probe IR"
+						failed[it.form] = fmt.Sprintf("translate wasm probe: %v", err)
 						mu.Unlock()
 						continue
 					}
@@ -342,35 +347,14 @@ func verifyObjectCompilation(arch plan9asm.Arch, goarch string, forms map[string
 	return compiled, failed, llvmVer, nil
 }
 
-func translateWASMSampleForObj(ins plan9asm.Instr) (string, bool) {
-	seedOps := [][]plan9asm.Instr{
-		nil,
-		{{Op: "I32Const", Args: []plan9asm.Operand{{Kind: plan9asm.OpImm, Imm: 0}}}, {Op: "I32Const", Args: []plan9asm.Operand{{Kind: plan9asm.OpImm, Imm: 1}}}, {Op: "I32Const", Args: []plan9asm.Operand{{Kind: plan9asm.OpImm, Imm: 2}}}},
-		{{Op: "I64Const", Args: []plan9asm.Operand{{Kind: plan9asm.OpImm, Imm: 0}}}, {Op: "I64Const", Args: []plan9asm.Operand{{Kind: plan9asm.OpImm, Imm: 1}}}, {Op: "I32Const", Args: []plan9asm.Operand{{Kind: plan9asm.OpImm, Imm: 1}}}},
-		{{Op: "I32Const", Args: []plan9asm.Operand{{Kind: plan9asm.OpImm, Imm: 0}}}, {Op: "I64Const", Args: []plan9asm.Operand{{Kind: plan9asm.OpImm, Imm: 1}}}},
-		{{Op: "F32Const", Args: []plan9asm.Operand{{Kind: plan9asm.OpImm, Imm: 0}}}, {Op: "F32Const", Args: []plan9asm.Operand{{Kind: plan9asm.OpImm, Imm: 0}}}},
-		{{Op: "F64Const", Args: []plan9asm.Operand{{Kind: plan9asm.OpImm, Imm: 0}}}, {Op: "F64Const", Args: []plan9asm.Operand{{Kind: plan9asm.OpImm, Imm: 0}}}},
-		{{Op: "I32Const", Args: []plan9asm.Operand{{Kind: plan9asm.OpImm, Imm: 0}}}, {Op: "F32Const", Args: []plan9asm.Operand{{Kind: plan9asm.OpImm, Imm: 0}}}},
-		{{Op: "I32Const", Args: []plan9asm.Operand{{Kind: plan9asm.OpImm, Imm: 0}}}, {Op: "F64Const", Args: []plan9asm.Operand{{Kind: plan9asm.OpImm, Imm: 0}}}},
-	}
-	for _, seeds := range seedOps {
-		instrs := append([]plan9asm.Instr(nil), seeds...)
-		instrs = append(instrs, ins, plan9asm.Instr{Op: plan9asm.OpRET, Raw: "RET"})
-		file := &plan9asm.File{
-			Arch:  plan9asm.ArchWASM,
-			Funcs: []plan9asm.Func{{Sym: "plan9asm_wasm_obj", Instrs: instrs}},
-		}
+func translateWASMSampleForObj(ins plan9asm.Instr) (string, error) {
+	var ir string
+	err := asm.ProbeInstructionWith(plan9asm.ArchWASM, "wasm", ins, func(file *plan9asm.File, opt plan9asm.Options) (string, error) {
 		translateMu.Lock()
-		ir, err := plan9asm.Translate(file, plan9asm.Options{
-			Goarch:       "wasm",
-			TargetTriple: "wasm32-unknown-unknown",
-			Sigs:         map[string]plan9asm.FuncSig{"plan9asm_wasm_obj": {Name: "plan9asm_wasm_obj", Ret: plan9asm.Void}},
-			WASMABI:      plan9asm.WASMABIGo,
-		})
-		translateMu.Unlock()
-		if err == nil {
-			return ir, true
-		}
-	}
-	return "", false
+		defer translateMu.Unlock()
+		var err error
+		ir, err = plan9asm.Translate(file, opt)
+		return ir, err
+	})
+	return ir, err
 }

@@ -22,7 +22,7 @@ func TestTranslateWasmIntegerOperations(t *testing.T) {
 
 func translateWasmForTest(file *asm.File, sig asm.FuncSig) (string, error) {
 	var b strings.Builder
-	err := TranslateFunc(&b, file.Funcs[0], sig, func(s string) string { return s }, map[string]asm.FuncSig{sig.Name: sig}, asm.WASMABIDirect, false)
+	err := TranslateFunc(&b, file.Funcs[0], sig, func(s string) string { return s }, map[string]asm.FuncSig{sig.Name: sig}, asm.WASMABIDirect, false, NewModule(nil, ""))
 	return b.String(), err
 }
 

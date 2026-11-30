@@ -7,6 +7,12 @@ import (
 	"github.com/xgo-dev/plan9asm"
 )
 
+type formatCandidate struct {
+	table string
+	form  string
+	line  string
+}
+
 // scanOrthogonalFormatMatrix extends the encoder-table oracle with systematic
 // orthogonal operand-format expansion across all 5 architectures:
 //   - x86/386: every dual reg/mem slot expanded to base+offset, SIB indexed,
@@ -22,7 +28,7 @@ import (
 //     register-shifted operands (R1<<R2, >>, ->, @>), and MOVM modes.
 //   - wasm: parameterized operand-format matrix covering immediates, memory
 //     offsets, lane indices, 16-lane shuffles, locals, globals, and BrTable.
-func scanOrthogonalFormatMatrix(goroot string, arch plan9asm.Arch, goarch string) (
+func scanOrthogonalFormatMatrix(goroot string, arch plan9asm.Arch, goarch string, filter func([]formatCandidate) ([]formatCandidate, error)) (
 	map[string]*opStat,
 	map[string]*formStat,
 	[]parseErr,
@@ -55,7 +61,8 @@ func scanOrthogonalFormatMatrix(goroot string, arch plan9asm.Arch, goarch string
 		}
 	}
 
-	probeLine := func(tableLabel, formTag, line string) {
+	var candidates []formatCandidate
+	addCandidate := func(table, form, line string) {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			return
@@ -64,28 +71,7 @@ func scanOrthogonalFormatMatrix(goroot string, arch plan9asm.Arch, goarch string
 			return
 		}
 		seenLines[line] = struct{}{}
-
-		probeSrc := "TEXT plan9asm_probe(SB),NOSPLIT,$0\n" + line + "\nRET\n"
-		file, err := plan9asm.Parse(arch, probeSrc)
-		if err != nil {
-			parseErrs = append(parseErrs, parseErr{
-				File: tableLabel + ":" + formTag,
-				Err:  fmt.Sprintf("%s -> %v", line, err),
-			})
-			return
-		}
-		for _, fn := range file.Funcs {
-			for i, ins := range fn.Instrs {
-				if i == len(fn.Instrs)-1 && ins.Op == plan9asm.OpRET {
-					continue
-				}
-				if ins.Op == plan9asm.OpLABEL || ins.Op == plan9asm.OpTEXT {
-					continue
-				}
-				addOpStat(ops, string(ins.Op), tableLabel, "format-matrix", 1)
-				addFormStat(forms, arch, goarch, ins, tableLabel)
-			}
-		}
+		candidates = append(candidates, formatCandidate{table, form, line})
 	}
 
 	for _, row := range encoderCatalog {
@@ -99,12 +85,42 @@ func scanOrthogonalFormatMatrix(goroot string, arch plan9asm.Arch, goarch string
 		tablesSeen[tableLabel] = struct{}{}
 
 		for _, line := range synthesizeFormatMatrixLines(goarch, row, maskableX86Ops) {
-			probeLine(tableLabel, row.Form, line)
+			addCandidate(tableLabel, row.Form, line)
 		}
 	}
 
 	for _, line := range extraOrthogonalFormatLines(goarch) {
-		probeLine("format-matrix-extra", line, line)
+		addCandidate("format-matrix-extra", line, line)
+	}
+
+	if filter != nil {
+		candidates, err = filter(candidates)
+		if err != nil {
+			return nil, nil, nil, 0, nil, err
+		}
+	}
+	for _, candidate := range candidates {
+		probeSrc := "TEXT plan9asm_probe(SB),NOSPLIT,$0\n" + candidate.line + "\nRET\n"
+		file, err := plan9asm.Parse(arch, probeSrc)
+		if err != nil {
+			parseErrs = append(parseErrs, parseErr{
+				File: candidate.table + ":" + candidate.form,
+				Err:  fmt.Sprintf("%s -> %v", candidate.line, err),
+			})
+			continue
+		}
+		for _, fn := range file.Funcs {
+			for i, ins := range fn.Instrs {
+				if i == len(fn.Instrs)-1 && ins.Op == plan9asm.OpRET {
+					continue
+				}
+				if ins.Op == plan9asm.OpLABEL || ins.Op == plan9asm.OpTEXT {
+					continue
+				}
+				addOpStat(ops, string(ins.Op), candidate.table, "format-matrix", 1)
+				addFormStatWithSamples(forms, arch, goarch, ins, candidate.table, filter != nil)
+			}
+		}
 	}
 
 	return ops, forms, parseErrs, len(tablesSeen), encoderCatalog, nil
@@ -239,14 +255,14 @@ func expandARM64FormatMatrix(row encoderFormReport, base []string) []string {
 	}
 	for _, line := range base {
 		if strings.Contains(line, ".B16") && !strings.Contains(line, "[") {
-			out = append(out,
-				strings.ReplaceAll(line, ".B16", ".B8"),
-				strings.ReplaceAll(line, ".B16", ".H4"),
-				strings.ReplaceAll(line, ".B16", ".H8"),
-				strings.ReplaceAll(line, ".B16", ".S2"),
-				strings.ReplaceAll(line, ".B16", ".S4"),
-				strings.ReplaceAll(line, ".B16", ".D2"),
-			)
+			for _, arrangement := range []string{".B8", ".H4", ".H8", ".S2", ".S4", ".D2"} {
+				// REV elements must be smaller than the group being reversed.
+				if op == "VREV32" && (arrangement[1] == 'S' || arrangement[1] == 'D') ||
+					op == "VREV64" && arrangement[1] == 'D' {
+					continue
+				}
+				out = append(out, strings.ReplaceAll(line, ".B16", arrangement))
+			}
 		}
 		if strings.Contains(line, "R1<<1") {
 			out = append(out,
@@ -377,7 +393,7 @@ func extraOrthogonalFormatLines(goarch string) []string {
 			"VFMADD213PS.RN_SAE Z0, Z1, Z2", "VMAXPS.SAE Z0, Z1, Z2",
 		}
 	case "arm64":
-		return []string{
+		return append([]string{
 			// Pre/post increment .P / .W across all load/store families
 			"MOVD.P 8(R1), R2", "MOVD.W 8(R1), R2", "MOVD.P R2, 8(R1)", "MOVD.W R2, 8(R1)",
 			"MOVW.P 4(R1), R2", "MOVW.W 4(R1), R2", "MOVWU.P 4(R1), R2", "MOVWU.W 4(R1), R2",
@@ -418,7 +434,7 @@ func extraOrthogonalFormatLines(goarch string) []string {
 			"ZADD Z0.S, P0/M, Z1.S", "ZLD1W (R1)(Z0.S<<2), P0/Z, Z1.S",
 			// Character literal immediates
 			"MOVD $'a', R1", "ADD $',', R1, R2", "ADD $('z'-'a'), R1, R2",
-		}
+		}, sveMemoryFormatLines()...)
 	case "arm":
 		return []string{
 			"ADD.EQ R1, R2, R3", "ADD.NE.S R1, R2, R3", "SUB.S.LT R1, R2, R3",
@@ -449,4 +465,107 @@ func extraOrthogonalFormatLines(goarch string) []string {
 		}
 	}
 	return nil
+}
+
+func sveMemoryFormatLines() []string {
+	var lines []string
+	for shift, arr := range "BHSD" {
+		suffix := "BHWD"[shift]
+		index := "(R6)(R14)"
+		if shift > 0 {
+			index = fmt.Sprintf("(R6<<%d)(R14)", shift)
+		}
+		for _, block := range []struct {
+			name  string
+			bytes int
+		}{{"RQ", 16}, {"RO", 32}} {
+			for _, addr := range []string{"(R14)", index, fmt.Sprintf("-%d(R14)", block.bytes)} {
+				lines = append(lines, fmt.Sprintf("ZLD1%s%c %s, P4.Z, [Z0.%c]", block.name, suffix, addr, arr))
+			}
+		}
+		for width, data := range "BHSD" {
+			if width < shift {
+				continue
+			}
+			suffixes := string(suffix)
+			if width > shift {
+				suffixes += " S" + string(suffix)
+			}
+			for _, ext := range strings.Fields(suffixes) {
+				lines = append(lines,
+					fmt.Sprintf("ZLDFF1%s %s, P4.Z, [Z0.%c]", ext, index, data),
+					fmt.Sprintf("ZLDNF1%s (-VL*2)(R14), P4.Z, [Z0.%c]", ext, data))
+				if width >= 2 {
+					scaledIndex := fmt.Sprintf("(Z3.%c.SXTW<<%d)(R14)", data, shift)
+					lines = append(lines,
+						fmt.Sprintf("ZLDFF1%s %s, P4.Z, [Z0.%c]", ext, scaledIndex, data),
+						fmt.Sprintf("ZLDFF1%s %d(Z3.%c), P4.Z, [Z0.%c]", ext, 3<<shift, data, data))
+				}
+			}
+		}
+		for _, count := range []int{2, 4} {
+			tuple := fmt.Sprintf("[Z24.%c-Z%d.%c]", arr, 24+count-1, arr)
+			for _, addr := range []string{index, "(VL*0)(R14)", fmt.Sprintf("(-VL*%d)(RSP)", count)} {
+				for _, hint := range []string{"", "NT"} {
+					lines = append(lines,
+						fmt.Sprintf("ZLD%s1%c %s, PN10.Z, %s", hint, suffix, addr, tuple),
+						fmt.Sprintf("ZST%s1%c %s, PN10, %s", hint, suffix, tuple, addr))
+				}
+			}
+			lines = append(lines, fmt.Sprintf("PWHILELO VLx%d, R0, R1, PN10.%c", count, arr),
+				fmt.Sprintf("PCNTP VLx%d, PN10.%c, R4", count, arr))
+		}
+		for _, cond := range []string{"GE", "GT", "HI", "HS", "LE", "LO", "LS", "LT"} {
+			lines = append(lines, fmt.Sprintf("PWHILE%s R2, R10, [P10.%c, P11.%c]", cond, arr, arr))
+		}
+		for _, cond := range []string{"RW", "WR"} {
+			lines = append(lines, fmt.Sprintf("PWHILE%s R2, R10, P10.%c", cond, arr))
+		}
+		lines = append(lines, sveInterleavedFormatLines(arr, suffix, index)...)
+	}
+	lines = append(lines, sveInterleavedFormatLines('Q', 'Q', "(R6<<4)(R14)")...)
+	for _, offset := range []string{"R6", "ZR"} {
+		lines = append(lines, fmt.Sprintf("ZLD1Q (%s)(Z7.D), P4.Z, [Z13.Q]", offset),
+			fmt.Sprintf("ZST1Q [Z8.Q], P3, (%s)(Z15.D)", offset))
+	}
+	for _, op := range []string{"ZZIP1", "ZZIP2", "ZUZP1", "ZUZP2", "ZTRN1", "ZTRN2"} {
+		lines = append(lines, op+" Z7.Q, Z6.Q, Z23.Q")
+	}
+	for _, op := range []string{"ZZIPQ1", "ZZIPQ2", "ZUZPQ1", "ZUZPQ2"} {
+		for _, arr := range "BHSD" {
+			lines = append(lines, fmt.Sprintf("%s Z7.%c, Z23.%c, Z13.%c", op, arr, arr, arr))
+		}
+	}
+	lines = append(lines,
+		"ZADR (Z7.S)(Z6.S), Z23.S",
+		"ZADR (Z7.S<<3)(Z6.S), Z23.S",
+		"ZADR (Z7.D<<3)(Z6.D), Z23.D",
+		"ZADR (Z7.D.SXTW<<2)(Z6.D), Z23.D",
+		"ZADR (Z7.D.UXTW<<2)(Z6.D), Z23.D",
+		"ZPMOV Z31, P15.B", "ZPMOV P15.B, Z31")
+	for size, arr := range "HSD" {
+		for _, lane := range []int{0, (2 << size) - 1} {
+			lines = append(lines,
+				fmt.Sprintf("ZPMOV Z31[%d], P15.%c", lane, arr),
+				fmt.Sprintf("ZPMOV P15.%c, Z31[%d]", arr, lane))
+		}
+	}
+	return lines
+}
+
+func sveInterleavedFormatLines(arr rune, suffix byte, index string) []string {
+	var lines []string
+	for count := 2; count <= 4; count++ {
+		var regs []string
+		for i := 0; i < count; i++ {
+			regs = append(regs, fmt.Sprintf("Z%d.%c", (30+i)%32, arr))
+		}
+		tuple := "[" + strings.Join(regs, ", ") + "]"
+		for _, addr := range []string{index, "(VL*0)(R14)", fmt.Sprintf("(-VL*%d)(RSP)", count)} {
+			lines = append(lines,
+				fmt.Sprintf("ZLD%d%c %s, P4.Z, %s", count, suffix, addr, tuple),
+				fmt.Sprintf("ZST%d%c %s, P4, %s", count, suffix, tuple, addr))
+		}
+	}
+	return lines
 }

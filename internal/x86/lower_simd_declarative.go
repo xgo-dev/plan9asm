@@ -3120,9 +3120,6 @@ func (c *amd64Ctx) lowerX86VecShuffleDeclarative(spec asm.OpSpec, zeroMask bool,
 		fmt.Fprintf(c.b, "  %%%s = bitcast <8 x i16> %%%s to <16 x i8>\n", out, v1)
 		return c.storeX(args[1].Reg, "%"+out)
 
-	case "pcmpstr":
-		return fmt.Errorf("amd64: unsupported instruction %s (SSE4.2 PCMP*STR* flag semantics are currently modeled only for PCMPESTRI $0x0c): %q", spec.Op, ins.Raw)
-
 	case "vpternlog":
 		if len(args) != 4 || args[0].Kind != asm.OpImm || args[3].Kind != asm.OpReg {
 			return fmt.Errorf("amd64 %s expects $imm, src1, src2, dst: %q", spec.Op, ins.Raw)

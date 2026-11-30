@@ -37,8 +37,9 @@ type arm64Ctx struct {
 	usedZRegs map[int]bool
 	zRegSlot  map[int]string // SVE zreg index -> alloca name (<vscale x 16 x i8>)
 
-	usedPRegs map[int]bool
-	pRegSlot  map[int]string // SVE predicate P0..P15/PN0..PN15 -> alloca <vscale x 16 x i1>
+	usedPRegs             map[int]bool
+	pRegSlot              map[int]string // SVE predicate bits shared by P and PN views
+	explicitFPEnvironment bool
 
 	flagsNSlot   string
 	flagsZSlot   string
@@ -163,16 +164,25 @@ func (c *arm64Ctx) scanUsedRegs() {
 			c.usedPRegs[idx] = true
 			return
 		}
+		if idx, _, ok := parseSVECountReg(string(r)); ok {
+			c.usedPRegs[idx] = true
+			return
+		}
 		c.usedRegs[r] = true
 	}
 	markOp := func(op asm.Operand) {
 		switch op.Kind {
 		case asm.OpReg:
 			markReg(op.Reg)
-		case asm.OpSym:
-			if idx, _, _, ok := arm64ParseZReg(op.Sym); ok {
+		case asm.OpSym, asm.OpIdent:
+			name := arm64OpText(op)
+			if idx, _, _, ok := arm64ParseZReg(name); ok {
 				c.usedZRegs[idx] = true
-			} else if idx, _, _, ok := arm64ParsePReg(op.Sym); ok {
+			} else if idx, _, _, ok := arm64ParsePReg(name); ok {
+				c.usedPRegs[idx] = true
+			} else if idx, _, ok := parseSVECountReg(name); ok {
+				c.usedPRegs[idx] = true
+			} else if idx, _, ok := sveExtractCounterSource(name); ok {
 				c.usedPRegs[idx] = true
 			}
 		case asm.OpMem:
@@ -189,11 +199,13 @@ func (c *arm64Ctx) scanUsedRegs() {
 
 	for _, blk := range c.blocks {
 		for _, ins := range blk.instrs {
+			c.markFPEnvironmentAccess(ins)
 			for _, op := range ins.Args {
 				markOp(op)
 			}
 			if ins.Op == asm.OpWORD && len(ins.Args) == 1 && ins.Args[0].Kind == asm.OpImm && ins.Args[0].ImmRaw == "" {
 				if decoded, ok := DecodeRawWord(uint32(ins.Args[0].Imm)); ok {
+					c.markFPEnvironmentAccess(decoded)
 					for _, op := range decoded.Args {
 						markOp(op)
 					}

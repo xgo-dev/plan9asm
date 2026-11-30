@@ -268,6 +268,11 @@ func OperandClass(arch Arch, goarch string, op Operand) string {
 			if mem, ok := ParseMem(strings.TrimSpace(strings.TrimPrefix(s, "$"))); ok {
 				return "address." + memoryClass(arch, goarch, mem)
 			}
+			if arch == ArchARM {
+				if _, ok := ParseImm(s); ok {
+					return "immediate"
+				}
+			}
 		}
 		return "symbol"
 	case OpLabel:

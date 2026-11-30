@@ -48,9 +48,11 @@ type GoModuleOptions struct {
 	// defaults to Sizes. This is separate because LLGo's C-compatible wasm32
 	// mode uses 32-bit values while translating assembly emitted for Go's
 	// 64-bit GOARCH=wasm frame layout.
-	FrameSizes     types.Sizes
-	TargetTriple   string
-	WASMABI        WASMABI
+	FrameSizes   types.Sizes
+	TargetTriple string
+	WASMABI      WASMABI
+	// WASMModule supplies optional bindings for module-level Wasm operations.
+	WASMModule     *WASMModuleBindings
 	X87Mode        X87Mode
 	AnnotateSource bool
 
@@ -171,7 +173,7 @@ func TranslateGoModule(pkg GoPackage, src []byte, opt GoModuleOptions) (*GoModul
 			if !ok || len(sig.ArgRegs) != 0 {
 				continue
 			}
-			if len(sig.Frame.Results) == 0 && !x86.FuncUsesX87OrMMX(fn) && !funcUsesPhysical386SP(fn) {
+			if len(sig.Frame.Results) == 0 && !x86.FuncUsesX87OrMMX(fn) && !x86.FuncUsesNativeStateOps(fn) && !funcUsesPhysical386SP(fn) {
 				continue
 			}
 			if _, err := x86.CheckPreparedABI0ResultInit(fn, sig, "386", callee, sigs, opt.X87Mode, opt.TargetTriple); err != nil {
@@ -190,6 +192,7 @@ func TranslateGoModule(pkg GoPackage, src []byte, opt GoModuleOptions) (*GoModul
 		Sigs:            sigs,
 		Goarch:          opt.GOARCH,
 		WASMABI:         opt.WASMABI,
+		WASMModule:      opt.WASMModule,
 		X87Mode:         opt.X87Mode,
 		AnnotateSource:  opt.AnnotateSource,
 		VolatileGlobals: volatileGlobals,
@@ -667,10 +670,9 @@ func validateAMD64PhysicalFrameLeasesForTarget(file *File, resolve func(string) 
 		sig, ok := sigs[name]
 		if !funcUsesPhysicalAMD64SP(fn) {
 			// Ordinary ABI0 functions (non-physical SP) with declared Go result
-			// slots — or any function touching x87/MMX (including void pointer-out
-			// kernels) — require CFG + byte-exact result/register/FP/SP/x87
-			// initialization verification before translation.
-			if ok && len(sig.ArgRegs) == 0 && (len(sig.Frame.Results) > 0 || x86.FuncUsesX87OrMMX(fn)) &&
+			// slots or instructions with implicit state inputs need CFG and
+			// byte-exact register, frame, and flags verification.
+			if ok && len(sig.ArgRegs) == 0 && (len(sig.Frame.Results) > 0 || x86.FuncUsesX87OrMMX(fn) || x86.FuncUsesNativeStateOps(fn)) &&
 				!strings.Contains(strings.TrimSuffix(fn.Sym, "<>"), "<") {
 				if _, err := x86.CheckABI0ResultInitWithOptions(fn, sig, "amd64", resolveCallee, sigs, x87Mode, targetTriple); err != nil {
 					return err
@@ -691,7 +693,7 @@ func validateAMD64PhysicalFrameLeasesForTarget(file *File, resolve func(string) 
 				}
 				checkedLeases[leasePtr] = true
 			}
-			if x87Mode == X87Software && x86.FuncUsesX87OrMMX(fn) {
+			if x86.FuncUsesNativeStateOps(fn) || x87Mode == X87Software && x86.FuncUsesX87OrMMX(fn) {
 				if _, err := x86.CheckABI0ResultInitWithOptions(fn, sig, "amd64", resolveCallee, sigs, x87Mode, targetTriple); err != nil {
 					return err
 				}

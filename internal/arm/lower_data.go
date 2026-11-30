@@ -19,7 +19,7 @@ func (c *armCtx) lowerDataWithFlags(op, cond string, postInc, setFlags bool, ins
 			return true, false, fmt.Errorf("arm MOVW expects 2 operands: %q", ins.Raw)
 		}
 		src, dst := ins.Args[0], ins.Args[1]
-		if cond != "" && (dst.Kind == asm.OpMem || dst.Kind == asm.OpFP || dst.Kind == asm.OpSym || dst.Kind == asm.OpIdent) {
+		if cond != "" && (armMoveReadsMemory(src) || dst.Kind == asm.OpMem || dst.Kind == asm.OpFP || dst.Kind == asm.OpSym || dst.Kind == asm.OpIdent) {
 			err := c.emitConditionalEffect(cond, func() error {
 				_, _, err := c.lowerDataWithFlags(op, "", postInc, setFlags, ins)
 				return err
@@ -79,7 +79,7 @@ func (c *armCtx) lowerDataWithFlags(op, cond string, postInc, setFlags bool, ins
 			return true, false, fmt.Errorf("arm %s expects 2 operands: %q", op, ins.Raw)
 		}
 		src, dst := ins.Args[0], ins.Args[1]
-		if cond != "" && (dst.Kind == asm.OpMem || dst.Kind == asm.OpFP || dst.Kind == asm.OpSym) {
+		if cond != "" && (armMoveReadsMemory(src) || dst.Kind == asm.OpMem || dst.Kind == asm.OpFP || dst.Kind == asm.OpSym) {
 			err := c.emitConditionalEffect(cond, func() error {
 				_, _, err := c.lowerData(op, "", postInc, ins)
 				return err
@@ -131,6 +131,18 @@ func (c *armCtx) lowerDataWithFlags(op, cond string, postInc, setFlags bool, ins
 		return true, false, c.storeARMValue(dst, v, bits, cond, postInc, ins.Raw)
 	}
 	return false, false, nil
+}
+
+// A skipped load must neither access memory nor update its base register.
+func armMoveReadsMemory(src asm.Operand) bool {
+	switch src.Kind {
+	case asm.OpMem, asm.OpFP:
+		return true
+	case asm.OpSym:
+		return !strings.HasPrefix(strings.TrimSpace(src.Sym), "$")
+	default:
+		return false
+	}
 }
 
 func (c *armCtx) emitConditionalEffect(cond string, emit func() error) error {

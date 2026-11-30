@@ -79,7 +79,7 @@ func translateIRText(file *File, opt Options) (string, error) {
 	// Architecture-specific declarations live in arch-specific files.
 	emitArchPrelude(&b, file, resolve, opt.Goarch, opt.WASMABI, opt.X87Mode)
 
-	emitExternSBGlobals(&b, file, resolve, opt.Sigs)
+	externGlobals := emitExternSBGlobals(&b, file, resolve, opt.Sigs)
 
 	if len(file.Data) != 0 || len(file.Globl) != 0 {
 		if err := emitDataLayouts(&b, file, layouts, resolve, opt); err != nil {
@@ -95,6 +95,10 @@ func translateIRText(file *File, opt Options) (string, error) {
 		kuserCAS = arm.CollectKuserCASFuncs(file.Funcs, resolve)
 	}
 
+	var wasmModule *wasm.Module
+	if file.Arch == ArchWASM {
+		wasmModule = wasm.NewModule(opt.WASMModule, opt.TargetTriple)
+	}
 	var body strings.Builder
 	attrRegistry := newFeatureAttrRegistry()
 	for i := range file.Funcs {
@@ -146,7 +150,7 @@ func translateIRText(file *File, opt Options) (string, error) {
 			continue
 		}
 		if file.Arch == ArchWASM {
-			if err := wasm.TranslateFunc(&body, *fn, sig, resolve, opt.Sigs, opt.WASMABI, opt.AnnotateSource); err != nil {
+			if err := wasm.TranslateFunc(&body, *fn, sig, resolve, opt.Sigs, opt.WASMABI, opt.AnnotateSource, wasmModule); err != nil {
 				return "", fmt.Errorf("%s: %w", name, err)
 			}
 			body.WriteString("\n")
@@ -156,6 +160,22 @@ func translateIRText(file *File, opt Options) (string, error) {
 			return "", fmt.Errorf("%s: %w", name, err)
 		}
 		body.WriteString("\n")
+	}
+	if wasmModule != nil {
+		for _, layout := range layouts {
+			externGlobals[layout.name] = true
+		}
+		for name, sig := range opt.Sigs {
+			externGlobals[asm.FuncSigSymbol(name, sig)] = true
+		}
+		if opt.WASMABI == WASMABIGo {
+			for _, name := range []string{"SP", "CTXT", "g", "RET0", "RET1", "RET2", "RET3", "PAUSE"} {
+				externGlobals[name] = true
+			}
+		}
+		if err := wasmModule.EmitDeclarations(&b, externGlobals); err != nil {
+			return "", err
+		}
 	}
 	bodyText := body.String()
 	if extraDecls := asm.CollectMissingLLVMIntrinsicDecls(b.String(), bodyText); extraDecls != "" {
@@ -232,7 +252,7 @@ func emitExternFuncDecls(b *strings.Builder, file *File, resolve func(string) st
 	}
 }
 
-func emitExternSBGlobals(b *strings.Builder, file *File, resolve func(string) string, sigs map[string]FuncSig) {
+func emitExternSBGlobals(b *strings.Builder, file *File, resolve func(string) string, sigs map[string]FuncSig) map[string]bool {
 	resolveSBBase := func(base string) string { return resolveDataSymbol(base, resolve) }
 
 	// Collect base symbols of SB refs with numeric offsets. These are almost always
@@ -299,7 +319,7 @@ func emitExternSBGlobals(b *strings.Builder, file *File, resolve func(string) st
 	}
 
 	if len(need) == 0 {
-		return
+		return need
 	}
 	names := make([]string, 0, len(need))
 	for name := range need {
@@ -310,6 +330,7 @@ func emitExternSBGlobals(b *strings.Builder, file *File, resolve func(string) st
 		fmt.Fprintf(b, "%s = external global i8\n", asm.LLVMGlobal(name))
 	}
 	b.WriteString("\n")
+	return need
 }
 
 func resolveDataSymbol(sym string, resolve func(string) string) string {

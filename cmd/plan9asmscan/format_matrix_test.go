@@ -49,7 +49,7 @@ func TestScanOrthogonalFormatMatrixAllArches(t *testing.T) {
 		tc := tc
 		t.Run(tc.goarch, func(t *testing.T) {
 			t.Parallel()
-			ops, forms, parseErrs, tables, catalog, err := scanOrthogonalFormatMatrix(goroot, tc.arch, tc.goarch)
+			ops, forms, parseErrs, tables, catalog, err := scanOrthogonalFormatMatrix(goroot, tc.arch, tc.goarch, nil)
 			if err != nil {
 				t.Fatalf("scanOrthogonalFormatMatrix(%s): %v", tc.goarch, err)
 			}
@@ -163,5 +163,62 @@ func TestAsmSourceMatchesArchBuildConstraints(t *testing.T) {
 		if got := asmSourceMatchesArch(tc.src, tc.goarch); got != tc.want {
 			t.Errorf("%s: asmSourceMatchesArch(%q, %q) = %v, want %v", tc.name, tc.src, tc.goarch, got, tc.want)
 		}
+	}
+}
+
+func TestGoFormatFilterUsesNativeSyntaxAndEncodings(t *testing.T) {
+	for _, tc := range []struct {
+		goos, goarch string
+		valid        string
+		reject       string
+	}{
+		{"linux", "386", "CRC32L AX, BX", "CRC32Q AX, BX"},
+		{"linux", "arm64", "VREV32 V0.B16, V1.B16", "VREV32 V0.S4, V1.S4"},
+		{"js", "wasm", "I32ADD", "InvalidOp"},
+	} {
+		t.Run(tc.goarch, func(t *testing.T) {
+			candidates := []formatCandidate{{line: tc.valid}, {line: tc.reject}}
+			got, err := filterGoFormats(runtime.GOROOT(), tc.goos, tc.goarch, candidates)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 1 || got[0].line != tc.valid {
+				t.Fatalf("accepted %v, want only %q", got, tc.valid)
+			}
+		})
+	}
+}
+
+func TestObjectFailureOverridesAnotherPassingInput(t *testing.T) {
+	const form = "VFABS vector,vector"
+	r := report{Forms: []formReport{{
+		InstructionDescriptor: plan9asm.InstructionDescriptor{Form: form},
+		Status:                "supported",
+	}}}
+	attachObjectCompilation(&r, map[string]bool{form: true}, map[string]string{form: "invalid arrangement"}, "22.1.8")
+	if r.ObjectCompiledForms != 0 || r.ObjectCompileFailedForms != 1 || r.Forms[0].ObjectError == "" {
+		t.Fatalf("mixed input results must fail the form: %+v", r.Forms[0])
+	}
+}
+
+func TestARM64FormatMatrixUsesEncodedElementWidth(t *testing.T) {
+	for _, tc := range []struct{ op, spec, want string }{
+		{"ZANDVB", "Zn_T__Pg__Vd__1", "ZANDVB Z0.B, P0, V0"},
+		{"ZFADDVD", "Zn_T__Pg__Vd", "ZFADDVD Z0.D, P0, V0"},
+		{"ZCPYH", "Vn__PgM__Zd_T", "ZCPYH V0, P0.M, Z0.H"},
+		{"ZINSR", "Rm__Zdn_T", "ZINSR R0, Z0.D"},
+		{"ZINSRW", "Rm__Zdn_T", "ZINSRW R0, Z0.S"},
+		{"ZLASTA", "Zn_T__Pg__Rd", "ZLASTA Z0.D, P0, R0"},
+		{"ZLASTBB", "Zn_T__Pg__Vd", "ZLASTBB Z0.B, P0, V0"},
+		{"ZFMMLA", "Zm_H__Zn_H__Zda_S", "ZFMMLA Z0.H, Z1.H, Z2.S"},
+	} {
+		if got := synthesizeARM64InstGenLines(tc.op, tc.spec); len(got) != 1 || got[0] != tc.want {
+			t.Errorf("%s: got %v, want %q", tc.op, got, tc.want)
+		}
+	}
+	row := encoderFormReport{Opcode: "VREV32", OperandClasses: []string{"from=C_ARNG", "to=C_ARNG"}}
+	got := strings.Join(expandARM64FormatMatrix(row, []string{"VREV32 V0.B16, V1.B16"}), "\n")
+	if strings.Contains(got, ".S4") || strings.Contains(got, ".D2") || !strings.Contains(got, ".H8") {
+		t.Fatalf("VREV32 arrangement expansion = %q", got)
 	}
 }

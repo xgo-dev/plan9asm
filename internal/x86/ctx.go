@@ -43,20 +43,24 @@ type amd64Ctx struct {
 	usedZRegs map[int]bool
 	zRegSlot  map[int]string // zmm reg index -> alloca name (<64 x i8>)
 
-	usedKRegs        map[int]bool
-	kRegSlot         map[int]string // avx512 mask reg index -> alloca name (i64)
-	usedX87          bool
-	usesX87Convert   bool
-	x87PhysSlot      string    // shared physical x87/MMX register file [8 x { i64, i16 }]
-	x87ValueScratch  [3]string // hardware x87 binary80 scratch slots
-	x87ScalarScratch string    // hardware x87 64-bit scalar transfer slot
-	x87NativeStatus  string    // hardware x87 status word capture slot
-	x87ControlSlot   string
-	x87StatusSlot    string // condition-code status populated by FTST/FRNDINT for FSTSW
-	x87IntegerSlot   string // kept for scratch compatibility
-	x87CWInitialized bool   // tracks explicit control-word initialization in software mode
-	x87CWInitInBlock []bool // CFG-exact software CW init state at entry to each block
-	x87Mode          asm.X87Mode
+	usedKRegs            map[int]bool
+	kRegSlot             map[int]string // avx512 mask reg index -> alloca name (i64)
+	usedX87              bool
+	fxSpill              bool
+	fxSpillXCR0          string
+	fxSavedCWInitialized bool
+	usesX87Convert       bool
+	x87TagSlot           string    // physical x87 non-empty tags, allocated for FXAM
+	x87PhysSlot          string    // shared physical x87/MMX register file [8 x { i64, i16 }]
+	x87ValueScratch      [3]string // hardware x87 binary80 scratch slots
+	x87ScalarScratch     string    // hardware x87 64-bit scalar transfer slot
+	x87NativeStatus      string    // hardware x87 status word capture slot
+	x87ControlSlot       string
+	x87StatusSlot        string // condition-code status populated by FTST/FRNDINT for FSTSW
+	x87IntegerSlot       string // kept for scratch compatibility
+	x87CWInitialized     bool   // tracks explicit control-word initialization in software mode
+	x87CWInitInBlock     []bool // CFG-exact software CW init state at entry to each block
+	x87Mode              asm.X87Mode
 
 	flagsZSlot     string
 	flagsSltSlot   string // Sign Flag (SF) — bit 7 of RFLAGS (kept %flags_slt slot name for test compatibility)
@@ -273,15 +277,28 @@ func (c *amd64Ctx) scanUsedRegs() {
 	for _, blk := range c.blocks {
 		for _, ins := range blk.instrs {
 			op := strings.ToUpper(string(ins.Op))
+			if explicit, mask, ok := x86PackedString(asm.Op(op)); ok {
+				if explicit {
+					markReg(asm.DX)
+				}
+				if mask {
+					markReg(asm.Reg("X0"))
+				} else {
+					markReg(asm.CX)
+				}
+			}
 			if (c.goarch == "386" || c.goarch == "amd64") && isX87Op(asm.Op(op)) {
 				c.usedX87 = true
+				if op == "FXAM" {
+					c.x87TagSlot = "%x87_tags"
+				}
 				if op == "FMOVVP" {
 					c.usesX87Convert = true
 				}
 			}
 			if c.goarch == "386" {
 				switch op {
-				case "PUSHL", "POPL", "PUSHFL", "POPFL", "PUSHAL", "POPAL",
+				case "PUSHL", "POPL", "PUSHFL", "POPFL", "PUSHAL", "POPAL", "PUSHAW", "POPAW",
 					"PUSHW", "POPW", "PUSHFW", "POPFW", "LEAVEL", "LEAVEW", "ADJSP":
 					markReg(asm.SP)
 				}
@@ -347,6 +364,10 @@ func (c *amd64Ctx) usesStringOrDir() bool {
 
 func (c *amd64Ctx) emitEntryAllocas() error {
 	c.scanUsedRegs()
+	if c.fxSpill {
+		c.usedX87 = true
+		c.x87TagSlot = "%x87_tags"
+	}
 
 	regs := make([]string, 0, len(c.usedRegs))
 	for r := range c.usedRegs {
@@ -444,6 +465,10 @@ func (c *amd64Ctx) emitEntryAllocas() error {
 		fmt.Fprintf(c.b, "  store i64 0, ptr %s\n", name)
 	}
 	if c.usedX87 {
+		if c.x87TagSlot != "" {
+			fmt.Fprintf(c.b, "  %s = alloca i8\n", c.x87TagSlot)
+			c.resetX87Tags(0)
+		}
 		c.x87PhysSlot = "%x87_phys"
 		fmt.Fprintf(c.b, "  %s = alloca [8 x %s]\n", c.x87PhysSlot, x87ValueType)
 		fmt.Fprintf(c.b, "  store [8 x %s] zeroinitializer, ptr %s\n", x87ValueType, c.x87PhysSlot)
@@ -685,7 +710,11 @@ func (c *amd64Ctx) stackOffsetRange() (minOff, maxOff int64) {
 					minOff = arg.Mem.Off
 				}
 				// Reserve enough room for the largest scalar operation lowered here.
-				if end := arg.Mem.Off + 16; end > maxOff {
+				width := int64(16)
+				if c.fxSpill {
+					width = avxSpillBytes + 63
+				}
+				if end := arg.Mem.Off + width; end > maxOff {
 					maxOff = end
 				}
 			}
@@ -739,6 +768,10 @@ func (c *amd64Ctx) stackMovementBudget() (int64, error) {
 				}
 			case "PUSHL", "POPL", "PUSHFL", "POPFL", "LEAVEL":
 				if err := add(4, ins); err != nil {
+					return 0, err
+				}
+			case "PUSHAW", "POPAW":
+				if err := add(16, ins); err != nil {
 					return 0, err
 				}
 			case "PUSHAL", "POPAL":

@@ -7,8 +7,7 @@ import (
 	"github.com/xgo-dev/plan9asm/internal/asm"
 )
 
-// M3 long-tail amd64 instruction specs and target-independent LLVM IR lowerers.
-// Covers all 148 remaining non-x87 amd64 go-asm opcodes (431 forms) across:
+// M3 amd64 instruction specs and the families they describe:
 //   1. AVX-512 FP math/rounding/range/class/fixup (54 ops)
 //   2. SSE/AVX FP horizontal add/sub, addsub, round (20 ops)
 //   3. Vector non-temporal, high/low, maskmov, MMX<->XMM moves (28 ops)
@@ -169,8 +168,6 @@ var x86M3TailSpecs = []asm.OpSpec{
 	{Op: "STOSQ", Family: asm.FamilyString, Width: 64, Effect: asm.EffectImplicit, LLVMOp: "stos"},
 	{Op: "LGDT", Family: asm.FamilySystem, SubOp: 0, Effect: asm.EffectReadOnly, LLVMOp: "sys_mem"},
 	{Op: "LIDT", Family: asm.FamilySystem, SubOp: 0, Effect: asm.EffectReadOnly, LLVMOp: "sys_mem"},
-	{Op: "SGDT", Family: asm.FamilySystem, SubOp: 1, Effect: asm.EffectWriteOnly, LLVMOp: "sys_mem"},
-	{Op: "SIDT", Family: asm.FamilySystem, SubOp: 1, Effect: asm.EffectWriteOnly, LLVMOp: "sys_mem"},
 	{Op: "LLDT", Family: asm.FamilySystem, Effect: asm.EffectReadOnly, LLVMOp: "sys_rm"},
 	{Op: "LMSW", Family: asm.FamilySystem, Effect: asm.EffectReadOnly, LLVMOp: "sys_rm"},
 	{Op: "LTR", Family: asm.FamilySystem, Effect: asm.EffectReadOnly, LLVMOp: "sys_rm"},
@@ -192,11 +189,12 @@ func (c *amd64Ctx) lowerM3Tail(op asm.Op, ins asm.Instr) (ok bool, terminated bo
 	if !found {
 		return false, false, nil
 	}
+	if encoding, ok := avx512FPEncodingFor(spec); ok {
+		return true, false, c.lowerAVX512SpecialFP(spec, encoding, ins)
+	}
 	switch spec.LLVMOp {
 	case "round":
 		return true, false, c.lowerX86M3FPUnary(spec, zeroMask, bcst, ins)
-	case "vrcp", "vrsqrt", "vexp2", "vgetexp", "vgetmant", "vrndscale", "vreduce", "vscalef", "vrange", "vfixupimm":
-		return true, false, fmt.Errorf("amd64: unsupported instruction %s (AVX-512 special FP semantics are not yet accurately modeled): %q", ins.Op, ins.Raw)
 	case "vfpclass":
 		return true, false, c.lowerX86VFPClass(spec, bcst, ins)
 	case "addsub", "fhaddsub":
@@ -1010,6 +1008,9 @@ func (c *amd64Ctx) lowerX86M3Scalar(spec asm.OpSpec, ins asm.Instr) error {
 		} else {
 			if len(ins.Args) != 1 {
 				return fmt.Errorf("amd64 PUSHW expects 1 operand: %q", ins.Raw)
+			}
+			if segment := nativeSegmentName(ins.Args[0]); segment != "" {
+				return c.lowerNativeSegmentPush("PUSHW", segment)
 			}
 			var err error
 			val, err = c.evalIntSized(ins.Args[0], asm.I16)

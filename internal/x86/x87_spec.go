@@ -127,29 +127,33 @@ var x87CmpSpecs = func() map[asm.Op]x87CmpSpec {
 	return m
 }()
 
+type x87TranscendentalSpec struct {
+	pop             bool
+	conditionalPush bool
+	writesC2        bool
+}
+
+var x87TranscendentalSpecs = map[asm.Op]x87TranscendentalSpec{
+	"F2XM1":   {},
+	"FSIN":    {writesC2: true},
+	"FCOS":    {writesC2: true},
+	"FPTAN":   {conditionalPush: true, writesC2: true},
+	"FSINCOS": {conditionalPush: true, writesC2: true},
+	"FPATAN":  {pop: true},
+	"FYL2X":   {pop: true},
+	"FYL2XP1": {pop: true},
+}
+
 // x87UnsupportedReasons maps x87 opcodes whose exact architectural semantics
 // are intentionally not modeled (transcendentals, partial remainders, full x87
 // environment/tag-word save/restore, and FXAM tag classification) to the
 // diagnostic reason returned by lowering. Kept out of switch case clauses and
 // OpSpec literals so static op scanners do not report them as supported.
 var x87UnsupportedReasons = map[asm.Op]string{
-	"FXAM":    "exact x87 tag-word Empty/Denormal/Unsupported classification is not modeled",
-	"FLDENV":  "full x87 environment/tag-word/pointer state is not modeled",
-	"FSTENV":  "full x87 environment/tag-word/pointer state is not modeled",
-	"FSAVE":   "full x87 environment/tag-word/pointer state is not modeled",
-	"FRSTOR":  "full x87 environment/tag-word/pointer state is not modeled",
-	"F2XM1":   "exact 80-bit x87 transcendental/remainder and status-flag semantics are not modeled",
-	"FYL2X":   "exact 80-bit x87 transcendental/remainder and status-flag semantics are not modeled",
-	"FYL2XP1": "exact 80-bit x87 transcendental/remainder and status-flag semantics are not modeled",
-	"FSIN":    "exact 80-bit x87 transcendental/remainder and status-flag semantics are not modeled",
-	"FCOS":    "exact 80-bit x87 transcendental/remainder and status-flag semantics are not modeled",
-	"FSINCOS": "exact 80-bit x87 transcendental/remainder and status-flag semantics are not modeled",
-	"FPTAN":   "exact 80-bit x87 transcendental/remainder and status-flag semantics are not modeled",
-	"FPATAN":  "exact 80-bit x87 transcendental/remainder and status-flag semantics are not modeled",
-	"FPREM":   "exact 80-bit x87 transcendental/remainder and status-flag semantics are not modeled",
-	"FPREM1":  "exact 80-bit x87 transcendental/remainder and status-flag semantics are not modeled",
-	"FSCALE":  "exact 80-bit x87 transcendental/remainder and status-flag semantics are not modeled",
-	"FXTRACT": "exact 80-bit x87 transcendental/remainder and status-flag semantics are not modeled",
+	"FLDENV": "full x87 environment/tag-word/pointer state is not modeled",
+	"FSTENV": "full x87 environment/tag-word/pointer state is not modeled",
+	"FSAVE":  "full x87 environment/tag-word/pointer state is not modeled",
+	"FRSTOR": "full x87 environment/tag-word/pointer state is not modeled",
 }
 
 // x87MoveKind describes the exact architectural x87 stack effect of an
@@ -286,23 +290,28 @@ func classifyX87Move(op asm.Op, args []asm.Operand) x87MovePlan {
 type x87OpCategory uint8
 
 const (
-	x87CatUnknown      x87OpCategory = iota
-	x87CatConst                      // push constant (FLD1, FLDZ, FLDPI, FLDL2E, FLDL2T, FLDLG2, FLDLN2)
-	x87CatMove                       // FMOV*, FMOV*P, FBLD, FBSTP
-	x87CatSwap                       // FXCHD
-	x87CatArith                      // x87ArithSpecs
-	x87CatCmp                        // x87CmpSpecs
-	x87CatFCMOV                      // FCMOV*
-	x87CatUnaryInPlace               // FABS, FCHS, FSQRT, FRNDINT
-	x87CatStatusTest                 // FTST
-	x87CatFree                       // FFREE
-	x87CatRotateUp                   // FINCSTP
-	x87CatRotateDown                 // FDECSTP
-	x87CatInit                       // FINIT
-	x87CatNop                        // FCLEX, FNOP
-	x87CatControlStore               // FSTCW, FSTSW
-	x87CatControlLoad                // FLDCW
-	x87CatUnsupported                // unmodeled/approximate transcendentals, partial remainders, incomplete env/tag-word ops
+	x87CatUnknown        x87OpCategory = iota
+	x87CatConst                        // push constant (FLD1, FLDZ, FLDPI, FLDL2E, FLDL2T, FLDLG2, FLDLN2)
+	x87CatMove                         // FMOV*, FMOV*P, FBLD, FBSTP
+	x87CatSwap                         // FXCHD
+	x87CatArith                        // x87ArithSpecs
+	x87CatCmp                          // x87CmpSpecs
+	x87CatFCMOV                        // FCMOV*
+	x87CatUnaryInPlace                 // FABS, FCHS, FSQRT, FRNDINT
+	x87CatExtract                      // FXTRACT, one input becomes two results
+	x87CatScale                        // FSCALE, implicit F0 and F1
+	x87CatRemainder                    // FPREM, FPREM1
+	x87CatExamine                      // FXAM
+	x87CatStatusTest                   // FTST
+	x87CatFree                         // FFREE
+	x87CatRotateUp                     // FINCSTP
+	x87CatRotateDown                   // FDECSTP
+	x87CatInit                         // FINIT
+	x87CatNop                          // FCLEX, FNOP
+	x87CatControlStore                 // FSTCW, FSTSW
+	x87CatControlLoad                  // FLDCW
+	x87CatTranscendental               // native-only x87 transcendental math
+	x87CatUnsupported                  // incomplete env/tag-word ops
 )
 
 func classifyX87Op(op asm.Op) x87OpCategory {
@@ -326,6 +335,14 @@ func classifyX87Op(op asm.Op) x87OpCategory {
 		return x87CatSwap
 	case "FABS", "FCHS", "FSQRT", "FRNDINT":
 		return x87CatUnaryInPlace
+	case "FXTRACT":
+		return x87CatExtract
+	case "FSCALE":
+		return x87CatScale
+	case "FPREM", "FPREM1":
+		return x87CatRemainder
+	case "FXAM":
+		return x87CatExamine
 	case "FTST":
 		return x87CatStatusTest
 	case "FFREE":
@@ -342,6 +359,9 @@ func classifyX87Op(op asm.Op) x87OpCategory {
 		return x87CatControlStore
 	case "FLDCW":
 		return x87CatControlLoad
+	}
+	if _, ok := x87TranscendentalSpecs[op]; ok {
+		return x87CatTranscendental
 	}
 	if _, ok := x87UnsupportedReasons[op]; ok {
 		return x87CatUnsupported

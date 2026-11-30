@@ -20,6 +20,7 @@ type wasmExtState struct {
 	pop        func(string) (wasmValue, error)
 	cast       func(wasmValue, asm.LLVMType, bool) (wasmValue, error)
 	addressPtr func(wasmValue, int64) (wasmValue, error)
+	module     *Module
 }
 
 func (s *wasmExtState) castV128(v wasmValue, vecTy asm.LLVMType) (string, error) {
@@ -507,11 +508,10 @@ func (s *wasmExtState) lowerExtOp(op string, ins asm.Instr) (bool, error) {
 		s.push(wasmValue{typ: dstTy, val: "%" + t})
 		return true, nil
 
-	// 3. Unmodeled bulk memory passive segments, table ops, and assembler/compiler pseudo-ops
-	// must fail explicitly rather than silently dropping instructions or fabricating 0/-1.
-	case "DATADROP", "ELEMDROP", "MEMORYINIT", "TABLEINIT", "TABLECOPY", "TABLEFILL", "TABLESIZE", "TABLEGROW":
-		return true, fmt.Errorf("wasm: %s is not supported (passive data/elem segments and tables are not modeled)", ins.Op)
-	case "RESUMEPOINT", "WORD":
+	case "DATADROP", "ELEMDROP", "MEMORYINIT", "TABLEINIT", "TABLECOPY", "TABLEFILL", "TABLESIZE",
+		"TABLEGROW", "TABLEGET", "REFNULL":
+		return true, s.lowerModuleInstruction(op, ins)
+	case "WORD":
 		return true, fmt.Errorf("wasm: %s is not supported", ins.Op)
 	}
 

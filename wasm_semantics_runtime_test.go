@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -48,6 +49,11 @@ func TestCrossArchWasmObservableSemantics(t *testing.T) {
 	}
 	add("DecimalFloat", "F32Const $1.5\nI32ReinterpretF32", "1069547520")
 	add("VectorLocal", "V128Const $42,$0\nSet V0\nGet V0\nI32x4ExtractLane $0", "42")
+	add("SignedSaturatingAdd", "V128Const $0x7f,$0\nV128Const $1,$0\nI8x16AddSatS\nI8x16ExtractLaneS $0", "127")
+	add("UnsignedSaturatingAdd", "V128Const $0xff,$0\nV128Const $1,$0\nI8x16AddSatU\nI8x16ExtractLaneU $0", "255")
+	add("Q15SaturatingMultiply", "V128Const $0x8000,$0\nV128Const $0x8000,$0\nI16x8Q15MulRSatS\nI16x8ExtractLaneS $0", "32767")
+	add("LaneReplace", "V128Const $0,$0\nI32Const $123\nI8x16ReplaceLane $15\nI8x16ExtractLaneU $15", "123")
+	add("LaneShuffle", "V128Const $21,$0\nV128Const $42,$0\nI8x16Shuffle $16,$0,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14\nI16x8ExtractLaneU $0", "5418")
 	add("ExplicitTrap", "Unreachable", "trap")
 	add("DroppedLoad", "I32Const $-1\nI32Load8U $0\nDrop\nI32Const $7", "trap")
 	add("OverflowingOffset", "I32Const $-1\nI32Load8U $1", "trap")
@@ -309,7 +315,7 @@ if (f.caller(0)!==0 || f.readSP()!==16392 || new DataView(f.memory.buffer).getBi
 f.initSP();
 if (f.indirect(0)!==0 || f.readSP()!==16392) throw Error("indirect PC");
 f.initSP();
-for (const [name,pc] of [["resumePanic",1],["twoCalls",2]]) {
+for (const [name,pc] of [["resumePanic",2],["twoCalls",3]]) {
   if (f[name](0)!==1 || f.readSP()!==16368) throw Error(name+" fresh call or frame");
   if ((new DataView(f.memory.buffer).getUint32(16360,true)&0xffff)!==pc-1) throw Error(name+" panic PC");
   if (f[name](pc)!==0 || f.readSP()!==16392) throw Error(name+" resume");
@@ -362,5 +368,115 @@ func TestWasmInvalidControlAndConstants(t *testing.T) {
 				t.Fatal("invalid input accepted")
 			}
 		})
+	}
+}
+
+// Translate the same resumable function with both assemblers. The Go object
+// supplies a relocation-free Wasm body, which the test embeds in a minimal
+// executable module with the same SP global and linear memory as LLVM.
+func TestWasmExplicitResumePointExecution(t *testing.T) {
+	wasmExecutionTools(t)
+	const source = `TEXT ·resume(SB),4,$16-0
+	Get SP
+	I32Const $11
+	I32Store $0
+	RESUMEPOINT
+	Get SP
+	I32Const $22
+	I32Store $4
+	Nop
+	RETUNWIND
+	RESUMEPOINT
+	Get SP
+	I32Const $33
+	I32Store $8
+	RET
+`
+	dir := t.TempDir()
+	asmPath := filepath.Join(dir, "resume.s")
+	if err := os.WriteFile(asmPath, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("go", "tool", "asm", "-S", "-p", "plan9asmtest", "-o", filepath.Join(dir, "resume.o"), asmPath)
+	cmd.Env = append(os.Environ(), "GOOS=js", "GOARCH=wasm")
+	log, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("Go Wasm assembler: %v\n%s", err, log)
+	}
+	var body []byte
+	for _, line := range strings.Split(string(log), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || !strings.HasPrefix(fields[0], "0x") || len(fields[1]) != 2 {
+			continue
+		}
+		for i := 1; i < len(fields) && i <= 16 && len(fields[i]) == 2; i++ {
+			v, err := strconv.ParseUint(fields[i], 16, 8)
+			if err != nil {
+				break
+			}
+			body = append(body, byte(v))
+		}
+	}
+	if len(body) == 0 || len(body) > 125 || body[len(body)-1] != 0x0b {
+		t.Fatalf("unexpected Go Wasm function body: %x\n%s", body, log)
+	}
+	module := []byte{
+		0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, // Header.
+		1, 6, 1, 0x60, 1, 0x7f, 1, 0x7f, // Type (i32) -> i32.
+		3, 2, 1, 0, // One function of type 0.
+		5, 3, 1, 0, 1, // At least one page of linear memory.
+		6, 6, 1, 0x7f, 1, 0x41, 0, 0x0b, // Mutable i32 SP.
+		7, 24, 3,
+		6, 'r', 'e', 's', 'u', 'm', 'e', 0, 0,
+		6, 'm', 'e', 'm', 'o', 'r', 'y', 2, 0,
+		2, 'S', 'P', 3, 0,
+		10, byte(len(body) + 2), 1, byte(len(body)),
+	}
+	module = append(module, body...)
+
+	f, err := Parse(ArchWASM, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ir, err := Translate(f, Options{
+		Goarch: "wasm", TargetTriple: "wasm32-unknown-unknown", WASMABI: WASMABIGo,
+		Sigs:       map[string]FuncSig{"resume": {Name: "resume", Ret: Void}},
+		ResolveSym: func(sym string) string { return strings.TrimPrefix(sym, "·") },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ir = strings.Replace(ir, "@SP = external addrspace(1) global i32", "@SP = addrspace(1) global i32 0", 1)
+	ir += "\ndefine void @setSP(i32 %sp) { store i32 %sp, ptr addrspace(1) @SP\n ret void }\ndefine i32 @readSP() { %sp = load i32, ptr addrspace(1) @SP\n ret i32 %sp }\n"
+	runWasmWithNode(t, ir, fmt.Sprintf(`
+const go = new WebAssembly.Instance(new WebAssembly.Module(Buffer.from("%x", "hex"))).exports;
+const llvm = new WebAssembly.Instance(new WebAssembly.Module(require("fs").readFileSync(process.argv[1]))).exports;
+for (const pc of [0, 1, 2, 3, 4, 5, 65535, -1]) {
+  const initialSP = pc === 0 || pc === 1 ? 16384 : 16368;
+  go.SP.value = initialSP;
+  llvm.setSP(initialSP);
+  const values = (f, sp) => {
+    const mem = new Uint32Array(f.memory.buffer, 16368, 3);
+    mem.fill(0);
+    return [f.resume(pc), sp(), ...mem];
+  };
+  const want = values(go, () => go.SP.value);
+  const got = values(llvm, llvm.readSP);
+  if (got.toString() !== want.toString()) throw Error("PC "+pc+": LLVM "+got+", Go "+want);
+}
+`, module))
+
+	for _, tt := range []struct{ body, want string }{
+		{"Block\nRESUMEPOINT\nEnd", "top-level"},
+		{"I32Const $8\nRESUMEPOINT\nDrop", "empty"},
+		{"RESUMEPOINT $1", "no operands"},
+	} {
+		bad, err := Parse(ArchWASM, "TEXT bad(SB),4,$0\n"+tt.body+"\nRET")
+		if err == nil {
+			_, err = Translate(bad, Options{Goarch: "wasm", WASMABI: WASMABIGo, Sigs: map[string]FuncSig{"bad": {Name: "bad", Ret: Void}}})
+		}
+		if err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%q: got %v, want %q", tt.body, err, tt.want)
+		}
 	}
 }

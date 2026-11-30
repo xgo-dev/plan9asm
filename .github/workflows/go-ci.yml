@@ -80,6 +80,9 @@ jobs:
       - name: ARM64 Plan 9 reference corpus
         run: scripts/check-arm64-plan9-corpus.sh
 
+      - name: Compile Go assembler accepted operand forms on all five architectures
+        run: scripts/check-go-format-objects.sh
+
   reported_library_list:
     name: Third-party corpus matrix
     runs-on: ${{ github.repository_owner == 'xgo-dev' && fromJSON('["qiniu", "ubuntu-24.04-large"]') || 'ubuntu-24.04' }}
@@ -247,7 +250,40 @@ jobs:
       - name: Cross transpile, compile, link, and run
         env:
           PLAN9ASM_CROSS_EXEC: '1'
-        run: go test . -run '^(TestCrossLinuxRuntimeMatrix|TestARM64Conformance)' -count=1 -v
+        run: go test . -run '^(TestCrossLinuxRuntimeMatrix|TestCrossArch386RegisterSaveWords|TestCrossArch386LegacyTrapsAndARPL|TestCrossArchX86NativeSelectors|TestCrossArchX86NativeStateReads|TestCrossArchX86PrivateFXSpill|TestCrossArchX86PrivateXSAVEProof|TestCrossArchARMv7PredicatedLoads|TestARM64Conformance|TestARM64NEONGoAssemblerDifferential)' -count=1 -v
+
+      - name: Compare XSAVE with AVX disabled in XCR0
+        env:
+          QEMU_CPU: max,-avx
+          PLAN9ASM_TEST_EXPECT_AVX_DISABLED: '1'
+          PLAN9ASM_TEST_I386_QEMU: qemu-i386
+          PLAN9ASM_TEST_X86_64_QEMU: qemu-x86_64
+        run: go test . -run '^TestCrossArchX86PrivateFXSpill$/././^avx-only-base$' -count=1 -v
+
+  arm64-sve2p1-runtime:
+    name: ARM64 SVE2.1 differential execution
+    runs-on: ubuntu-26.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install LLVM 22, ARM64 cross compiler, and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm-22 gcc-aarch64-linux-gnu qemu-user
+          echo "PATH=/usr/lib/llvm-22/bin:$PATH" >> "$GITHUB_ENV"
+
+      - name: Setup Go
+        uses: ./.github/actions/setup-go
+        with:
+          go-version: '1.27.x'
+          cache: true
+
+      - name: Compare SVE instruction families with Go assembler output
+        env:
+          PLAN9ASM_SVE2P1_QEMU: qemu-aarch64
+        run: go test . -run '^TestARM64SVE(PredicateCounters|Quadwords|QuadGatherScatter|WhileForms|AddressAndPredicateMove|DataFamilies)$' -count=1 -v
 
   amd64-diff-gate:
     name: amd64-diff-gate (Linux, LLVM 22)
@@ -279,9 +315,13 @@ jobs:
         run: |
           set -o pipefail
           rm -f "$PLAN9ASM_DIFF_REPORT_OUT"
-          go test -v -count=1 -run '^(TestAMD64ConformanceNativeGo|TestAMD64ConformanceLLVMRuntime|TestAMD64MachineCodeDifferentialGate|TestTranslateGoModuleAMD64PopAndPushfqInitPropagation|TestTranslateGoModuleAMD64PrivateSPConfinement|TestTranslateGoModuleAMD64UndefinedFlagPropagationMatrix|TestTranslateGoModuleAMD64X87StatusAndStackPrecision|TestTranslateGoModuleAMD64VecLaneSelectPrecision|TestTranslateGoModuleAMD64PerBitEntryFlagDifferential|TestTranslateGoModuleAMD64X87StackAndConstants|TestStep1ExplicitUnsupportedAuditRegistry|TestCrossArch.*|TestWasmGoABIResumeAndFrameExecution|TestWasmInvalidControlAndConstants|TestX86BitStringRegisterOffset|TestX86MULXOperandOrder)$' . | tee "$RUNNER_TEMP/diff-gate-test.log"
+          go test -v -count=1 -run '^(TestAMD64ConformanceNativeGo|TestAMD64ConformanceLLVMRuntime|TestAMD64MachineCodeDifferentialGate|TestTranslateGoModuleAMD64PopAndPushfqInitPropagation|TestTranslateGoModuleAMD64PrivateSPConfinement|TestTranslateGoModuleAMD64UndefinedFlagPropagationMatrix|TestTranslateGoModuleAMD64X87StatusAndStackPrecision|TestTranslateGoModuleAMD64VecLaneSelectPrecision|TestTranslateGoModuleAMD64PerBitEntryFlagDifferential|TestTranslateGoModuleAMD64X87StackAndConstants|TestStep1ExplicitUnsupportedAuditRegistry|TestCrossArch.*|TestWasmGoABIResumeAndFrameExecution|TestWasmExplicitResumePointExecution|TestWasmModule.*|TestAMD64PackedStringNativeDifferential|TestAMD64AVX512SpecialFPMachineCode|TestAMD64AVX512ERMachineCode|TestWasmInvalidControlAndConstants|TestX86BitStringRegisterOffset|TestX86MULXOperandOrder)$' . | tee "$RUNNER_TEMP/diff-gate-test.log"
           grep -Fq -- '--- PASS: TestCrossArchWasmNonSaturatingTruncTraps/NodeWasmExec' "$RUNNER_TEMP/diff-gate-test.log"
           grep -Fq -- '--- PASS: TestWasmGoABIResumeAndFrameExecution' "$RUNNER_TEMP/diff-gate-test.log"
+          grep -Fq -- '--- PASS: TestWasmExplicitResumePointExecution' "$RUNNER_TEMP/diff-gate-test.log"
+          grep -Fq -- '--- PASS: TestWasmModuleTableAndSegmentExecution' "$RUNNER_TEMP/diff-gate-test.log"
+          grep -Fq -- '--- PASS: TestAMD64PackedStringNativeDifferential' "$RUNNER_TEMP/diff-gate-test.log"
+          grep -Fq -- 'AVX-512ER object encoding: 76 Go/LLVM EVEX forms matched' "$RUNNER_TEMP/diff-gate-test.log"
           grep -Fq -- '--- PASS: TestCrossArchWasmObservableSemantics' "$RUNNER_TEMP/diff-gate-test.log"
           grep -Fq -- 'wasm_trunc_executed_cases=44' "$RUNNER_TEMP/diff-gate-test.log"
           grep -Fq -- '--- PASS: TestCrossArchX86DivTrapsAndResults' "$RUNNER_TEMP/diff-gate-test.log"

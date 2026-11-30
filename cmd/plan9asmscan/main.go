@@ -42,8 +42,7 @@ type formStat struct {
 	UnsupportedCount int
 	Errors           map[string]int
 	ProbeKeys        map[string]struct{}
-	SampleInstr      plan9asm.Instr
-	HasSample        bool
+	ObjectSamples    []plan9asm.Instr
 }
 
 type parseErr struct {
@@ -68,6 +67,7 @@ type report struct {
 	ObjectCompileLLVMVersion string `json:"object_compile_llvm_version,omitempty"`
 	ObjectCompiledForms      int    `json:"object_compiled_forms,omitempty"`
 	ObjectCompileFailedForms int    `json:"object_compile_failed_forms,omitempty"`
+	ObjectProbeInputs        int    `json:"object_probe_inputs,omitempty"`
 	ContextForms             int    `json:"context_forms"`
 	UnsupportedForms         int    `json:"unsupported_forms"`
 	OfficialOpcodes          int    `json:"official_opcodes"`
@@ -200,7 +200,7 @@ func main() {
 		out        = flag.String("out", "", "write report to file (default stdout)")
 		format     = flag.String("format", "md", "output format: md|json")
 		repoRoot   = flag.String("repo-root", ".", "plan9asm repository root for lowerers and conformance data")
-		corpus     = flag.String("corpus", "std", "corpus to scan: std|go-asm|arm64-plan9|dir|encoder|formats")
+		corpus     = flag.String("corpus", "std", "corpus to scan: std|go-asm|arm64-plan9|dir|encoder|formats|go-formats")
 		goroot     = flag.String("goroot", runtime.GOROOT(), "Go root containing official assembler testdata")
 		input      = flag.String("input", "", "input file or directory for corpora that require one")
 		verifyObj  = flag.Bool("verify-obj", false, "verify LLVM 22 llc -filetype=obj object emission for every IR-generated form")
@@ -261,10 +261,16 @@ func main() {
 		ops, forms, parseErrs, pkgWithSFiles, asmFiles, err = scanDirectory(*input, arch, *goarch)
 	case "encoder":
 		ops, forms, parseErrs, asmFiles, encoderCatalog, err = scanEncoderSynthesized(*goroot, arch, *goarch)
-	case "formats":
-		ops, forms, parseErrs, asmFiles, encoderCatalog, err = scanOrthogonalFormatMatrix(*goroot, arch, *goarch)
+	case "formats", "go-formats":
+		var filter func([]formatCandidate) ([]formatCandidate, error)
+		if *corpus == "go-formats" {
+			filter = func(candidates []formatCandidate) ([]formatCandidate, error) {
+				return filterGoFormats(*goroot, *goos, *goarch, candidates)
+			}
+		}
+		ops, forms, parseErrs, asmFiles, encoderCatalog, err = scanOrthogonalFormatMatrix(*goroot, arch, *goarch, filter)
 	default:
-		fatalf("unsupported -corpus %q (expect std|go-asm|arm64-plan9|dir|encoder|formats)", *corpus)
+		fatalf("unsupported -corpus %q (expect std|go-asm|arm64-plan9|dir|encoder|formats|go-formats)", *corpus)
 	}
 	if err != nil {
 		fatalf("scan %s corpus: %v", *corpus, err)
@@ -275,7 +281,7 @@ func main() {
 		fatalf("extract supported ops: %v", err)
 	}
 
-	if *corpus == "go-asm" || *corpus == "encoder" || *corpus == "formats" {
+	if *corpus == "go-asm" || *corpus == "encoder" || *corpus == "formats" || *corpus == "go-formats" {
 		if encoderCatalog == nil {
 			encoderCatalog, err = loadEncoderForms(*goroot, *goarch)
 			if err != nil {
@@ -303,6 +309,11 @@ func main() {
 			fatalf("verify object compilation: %v", err)
 		}
 		attachObjectCompilation(&rep, compiled, failed, llvmVer)
+		for _, form := range rep.Forms {
+			if form.ObjectCompiled || form.ObjectError != "" {
+				rep.ObjectProbeInputs += len(forms[form.Form].ObjectSamples)
+			}
+		}
 	}
 	if strings.TrimSpace(*diffReport) != "" {
 		dr, err := loadDiffExecutionReport(*diffReport)
@@ -636,6 +647,10 @@ func archConstraintSatisfiable(expr constraint.Expr, goarch string, negated bool
 }
 
 func addFormStat(forms map[string]*formStat, arch plan9asm.Arch, goarch string, ins plan9asm.Instr, file string) {
+	addFormStatWithSamples(forms, arch, goarch, ins, file, false)
+}
+
+func addFormStatWithSamples(forms map[string]*formStat, arch plan9asm.Arch, goarch string, ins plan9asm.Instr, file string, allSamples bool) {
 	desc := plan9asm.DescribeInstruction(arch, goarch, ins)
 	if desc.Opcode == "" || desc.Opcode == string(plan9asm.OpLABEL) {
 		return
@@ -667,9 +682,8 @@ func addFormStat(forms map[string]*formStat, arch plan9asm.Arch, goarch string, 
 	switch {
 	case err == nil:
 		st.SupportedCount++
-		if !st.HasSample {
-			st.SampleInstr = ins
-			st.HasSample = true
+		if allSamples || len(st.ObjectSamples) == 0 {
+			st.ObjectSamples = append(st.ObjectSamples, ins)
 		}
 	case errors.Is(err, plan9asm.ErrProbeNeedsContext):
 		st.ContextCount++
@@ -967,12 +981,12 @@ func attachObjectCompilation(rep *report, compiled map[string]bool, failed map[s
 		if rep.Forms[i].Status != "supported" {
 			continue
 		}
-		if compiled[rep.Forms[i].Form] {
-			rep.Forms[i].ObjectCompiled = true
-			rep.ObjectCompiledForms++
-		} else if msg, ok := failed[rep.Forms[i].Form]; ok {
+		if msg, ok := failed[rep.Forms[i].Form]; ok {
 			rep.Forms[i].ObjectError = msg
 			rep.ObjectCompileFailedForms++
+		} else if compiled[rep.Forms[i].Form] {
+			rep.Forms[i].ObjectCompiled = true
+			rep.ObjectCompiledForms++
 		}
 	}
 }

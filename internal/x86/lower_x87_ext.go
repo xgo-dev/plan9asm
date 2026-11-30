@@ -56,6 +56,9 @@ func (c *amd64Ctx) lowerX87Ext(op asm.Op, ins asm.Instr) (ok bool, terminated bo
 		sig := c.x87IR("select i1 %s, i64 %s, i64 %s", useCeil, cst.SigCeil, cst.SigFloor)
 		return true, false, c.pushX87Value(c.packX87(sig, cst.SignExp))
 	}
+	if spec, found := x87TranscendentalSpecs[op]; found {
+		return true, false, c.lowerX87Transcendental(op, spec, ins)
+	}
 	if reason, found := x87UnsupportedReasons[op]; found {
 		return true, false, fmt.Errorf("%s: unsupported instruction %s (%s): %q", c.goarch, op, reason, ins.Raw)
 	}
@@ -77,16 +80,20 @@ func (c *amd64Ctx) lowerX87Ext(op asm.Op, ins asm.Instr) (ok bool, terminated bo
 		return true, false, c.lowerX87ExtMovExt80(op == "FMOVXP", ins)
 	case "FBLD", "FBSTP":
 		return true, false, c.lowerX87ExtBCD(op == "FBSTP", ins)
+	case "FXTRACT", "FSCALE", "FPREM", "FPREM1":
+		return true, false, c.lowerX87ImplicitMath(op, ins)
+
 	case "FFREE":
 		if len(ins.Args) != 1 {
 			return true, false, fmt.Errorf("386 FFREE expects x87 reg: %q", ins.Raw)
 		}
-		_, ok := x87OperandReg(ins.Args[0])
+		idx, ok := x87OperandReg(ins.Args[0])
 		if !ok {
 			return true, false, fmt.Errorf("386 FFREE expects x87 reg: %q", ins.Raw)
 		}
 		// Intel SDM Vol. 2A FFREE: marks the slot's tag empty without modifying
 		// TOP or the physical data register R[(TOP+idx)&7].
+		c.setX87Tag(idx, false)
 		return true, false, nil
 	case "FINCSTP":
 		if len(ins.Args) != 0 {

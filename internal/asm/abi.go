@@ -110,6 +110,9 @@ type Options struct {
 	// WASMABI selects the WebAssembly physical ABI.
 	WASMABI WASMABI
 
+	// WASMModule supplies bindings for table and passive-segment instructions.
+	WASMModule *WASMModuleBindings
+
 	// X87Mode controls explicit x87 instruction lowering for GOARCH=386.
 	X87Mode X87Mode
 

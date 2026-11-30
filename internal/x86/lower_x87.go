@@ -103,9 +103,22 @@ func (c *amd64Ctx) computeX87SWCWInit() []bool {
 		queue = queue[1:]
 		inQueue[bi] = false
 		cur := inInit[bi]
+		saved := false
 		terminated := false
 		for ii, ins := range c.blocks[bi].instrs {
 			op := asm.Op(strings.ToUpper(string(ins.Op)))
+			if c.fxSpill {
+				if format, ok := fpSpillAt(c.blocks[bi].instrs, ii); ok {
+					if format.mask&xstateX87 != 0 {
+						if format.save {
+							saved = cur
+						} else {
+							cur = saved
+						}
+					}
+					continue
+				}
+			}
 			switch {
 			case op == "FINIT" || op == "FLDCW":
 				cur = true
@@ -161,6 +174,7 @@ func (c *amd64Ctx) lowerX87(op asm.Op, ins asm.Instr) (ok bool, terminated bool,
 		// (aliased by M0..M7).
 		fmt.Fprintf(c.b, "  store i16 895, ptr %s\n", c.x87ControlSlot)
 		fmt.Fprintf(c.b, "  store i16 0, ptr %s\n", c.x87StatusSlot)
+		c.resetX87Tags(0)
 		c.x87CWInitialized = true
 		return true, false, nil
 
@@ -407,6 +421,13 @@ func (c *amd64Ctx) lowerX87(op asm.Op, ins asm.Instr) (ok bool, terminated bool,
 		c.storeX87Value(0, res)
 		return true, false, nil
 
+	case "FXAM":
+		if len(ins.Args) != 0 {
+			return true, false, fmt.Errorf("%s FXAM takes no operands: %q", c.goarch, ins.Raw)
+		}
+		c.examineX87()
+		return true, false, nil
+
 	case "FTST":
 		if len(ins.Args) != 0 {
 			return true, false, fmt.Errorf("386 FTST takes no operands: %q", ins.Raw)
@@ -486,6 +507,7 @@ func (c *amd64Ctx) x87PhysSignExpPtr(physIdx int) string {
 }
 
 func (c *amd64Ctx) resetX87TopForMMX() {
+	c.resetX87Tags(255)
 	status := c.x87IR("load i16, ptr %s", c.x87StatusSlot)
 	cleared := c.x87IR("and i16 %s, %d", status, ^uint16(0x3800))
 	fmt.Fprintf(c.b, "  store i16 %s, ptr %s\n", cleared, c.x87StatusSlot)
@@ -518,13 +540,65 @@ func (c *amd64Ctx) pushX87Value(value x87Value) error {
 	// value without touching any of the other 7 physical registers R0..R7.
 	c.adjustX87Top(-1)
 	c.storeX87Value(0, value)
+	c.setX87Tag(0, true)
 	return nil
 }
 
 func (c *amd64Ctx) popX87Value() {
 	// Intel SDM: popping marks the popped slot's tag empty and increments TOP
 	// without clearing the underlying physical data register R[oldTOP].
+	c.setX87Tag(0, false)
 	c.adjustX87Top(1)
+}
+
+func (c *amd64Ctx) resetX87Tags(tags uint8) {
+	if c.x87TagSlot != "" {
+		fmt.Fprintf(c.b, "  store i8 %d, ptr %s\n", tags, c.x87TagSlot)
+	}
+}
+
+func (c *amd64Ctx) x87TagMask(index int) string {
+	top := c.x87TopIndex()
+	phys := c.x87IR("add i16 %s, %d", top, index)
+	shift := c.x87IR("trunc i16 %s to i8", c.x87IR("and i16 %s, 7", phys))
+	return c.x87IR("shl i8 1, %s", shift)
+}
+
+func (c *amd64Ctx) setX87Tag(index int, occupied bool) {
+	if c.x87TagSlot == "" {
+		return
+	}
+	mask := c.x87TagMask(index)
+	tags := c.x87IR("load i8, ptr %s", c.x87TagSlot)
+	if occupied {
+		tags = c.x87IR("or i8 %s, %s", tags, mask)
+	} else {
+		tags = c.x87IR("and i8 %s, %s", tags, c.x87IR("xor i8 %s, -1", mask))
+	}
+	fmt.Fprintf(c.b, "  store i8 %s, ptr %s\n", tags, c.x87TagSlot)
+}
+
+func (c *amd64Ctx) examineX87() {
+	sig, se := c.partsX87(c.loadX87Value(0))
+	exp := c.x87IR("and i16 %s, 32767", se)
+	sign := c.x87IR("and i16 %s, 512", c.x87IR("lshr i16 %s, 6", se))
+	integerBit := c.x87IR("icmp slt i64 %s, 0", sig)
+	zero := c.x87IR("icmp eq i64 %s, 0", sig)
+	infinity := c.x87IR("icmp eq i64 %s, -9223372036854775808", sig)
+	expZero := c.x87IR("icmp eq i16 %s, 0", exp)
+	expMax := c.x87IR("icmp eq i16 %s, 32767", exp)
+	// A zero exponent classifies pseudo-denormals as denormals. A missing
+	// explicit integer bit in any other exponent encodes an unsupported value.
+	zeroExpClass := c.x87IR("select i1 %s, i16 16384, i16 17408", zero)
+	maxExpClass := c.x87IR("select i1 %s, i16 1280, i16 256", infinity)
+	nonZeroExpClass := c.x87IR("select i1 %s, i16 %s, i16 1024", expMax, maxExpClass)
+	nonZeroExpClass = c.x87IR("select i1 %s, i16 %s, i16 0", integerBit, nonZeroExpClass)
+	class := c.x87IR("select i1 %s, i16 %s, i16 %s", expZero, zeroExpClass, nonZeroExpClass)
+	tags := c.x87IR("load i8, ptr %s", c.x87TagSlot)
+	tag := c.x87IR("and i8 %s, %s", tags, c.x87TagMask(0))
+	empty := c.x87IR("icmp eq i8 %s, 0", tag)
+	class = c.x87IR("select i1 %s, i16 16640, i16 %s", empty, class)
+	c.projectX87Status(c.x87IR("or i16 %s, %s", class, sign), 0x4700)
 }
 
 func (c *amd64Ctx) f64ToX87Value(f64 string) (x87Value, error) {
@@ -643,7 +717,7 @@ type x87NativeOperand struct {
 	typ     string
 }
 
-func (c *amd64Ctx) emitX87NativeAsm(code string, outputs, inputs []x87NativeOperand) {
+func (c *amd64Ctx) emitX87NativeAsm(code string, outputs, inputs []x87NativeOperand, extraClobbers ...string) {
 	constraints := make([]string, 0, len(outputs)+len(inputs)+1)
 	arguments := make([]string, 0, len(outputs)+len(inputs))
 	for index, op := range append(append([]x87NativeOperand(nil), outputs...), inputs...) {
@@ -655,6 +729,7 @@ func (c *amd64Ctx) emitX87NativeAsm(code string, outputs, inputs []x87NativeOper
 		arguments = append(arguments, fmt.Sprintf("ptr elementtype(%s) %s", op.typ, op.pointer))
 	}
 	constraints = append(constraints, "~{st},~{st(1)},~{st(2)},~{st(3)},~{st(4)},~{st(5)},~{st(6)},~{st(7)},~{fpsr},~{memory}")
+	constraints = append(constraints, extraClobbers...)
 	fmt.Fprintf(c.b, "  call void asm sideeffect %q, %q(%s)\n", code, strings.Join(constraints, ","), strings.Join(arguments, ", "))
 }
 
@@ -931,14 +1006,18 @@ func (c *amd64Ctx) x87PortableFromSigned(value string, bits int) (x87Value, erro
 	if bits != 64 {
 		value = c.x87IR("sext i%d %s to i64", bits, value)
 	}
+	c.projectX87Status("0", 0x0200)
+	return c.x87PortableFromI64(value), nil
+}
+
+func (c *amd64Ctx) x87PortableFromI64(value string) x87Value {
 	neg := c.x87IR("icmp slt i64 %s, 0", value)
 	mag := c.x87IR("select i1 %s, i64 %s, i64 %s", neg, c.x87IR("sub i64 0, %s", value), value)
 	leading := c.x87IR("call i64 @llvm.ctlz.i64(i64 %s, i1 false)", mag)
 	sig := c.x87IR("shl i64 %s, %s", mag, c.x87IR("and i64 %s, 63", leading))
 	exp := c.x87IR("select i1 %s, i64 0, i64 %s", c.x87IR("icmp eq i64 %s, 0", mag), c.x87IR("sub i64 16446, %s", leading))
 	se := c.x87IR("trunc i64 %s to i16", c.x87IR("or i64 %s, %s", exp, c.x87IR("select i1 %s, i64 32768, i64 0", neg)))
-	c.projectX87Status("0", 0x0200)
-	return c.packX87(sig, se), nil
+	return c.packX87(sig, se)
 }
 
 func (c *amd64Ctx) x87PortableToSigned(value x87Value, bits int, cw string) (string, error) {

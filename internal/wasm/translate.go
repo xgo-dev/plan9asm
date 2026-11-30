@@ -41,7 +41,7 @@ type wasmControlFrame struct {
 // LLVM SSA. The direct ABI maps FP operands through FuncSig.Frame. The Go ABI
 // instead recreates the official compiler's linear-memory stack, register
 // globals, resumable calls, and unwind return protocol.
-func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve func(string) string, sigs map[string]asm.FuncSig, wasmABI asm.WASMABI, annotateSource bool) error {
+func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve func(string) string, sigs map[string]asm.FuncSig, wasmABI asm.WASMABI, annotateSource bool, module *Module) error {
 	useGoStack := wasmABI == asm.WASMABIGo
 	goABI := useGoStack && !sig.WASMNative
 	physicalRet := sig.Ret
@@ -1152,6 +1152,13 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 	callPCs := make(map[int]int)
 	if useGoStack {
 		pcID, depth := 0, 0
+		if fn.FrameSize != 0 {
+			// Go's generated SP adjustment starts a new pcsp range.
+			pcID++
+		}
+		addResumePoint := func(i int) {
+			resumePoints[i] = resumePoint{pc: pcID, label: fmt.Sprintf("wasm_resume_%d", pcID)}
+		}
 		for i, ins := range fn.Instrs {
 			op := asm.NormalizeInstructionOpcode(ins.Op)
 			switch op {
@@ -1159,6 +1166,14 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 				depth++
 			case "END":
 				depth--
+			case "NOP":
+				pcID++
+			case "RESUMEPOINT":
+				if !goABI || depth != 0 || len(ins.Args) != 0 {
+					return fmt.Errorf("%w: RESUMEPOINT requires the top-level resumable Go ABI and takes no operands", asm.ErrProbeNeedsContext)
+				}
+				pcID++
+				addResumePoint(i)
 			case "CALL", "CALLNORESUME":
 				if op == "CALL" && depth != 0 {
 					return errors.New("Go ABI CALL requires top-level control flow; use CALLNORESUME inside a block")
@@ -1174,11 +1189,16 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 						callPCs[i]--
 					}
 				}
-				if goABI && op == "CALL" {
-					// sigpanic saves the PC of the call for its stack trace.
-					// Dispatch by the distinct PC after the call.
-					resumePoints[i] = resumePoint{pc: pcID, label: fmt.Sprintf("wasm_resume_%d", pcID)}
+				if op == "CALLNORESUME" && i+1 < len(fn.Instrs) && asm.NormalizeInstructionOpcode(fn.Instrs[i+1].Op) == "RESUMEPOINT" {
+					// The assembler records the following instruction's PC.
+					callPCs[i]++
 				}
+				if goABI && op == "CALL" {
+					addResumePoint(i)
+				}
+			}
+			if pcID >= 1<<16 {
+				return errors.New("Go WebAssembly function exceeds the 16-bit PC_B range")
 			}
 		}
 	}
@@ -1206,8 +1226,29 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		if annotateSource && ins.Raw != "" {
 			fmt.Fprintf(b, "  ; %s\n", strings.ReplaceAll(ins.Raw, "\n", " "))
 		}
+		if op == "RESUMEPOINT" {
+			point, ok := resumePoints[insIndex]
+			if !ok {
+				return fmt.Errorf("%w: RESUMEPOINT requires the resumable Go ABI", asm.ErrProbeNeedsContext)
+			}
+			if !blockTerminated {
+				if len(stack) != 0 {
+					return errors.New("RESUMEPOINT requires an empty WebAssembly operand stack")
+				}
+				fmt.Fprintf(b, "  br label %%%s\n", point.label)
+			}
+			stack = stack[:0]
+			emitLabel(point.label)
+			continue
+		}
 		if blockTerminated {
-			delete(resumePoints, insIndex)
+			if point, ok := resumePoints[insIndex]; ok {
+				// A dead CALL has no normal predecessor. Its continuation is
+				// still a top-level entry in Go's resume table.
+				stack = stack[:0]
+				emitLabel(point.label)
+				continue
+			}
 			switch op {
 			case "BLOCK", "IF", "LOOP":
 				deadDepth++
@@ -1878,7 +1919,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			b.WriteString("  call void @llvm.trap()\n  unreachable\n")
 			blockTerminated = true
 		default:
-			ext := wasmExtState{b: b, newTmp: newTmp, push: push, pop: pop, cast: cast, addressPtr: memargPtr}
+			ext := wasmExtState{b: b, newTmp: newTmp, push: push, pop: pop, cast: cast, addressPtr: memargPtr, module: module}
 			handled, err := ext.lowerExtOp(op, ins)
 			if err != nil {
 				return err
@@ -1913,13 +1954,20 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		}
 	}
 	if goABI {
-		b.WriteString("wasm_dispatch:\n  switch i32 %pc_b, label %wasm_entry_body [")
+		// Go's br_table maps every PC range to the preceding resume point
+		// and uses the last resume point as its default.
+		section := "wasm_entry_body"
+		begin := 0
+		var cases strings.Builder
 		for i := range fn.Instrs {
 			if point, ok := resumePoints[i]; ok {
-				fmt.Fprintf(b, " i32 %d, label %%%s", point.pc, point.label)
+				for pc := begin; pc < point.pc; pc++ {
+					fmt.Fprintf(&cases, " i32 %d, label %%%s", pc, section)
+				}
+				begin, section = point.pc, point.label
 			}
 		}
-		b.WriteString(" ]\n")
+		fmt.Fprintf(b, "wasm_dispatch:\n  switch i32 %%pc_b, label %%%s [%s ]\n", section, cases.String())
 	}
 	b.WriteString("}\n")
 	return nil

@@ -120,6 +120,64 @@ func (c *amd64Ctx) truncI64(v string, ty asm.LLVMType) string {
 	return "%" + t
 }
 
+var x86RegisterSaveOrder = [...]asm.Reg{asm.AX, asm.CX, asm.DX, asm.BX, asm.SP, asm.BP, asm.SI, asm.DI}
+
+func (c *amd64Ctx) lower386RegisterSave(op asm.Op, ins asm.Instr) error {
+	if c.goarch != "386" {
+		return fmt.Errorf("amd64 %s requires GOARCH=386", op)
+	}
+	if len(ins.Args) != 0 {
+		return fmt.Errorf("386 %s takes no operands: %q", op, ins.Raw)
+	}
+	ty, width, push, pop := asm.I32, 4, c.pushI32, c.popI32
+	if op == "PUSHAW" || op == "POPAW" {
+		ty, width, push, pop = asm.I16, 2, c.pushI16, c.popI16
+	}
+	if op == "PUSHAL" || op == "PUSHAW" {
+		originalSP, err := c.loadReg(asm.SP)
+		if err != nil {
+			return err
+		}
+		for _, reg := range x86RegisterSaveOrder {
+			value := originalSP
+			if reg != asm.SP {
+				value, err = c.loadReg(reg)
+				if err != nil {
+					return err
+				}
+			}
+			if err := push(c.truncI64(value, ty)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for i := len(x86RegisterSaveOrder) - 1; i >= 0; i-- {
+		reg := x86RegisterSaveOrder[i]
+		if reg == asm.SP {
+			// POPA skips the saved SP slot without reading it.
+			sp, err := c.loadReg(asm.SP)
+			if err != nil {
+				return err
+			}
+			next := c.newTmp()
+			fmt.Fprintf(c.b, "  %%%s = add i64 %s, %d\n", next, sp, width)
+			if err := c.storeRegUnchecked(asm.SP, "%"+next); err != nil {
+				return err
+			}
+			continue
+		}
+		value, err := pop()
+		if err != nil {
+			return err
+		}
+		if err := c.storeRegSized(reg, ty, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (c *amd64Ctx) lowerArith(op asm.Op, ins asm.Instr) (ok bool, terminated bool, err error) {
 	switch op {
 	case "PUSHL":
@@ -128,6 +186,9 @@ func (c *amd64Ctx) lowerArith(op asm.Op, ins asm.Instr) (ok bool, terminated boo
 		}
 		if len(ins.Args) != 1 {
 			return true, false, fmt.Errorf("amd64 PUSHL expects src: %q", ins.Raw)
+		}
+		if segment := nativeSegmentName(ins.Args[0]); segment != "" {
+			return true, false, c.lowerNativeSegmentPush("PUSHL", segment)
 		}
 		v32, err := c.evalIntSized(ins.Args[0], asm.I32)
 		if err != nil {
@@ -187,72 +248,16 @@ func (c *amd64Ctx) lowerArith(op asm.Op, ins asm.Instr) (ok bool, terminated boo
 		fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", flags64, flags32)
 		c.unpackX86Flags("%"+flags64, 32)
 		return true, false, nil
-	case "PUSHAL":
-		if c.goarch != "386" {
-			return true, false, fmt.Errorf("amd64 PUSHAL requires GOARCH=386")
-		}
-		if len(ins.Args) != 0 {
-			return true, false, fmt.Errorf("amd64 PUSHAL takes no operands: %q", ins.Raw)
-		}
-		originalSP, err := c.loadReg(asm.SP)
-		if err != nil {
-			return true, false, err
-		}
-		pushReg := func(r asm.Reg) error {
-			v, err := c.loadReg(r)
-			if err != nil {
-				return err
-			}
-			return c.pushI32(c.truncI64(v, asm.I32))
-		}
-		for _, r := range []asm.Reg{asm.AX, asm.CX, asm.DX, asm.BX} {
-			if err := pushReg(r); err != nil {
-				return true, false, err
-			}
-		}
-		if err := c.pushI32(c.truncI64(originalSP, asm.I32)); err != nil {
-			return true, false, err
-		}
-		for _, r := range []asm.Reg{asm.BP, asm.SI, asm.DI} {
-			if err := pushReg(r); err != nil {
-				return true, false, err
-			}
-		}
-		return true, false, nil
-	case "POPAL":
-		if c.goarch != "386" {
-			return true, false, fmt.Errorf("amd64 POPAL requires GOARCH=386")
-		}
-		if len(ins.Args) != 0 {
-			return true, false, fmt.Errorf("amd64 POPAL takes no operands: %q", ins.Raw)
-		}
-		for _, r := range []asm.Reg{asm.DI, asm.SI, asm.BP} {
-			v, err := c.popI32()
-			if err != nil {
-				return true, false, err
-			}
-			if err := c.storeRegSized(r, asm.I32, v); err != nil {
-				return true, false, err
-			}
-		}
-		if _, err := c.popI32(); err != nil { // POPAL deliberately does not restore SP.
-			return true, false, err
-		}
-		for _, r := range []asm.Reg{asm.BX, asm.DX, asm.CX, asm.AX} {
-			v, err := c.popI32()
-			if err != nil {
-				return true, false, err
-			}
-			if err := c.storeRegSized(r, asm.I32, v); err != nil {
-				return true, false, err
-			}
-		}
-		return true, false, nil
+	case "PUSHAL", "PUSHAW", "POPAL", "POPAW":
+		return true, false, c.lower386RegisterSave(op, ins)
 	case "PUSHQ":
 		// Stack-manipulation appears in syscall asm stubs (e.g. preserve return
 		// address register around SYSCALL). Lower to the local virtual stack.
 		if len(ins.Args) != 1 {
 			return true, false, fmt.Errorf("amd64 PUSHQ expects src: %q", ins.Raw)
+		}
+		if segment := nativeSegmentName(ins.Args[0]); segment != "" {
+			return true, false, c.lowerNativeSegmentPush("PUSHQ", segment)
 		}
 		v, err := c.evalI64(ins.Args[0])
 		if err != nil {
@@ -307,6 +312,7 @@ func (c *amd64Ctx) lowerArith(op asm.Op, ins asm.Instr) (ok bool, terminated boo
 		// Prefetch does not change SSA-visible values.
 		return true, false, nil
 	case "EMMS":
+		c.resetX87Tags(0)
 		// Clear hardware x87 tag word when x87 hardware inline asm is active so
 		// any preceding native MMX callee state cannot fault subsequent x87 ops.
 		if c.usedX87 && c.useHardwareX87() {

@@ -259,6 +259,12 @@ func TranslateFuncWithOptions(b *strings.Builder, fn asm.Func, sig asm.FuncSig, 
 
 	c := newX86Ctx(b, fn, sig, opt.ResolveSym, opt.Sigs, opt.Goarch, opt.TargetTriple, opt.AnnotateSource)
 	c.x87Mode = opt.X87Mode
+	c.fxSpill = usesFXSpill(fn)
+	if c.fxSpill {
+		if _, err := CheckPreparedABI0ResultInit(fn, sig, opt.Goarch, opt.ResolveSym, opt.Sigs, opt.X87Mode, opt.TargetTriple); err != nil {
+			return err
+		}
+	}
 	c.volatileGlobals = opt.VolatileGlobals
 	if err := c.emitEntryAllocas(); err != nil {
 		return err
@@ -348,6 +354,11 @@ func (c *amd64Ctx) lowerInstr(bi int, ii int, ins asm.Instr, emitBr amd64EmitBr,
 	if strings.HasPrefix(op, "GET_TLS(") || op == "PUSH_REGS_HOST_TO_ABI0()" || op == "POP_REGS_HOST_TO_ABI0()" {
 		return false, fmt.Errorf("%w: expand runtime assembly macro %s before x86 translation", asm.ErrProbeNeedsContext, op)
 	}
+	if c.fxSpill {
+		if format, ok := fpSpillAt(c.blocks[bi].instrs, ii); ok {
+			return false, c.emitFXSpill(format, ins)
+		}
+	}
 	switch asm.Op(op) {
 	case asm.OpTEXT, asm.OpBYTE, asm.OpWORD, asm.OpLONG, asm.OpQUAD:
 		return false, nil
@@ -410,6 +421,11 @@ func (c *amd64Ctx) lowerInstr(bi int, ii int, ins asm.Instr, emitBr amd64EmitBr,
 		return false, nil
 	}
 	if locked {
+		spec, _ := OpTable.Lookup(asm.Op(op))
+		_, segmentMove := nativeSegmentMove(ins)
+		if isNativeStateOp(spec) || segmentMove || nativeSegmentPush(ins) != "" {
+			return false, fmt.Errorf("%s: unsupported LOCK prefix on %s", c.goarch, op)
+		}
 		if ok, term, err := c.lowerLockedRMW(asm.Op(op), ins); ok {
 			return term, err
 		}

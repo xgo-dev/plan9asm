@@ -955,7 +955,7 @@ func TestM5_WASMRejectsUnmodeledSegmentAndTableOps(t *testing.T) {
 		{"DataDrop", "DataDrop $0\n"},
 		{"ElemDrop", "ElemDrop $0\n"},
 		{"TableInit", "I32Const $0\nI32Const $0\nI32Const $0\nTableInit $0\n"},
-		{"TableCopy", "I32Const $0\nI32Const $0\nI32Const $0\nTableCopy $0\n"},
+		{"TableCopy", "I32Const $0\nI32Const $0\nI32Const $0\nTableCopy $0,$0\n"},
 		{"TableFill", "I32Const $0\nI32Const $0\nI32Const $0\nTableFill $0\n"},
 		{"TableSize", "TableSize $0\nDrop\n"},
 		{"TableGrow", "I32Const $0\nI32Const $1\nTableGrow $0\nDrop\n"},

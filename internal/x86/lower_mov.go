@@ -17,6 +17,10 @@ func (c *amd64Ctx) lowerMov(op asm.Op, ins asm.Instr) (ok bool, terminated bool,
 		return true, false, fmt.Errorf("amd64 %s expects 2 operands: %q", op, ins.Raw)
 	}
 	src, dst := ins.Args[0], ins.Args[1]
+	if spec, ok := nativeSegmentMove(ins); ok {
+		ins.Args = ins.Args[1:]
+		return true, false, c.lowerNativeStateRead(spec, ins)
+	}
 	if readsCallerPC(ins, c.goarch) {
 		if !matchesX86Target(c.goarch, c.targetTriple) {
 			return true, false, fmt.Errorf("%w: x86 caller return PC requires a matching explicit target", asm.ErrProbeNeedsContext)

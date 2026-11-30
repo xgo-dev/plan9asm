@@ -11,11 +11,15 @@ import (
 )
 
 func TestARM64NEONGoAssemblerDifferential(t *testing.T) {
-	if runtime.GOARCH != "arm64" || (runtime.GOOS != "linux" && runtime.GOOS != "darwin") {
-		t.Skip("native arm64 required for Go assembler differential")
+	cross := os.Getenv("PLAN9ASM_CROSS_EXEC") == "1" && runtime.GOOS == "linux" && runtime.GOARCH == "amd64"
+	if !cross && (runtime.GOARCH != "arm64" || (runtime.GOOS != "linux" && runtime.GOOS != "darwin")) {
+		t.Skip("requires arm64 or the Linux cross-execution tools")
 	}
 	ins := []string{
-		"VREV32 V1.B16,V0.B16", "VREV64 V2.S2,V0.S2", "VSHL $7,V1.B8,V0.B8", "VSRI $12,V2.H8,V0.H8",
+		"VREV16 V1.B8,V0.B8", "VREV16 V1.B16,V0.B16",
+		"VREV32 V1.B8,V0.B8", "VREV32 V1.B16,V0.B16", "VREV32 V1.H4,V0.H4", "VREV32 V1.H8,V0.H8",
+		"VREV64 V2.B8,V0.B8", "VREV64 V2.B16,V0.B16", "VREV64 V2.H4,V0.H4", "VREV64 V2.H8,V0.H8",
+		"VREV64 V2.S2,V0.S2", "VREV64 V2.S4,V0.S4", "VSHL $7,V1.B8,V0.B8", "VSRI $12,V2.H8,V0.H8",
 		"VUSHR $8,V2.B16,V0.B16", "VZIP1 V2.H8,V1.H8,V0.H8", "VZIP2 V2.S4,V1.S4,V0.S4",
 		"VEXT $7,V2.B8,V1.B8,V0.B8", "VDUP V3.B[14],V0", "VDUP V2.S[2],V0.S4", "VDUP R5,V0.H4",
 		"VTBL V0.B16,[V1.B16,V2.B16,V3.B16],V0.B16", "VTBX V1.B8,[V2.B16,V3.B16],V0.B8",
@@ -25,6 +29,9 @@ func TestARM64NEONGoAssemblerDifferential(t *testing.T) {
 	}
 	// Optional extensions are independent of the modeled baseline NEON forms.
 	feature := func(linux, darwin string) bool {
+		if cross {
+			return false
+		}
 		if runtime.GOOS == "darwin" {
 			out, _ := exec.Command("sysctl", "-n", "hw.optional.arm.FEAT_"+darwin).Output()
 			return strings.TrimSpace(string(out)) == "1"
@@ -79,12 +86,28 @@ func main(){
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.Command("go", "run", ".")
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOWORK=off")
+	bin := filepath.Join(dir, "oracle")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Dir = dir
+	build.Env = append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0", "GOARCH=arm64", "GOOS="+runtime.GOOS)
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build Go oracle: %v\n%s", err, out)
+	}
+	var compiler, run []string
+	if cross {
+		compiler = []string{"aarch64-linux-gnu-gcc"}
+		run = []string{"qemu-aarch64", "-L", "/usr/aarch64-linux-gnu"}
+	} else {
+		_, clang := requireLlcAndClang(t)
+		compiler = []string{clang}
+	}
+	cmd := exec.Command(bin)
+	if cross {
+		cmd = exec.Command(run[0], append(append([]string(nil), run[1:]...), bin)...)
+	}
 	native, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("Go native: %v\n%s", err, native)
+		t.Fatalf("run Go oracle: %v\n%s", err, native)
 	}
 	triple := testTargetTriple(runtime.GOOS, "arm64")
 	f, err := Parse(ArchARM64, src.String())
@@ -96,7 +119,6 @@ func main(){
 	if err != nil {
 		t.Fatal(err)
 	}
-	llc, clang := requireLlcAndClang(t)
 	harness := fmt.Sprintf(`#include <stdio.h>
 extern void neonProbe(unsigned char *,unsigned char *);
 int main(void) {
@@ -105,7 +127,7 @@ int main(void) {
  neonProbe(out,in);
  for(unsigned i=0;i<sizeof(out);i++)printf("%%02x",out[i]);
 }`, len(ins)*16)
-	got := compileAndRunRuntimeTestWithCompilerOutput(t, llc, []string{clang}, "neonProbe", triple, ir, harness, nil)
+	got := compileAndRunRuntimeTestWithCompilerOutput(t, findLLVM22Tool("llc"), compiler, "neonProbe", triple, ir, harness, run)
 	if len(native) != len(ins)*32 || len(got) != len(native) {
 		t.Fatalf("output sizes: got %d, native %d, expected %d", len(got), len(native), len(ins)*32)
 	}
@@ -142,4 +164,56 @@ func TestARM64LegacySHA1RegisterEncoding(t *testing.T) {
 			}
 		}
 	}
+}
+
+// MOVWU uses a 32-bit load for a bare symbol and ADRP/ADD for a symbol address.
+func TestCrossLinuxRuntimeMatrixARM64MOVWUSymbol(t *testing.T) {
+	const src = `TEXT address(SB), NOSPLIT, $0-8
+MOVWU $slot(SB), R0
+MOVD R0, ret+0(FP)
+RET
+TEXT load(SB), NOSPLIT, $0-8
+MOVWU slot(SB), R0
+MOVD R0, ret+0(FP)
+RET
+`
+	const main = `
+#include <stdint.h>
+extern uintptr_t address(void);
+extern uint64_t load(void);
+const uint32_t slot = UINT32_C(0xfedcba98);
+int main(void) {
+    if (address() != (uintptr_t)&slot) return 1;
+    if (load() != slot || load() != UINT32_C(0xfedcba98)) return 2;
+    return 0;
+}
+`
+	f, err := Parse(ArchARM64, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := FuncSig{Ret: I64, Frame: FrameLayout{Results: []FrameSlot{{Type: I64, Field: -1}}}}
+	triple := "aarch64-unknown-linux-gnu"
+	var compiler, run []string
+	switch {
+	case os.Getenv("PLAN9ASM_CROSS_EXEC") == "1":
+		compiler = []string{"aarch64-linux-gnu-gcc"}
+		run = []string{"qemu-aarch64", "-L", "/usr/aarch64-linux-gnu"}
+	case runtime.GOARCH == "arm64" && (runtime.GOOS == "linux" || runtime.GOOS == "darwin"):
+		_, clang := requireLlcAndClang(t)
+		triple = testTargetTriple(runtime.GOOS, "arm64")
+		compiler = []string{clang}
+	}
+	ir, err := Translate(f, Options{Goarch: "arm64", TargetTriple: triple,
+		ResolveSym: func(sym string) string { return strings.TrimPrefix(sym, "·") },
+		Sigs:       map[string]FuncSig{"address": sig, "load": sig}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(compiler) == 0 {
+		verifyLLVMWithTargetLLC(t, ir, triple)
+		return
+	}
+	compileAndRunRuntimeTestWithCompiler(t, findLLVM22Tool("llc"),
+		compiler, "arm64_movwu_symbol", triple, runOptO2(t, ir), main, run)
 }

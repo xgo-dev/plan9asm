@@ -269,7 +269,6 @@ func TestM1_ErrorPaths(t *testing.T) {
 		{"386", "MOVL AX, TR6"},
 		{"386", "MOVL TR6, BX"},
 		{"386", "MOVW AX, DS"},
-		{"386", "MOVW DS, BX"},
 		{"386", "POPL SS"},
 		{"amd64", "MOVQ DX, CR2"},
 		{"amd64", "MOVQ CR2, AX"},

@@ -27,13 +27,19 @@ type (
 	File        = asm.File
 	Func        = asm.Func
 
-	LLVMType    = asm.LLVMType
-	FuncSig     = asm.FuncSig
-	FrameLayout = asm.FrameLayout
-	FrameSlot   = asm.FrameSlot
-	WASMABI     = asm.WASMABI
-	X87Mode     = asm.X87Mode
-	Options     = asm.Options
+	LLVMType               = asm.LLVMType
+	FuncSig                = asm.FuncSig
+	FrameLayout            = asm.FrameLayout
+	FrameSlot              = asm.FrameSlot
+	WASMABI                = asm.WASMABI
+	WASMModuleBindings     = asm.WASMModuleBindings
+	WASMRefType            = asm.WASMRefType
+	WASMTableBinding       = asm.WASMTableBinding
+	WASMImportBinding      = asm.WASMImportBinding
+	WASMDataSegmentBinding = asm.WASMDataSegmentBinding
+	WASMElemSegmentBinding = asm.WASMElemSegmentBinding
+	X87Mode                = asm.X87Mode
+	Options                = asm.Options
 
 	InstructionDescriptor = asm.InstructionDescriptor
 
@@ -52,6 +58,9 @@ type (
 var ErrProbeNeedsContext = asm.ErrProbeNeedsContext
 
 const (
+	WASMFuncRef   = asm.WASMFuncRef
+	WASMExternRef = asm.WASMExternRef
+
 	ArchAMD64 = asm.ArchAMD64
 	ArchARM   = asm.ArchARM
 	ArchARM64 = asm.ArchARM64

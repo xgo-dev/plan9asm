@@ -96,6 +96,16 @@ func (c *arm64Ctx) lowerBlocks() error {
 		for i, ins := range blk.instrs {
 			c.pc = blk.startPC + int64(i)
 			c.emitSourceComment(ins)
+			if ins.Op == "ZMOVPRFX" {
+				var next asm.Instr
+				if i+1 < len(blk.instrs) {
+					next = blk.instrs[i+1]
+				}
+				if err := c.lowerSVEMovePrefix(ins, next); err != nil {
+					return err
+				}
+				continue
+			}
 			term, err := c.lowerInstr(bi, ins, emitBr, emitCondBr)
 			if err != nil {
 				return err

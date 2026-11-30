@@ -15,6 +15,9 @@ func (c *amd64Ctx) lowerCrc32(op asm.Op, ins asm.Instr) (ok bool, terminated boo
 	case "CRC32L":
 		srcTy = asm.I32
 	case "CRC32Q":
+		if c.goarch == "386" {
+			return true, false, fmt.Errorf("386: CRC32Q requires 64-bit mode")
+		}
 		srcTy = asm.I64
 	default:
 		return false, false, nil

@@ -131,18 +131,16 @@ var x86ExtraScalarSpecs = []asm.OpSpec{
 	{Op: "XRELEASE", Family: asm.FamilyNOP, Effect: asm.EffectNone},
 	{Op: "XBEGIN", Family: asm.FamilySystem, Effect: asm.EffectImplicit, LLVMOp: "unsupported_rtm"},
 	{Op: "WAIT", Family: asm.FamilyNOP, Effect: asm.EffectNone},
-	{Op: "INTO", Family: asm.FamilySystem, Effect: asm.EffectImplicit, LLVMOp: "unsupported_trap_legacy"},
+	{Op: "INTO", Family: asm.FamilySystem, Effect: asm.EffectNone, Flags: asm.FlagsRead, LLVMOp: "native_selector"},
 	{Op: "AAA", Family: asm.FamilySystem, Width: 8, Implicit: asm.ImplicitAX, Flags: asm.FlagsReadWrite, LLVMOp: "bcd_adj"},
 	{Op: "AAS", Family: asm.FamilySystem, Width: 8, Implicit: asm.ImplicitAX, Flags: asm.FlagsReadWrite, LLVMOp: "bcd_adj"},
 	{Op: "AAM", Family: asm.FamilySystem, Width: 8, Implicit: asm.ImplicitAX, Flags: asm.FlagsWrite, LLVMOp: "bcd_adj"},
 	{Op: "AAD", Family: asm.FamilySystem, Width: 8, Implicit: asm.ImplicitAX, Flags: asm.FlagsWrite, LLVMOp: "bcd_adj"},
 	{Op: "DAA", Family: asm.FamilySystem, Width: 8, Implicit: asm.ImplicitAX, Flags: asm.FlagsReadWrite, LLVMOp: "bcd_adj"},
 	{Op: "DAS", Family: asm.FamilySystem, Width: 8, Implicit: asm.ImplicitAX, Flags: asm.FlagsReadWrite, LLVMOp: "bcd_adj"},
-	{Op: "ARPL", Family: asm.FamilySystem, Width: 16, Effect: asm.EffectReadWrite, Flags: asm.FlagsWrite, LLVMOp: "unsupported_segment_desc"},
-	{Op: "BOUNDW", Family: asm.FamilySystem, Width: 16, Effect: asm.EffectReadOnly, LLVMOp: "unsupported_trap_legacy"},
-	{Op: "BOUNDL", Family: asm.FamilySystem, Width: 32, Effect: asm.EffectReadOnly, LLVMOp: "unsupported_trap_legacy"},
-	{Op: "PUSHAW", Family: asm.FamilySystem, Width: 16, Implicit: asm.ImplicitSP, LLVMOp: "unsupported_stack16"},
-	{Op: "POPAW", Family: asm.FamilySystem, Width: 16, Implicit: asm.ImplicitSP, LLVMOp: "unsupported_stack16"},
+	{Op: "ARPL", Family: asm.FamilySystem, Width: 16, Effect: asm.EffectReadWrite, Flags: asm.FlagsWrite, LLVMOp: "native_selector"},
+	{Op: "BOUNDW", Family: asm.FamilySystem, Width: 16, Effect: asm.EffectReadOnly, LLVMOp: "native_selector"},
+	{Op: "BOUNDL", Family: asm.FamilySystem, Width: 32, Effect: asm.EffectReadOnly, LLVMOp: "native_selector"},
 	{Op: "DUFFZERO", Family: asm.FamilySystem, Effect: asm.EffectImplicit, LLVMOp: "unsupported_duff"},
 	{Op: "DUFFCOPY", Family: asm.FamilySystem, Effect: asm.EffectImplicit, LLVMOp: "unsupported_duff"},
 	{Op: "NOPL", Family: asm.FamilyNOP, Effect: asm.EffectNone},
@@ -207,24 +205,24 @@ var x86ExtraScalarSpecs = []asm.OpSpec{
 	{Op: "XEND", Family: asm.FamilySystem, InlineAsm: "xend"},
 	{Op: "XTEST", Family: asm.FamilySystem, Flags: asm.FlagsWrite, LLVMOp: "unsupported_rtm"},
 	{Op: "XSETBV", Family: asm.FamilySystem, InlineAsm: "xsetbv"},
-	{Op: "LDMXCSR", Family: asm.FamilySystem, Effect: asm.EffectReadOnly, LLVMOp: "ldmxcsr"},
-	{Op: "STMXCSR", Family: asm.FamilySystem, Effect: asm.EffectWriteOnly, LLVMOp: "stmxcsr"},
-	{Op: "VLDMXCSR", Family: asm.FamilySystem, Effect: asm.EffectReadOnly, LLVMOp: "ldmxcsr"},
-	{Op: "VSTMXCSR", Family: asm.FamilySystem, Effect: asm.EffectWriteOnly, LLVMOp: "stmxcsr"},
-	{Op: "FXSAVE", Family: asm.FamilySystem, Effect: asm.EffectWriteOnly, LLVMOp: "unsupported_ext_state"},
-	{Op: "FXSAVE64", Family: asm.FamilySystem, Effect: asm.EffectWriteOnly, LLVMOp: "unsupported_ext_state"},
-	{Op: "FXRSTOR", Family: asm.FamilySystem, Effect: asm.EffectReadOnly, LLVMOp: "unsupported_ext_state"},
-	{Op: "FXRSTOR64", Family: asm.FamilySystem, Effect: asm.EffectReadOnly, LLVMOp: "unsupported_ext_state"},
-	{Op: "XSAVE", Family: asm.FamilySystem, Effect: asm.EffectWriteOnly, LLVMOp: "unsupported_ext_state"},
-	{Op: "XSAVE64", Family: asm.FamilySystem, Effect: asm.EffectWriteOnly, LLVMOp: "unsupported_ext_state"},
+	{Op: "LDMXCSR", Family: asm.FamilySystem, Width: 32, Effect: asm.EffectReadOnly, LLVMOp: "ldmxcsr"},
+	{Op: "STMXCSR", Family: asm.FamilySystem, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "stmxcsr"},
+	{Op: "VLDMXCSR", Family: asm.FamilySystem, Width: 32, Effect: asm.EffectReadOnly, LLVMOp: "ldmxcsr"},
+	{Op: "VSTMXCSR", Family: asm.FamilySystem, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "stmxcsr"},
+	{Op: "FXSAVE", Family: asm.FamilySystem, Effect: asm.EffectWriteOnly, LLVMOp: "fx_spill"},
+	{Op: "FXSAVE64", Family: asm.FamilySystem, Effect: asm.EffectWriteOnly, LLVMOp: "fx_spill"},
+	{Op: "FXRSTOR", Family: asm.FamilySystem, Effect: asm.EffectReadOnly, LLVMOp: "fx_spill"},
+	{Op: "FXRSTOR64", Family: asm.FamilySystem, Effect: asm.EffectReadOnly, LLVMOp: "fx_spill"},
+	{Op: "XSAVE", Family: asm.FamilySystem, Effect: asm.EffectWriteOnly, LLVMOp: "fx_spill"},
+	{Op: "XSAVE64", Family: asm.FamilySystem, Effect: asm.EffectWriteOnly, LLVMOp: "fx_spill"},
 	{Op: "XSAVEC", Family: asm.FamilySystem, Effect: asm.EffectWriteOnly, LLVMOp: "unsupported_ext_state"},
 	{Op: "XSAVEC64", Family: asm.FamilySystem, Effect: asm.EffectWriteOnly, LLVMOp: "unsupported_ext_state"},
 	{Op: "XSAVEOPT", Family: asm.FamilySystem, Effect: asm.EffectWriteOnly, LLVMOp: "unsupported_ext_state"},
 	{Op: "XSAVEOPT64", Family: asm.FamilySystem, Effect: asm.EffectWriteOnly, LLVMOp: "unsupported_ext_state"},
 	{Op: "XSAVES", Family: asm.FamilySystem, Effect: asm.EffectWriteOnly, LLVMOp: "unsupported_ext_state"},
 	{Op: "XSAVES64", Family: asm.FamilySystem, Effect: asm.EffectWriteOnly, LLVMOp: "unsupported_ext_state"},
-	{Op: "XRSTOR", Family: asm.FamilySystem, Effect: asm.EffectReadOnly, LLVMOp: "unsupported_ext_state"},
-	{Op: "XRSTOR64", Family: asm.FamilySystem, Effect: asm.EffectReadOnly, LLVMOp: "unsupported_ext_state"},
+	{Op: "XRSTOR", Family: asm.FamilySystem, Effect: asm.EffectReadOnly, LLVMOp: "fx_spill"},
+	{Op: "XRSTOR64", Family: asm.FamilySystem, Effect: asm.EffectReadOnly, LLVMOp: "fx_spill"},
 	{Op: "XRSTORS", Family: asm.FamilySystem, Effect: asm.EffectReadOnly, LLVMOp: "unsupported_ext_state"},
 	{Op: "XRSTORS64", Family: asm.FamilySystem, Effect: asm.EffectReadOnly, LLVMOp: "unsupported_ext_state"},
 	{Op: "LFSW", Family: asm.FamilySystem, Width: 16, Effect: asm.EffectWriteOnly, LLVMOp: "unsupported_far_ptr"},
@@ -236,32 +234,34 @@ var x86ExtraScalarSpecs = []asm.OpSpec{
 	{Op: "LSSW", Family: asm.FamilySystem, Width: 16, Effect: asm.EffectWriteOnly, LLVMOp: "unsupported_far_ptr"},
 	{Op: "LSSL", Family: asm.FamilySystem, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "unsupported_far_ptr"},
 	{Op: "LSSQ", Family: asm.FamilySystem, Width: 64, Effect: asm.EffectWriteOnly, LLVMOp: "unsupported_far_ptr"},
-	{Op: "SLDT", Family: asm.FamilySystem, Width: 16, Effect: asm.EffectWriteOnly, LLVMOp: "unsupported_sysreg_read"},
-	{Op: "SLDTW", Family: asm.FamilySystem, Width: 16, Effect: asm.EffectWriteOnly, LLVMOp: "unsupported_sysreg_read"},
-	{Op: "SLDTL", Family: asm.FamilySystem, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "unsupported_sysreg_read"},
-	{Op: "SLDTQ", Family: asm.FamilySystem, Width: 64, Effect: asm.EffectWriteOnly, LLVMOp: "unsupported_sysreg_read"},
-	{Op: "SMSW", Family: asm.FamilySystem, Width: 16, Effect: asm.EffectWriteOnly, LLVMOp: "unsupported_sysreg_read"},
-	{Op: "SMSWW", Family: asm.FamilySystem, Width: 16, Effect: asm.EffectWriteOnly, LLVMOp: "unsupported_sysreg_read"},
-	{Op: "SMSWL", Family: asm.FamilySystem, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "unsupported_sysreg_read"},
-	{Op: "SMSWQ", Family: asm.FamilySystem, Width: 64, Effect: asm.EffectWriteOnly, LLVMOp: "unsupported_sysreg_read"},
-	{Op: "STR", Family: asm.FamilySystem, Width: 16, Effect: asm.EffectWriteOnly, LLVMOp: "unsupported_sysreg_read"},
-	{Op: "STRW", Family: asm.FamilySystem, Width: 16, Effect: asm.EffectWriteOnly, LLVMOp: "unsupported_sysreg_read"},
-	{Op: "STRL", Family: asm.FamilySystem, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "unsupported_sysreg_read"},
-	{Op: "STRQ", Family: asm.FamilySystem, Width: 64, Effect: asm.EffectWriteOnly, LLVMOp: "unsupported_sysreg_read"},
+	{Op: "SGDT", Family: asm.FamilySystem, Effect: asm.EffectWriteOnly, LLVMOp: "native_state_read"},
+	{Op: "SIDT", Family: asm.FamilySystem, Effect: asm.EffectWriteOnly, LLVMOp: "native_state_read"},
+	{Op: "SLDT", Family: asm.FamilySystem, Width: 16, Effect: asm.EffectWriteOnly, LLVMOp: "native_state_read"},
+	{Op: "SLDTW", Family: asm.FamilySystem, Width: 16, Effect: asm.EffectWriteOnly, LLVMOp: "native_state_read"},
+	{Op: "SLDTL", Family: asm.FamilySystem, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "native_state_read"},
+	{Op: "SLDTQ", Family: asm.FamilySystem, Width: 64, Effect: asm.EffectWriteOnly, LLVMOp: "native_state_read"},
+	{Op: "SMSW", Family: asm.FamilySystem, Width: 16, Effect: asm.EffectWriteOnly, LLVMOp: "native_state_read"},
+	{Op: "SMSWW", Family: asm.FamilySystem, Width: 16, Effect: asm.EffectWriteOnly, LLVMOp: "native_state_read"},
+	{Op: "SMSWL", Family: asm.FamilySystem, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "native_state_read"},
+	{Op: "SMSWQ", Family: asm.FamilySystem, Width: 64, Effect: asm.EffectWriteOnly, LLVMOp: "native_state_read"},
+	{Op: "STR", Family: asm.FamilySystem, Width: 16, Effect: asm.EffectWriteOnly, LLVMOp: "native_state_read"},
+	{Op: "STRW", Family: asm.FamilySystem, Width: 16, Effect: asm.EffectWriteOnly, LLVMOp: "native_state_read"},
+	{Op: "STRL", Family: asm.FamilySystem, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "native_state_read"},
+	{Op: "STRQ", Family: asm.FamilySystem, Width: 64, Effect: asm.EffectWriteOnly, LLVMOp: "native_state_read"},
 	{Op: "RDPMC", Family: asm.FamilySystem, InlineAsm: "rdpmc"},
 	{Op: "RETFL", Family: asm.FamilySystem, LLVMOp: "unsupported_far_frame"},
 	{Op: "SYSENTER", Family: asm.FamilySystem, InlineAsm: "sysenter"},
 	{Op: "SYSENTER64", Family: asm.FamilySystem, InlineAsm: "sysenter"},
 	{Op: "SYSEXIT64", Family: asm.FamilySystem, InlineAsm: "sysexit"},
 	{Op: "UMONITOR", Family: asm.FamilySystem, Effect: asm.EffectReadOnly, LLVMOp: "unsupported_user_wait"},
-	{Op: "VERR", Family: asm.FamilySystem, Effect: asm.EffectReadOnly, Flags: asm.FlagsWrite, LLVMOp: "unsupported_segment_desc"},
-	{Op: "VERW", Family: asm.FamilySystem, Effect: asm.EffectReadOnly, Flags: asm.FlagsWrite, LLVMOp: "unsupported_segment_desc"},
-	{Op: "LARW", Family: asm.FamilySystem, Width: 16, Effect: asm.EffectWriteOnly, Flags: asm.FlagsWrite, LLVMOp: "unsupported_segment_desc"},
-	{Op: "LARL", Family: asm.FamilySystem, Width: 32, Effect: asm.EffectWriteZeroUpper, Flags: asm.FlagsWrite, LLVMOp: "unsupported_segment_desc"},
-	{Op: "LARQ", Family: asm.FamilySystem, Width: 64, Effect: asm.EffectWriteOnly, Flags: asm.FlagsWrite, LLVMOp: "unsupported_segment_desc"},
-	{Op: "LSLW", Family: asm.FamilySystem, Width: 16, Effect: asm.EffectWriteOnly, Flags: asm.FlagsWrite, LLVMOp: "unsupported_segment_desc"},
-	{Op: "LSLL", Family: asm.FamilySystem, Width: 32, Effect: asm.EffectWriteZeroUpper, Flags: asm.FlagsWrite, LLVMOp: "unsupported_segment_desc"},
-	{Op: "LSLQ", Family: asm.FamilySystem, Width: 64, Effect: asm.EffectWriteOnly, Flags: asm.FlagsWrite, LLVMOp: "unsupported_segment_desc"},
+	{Op: "VERR", Family: asm.FamilySystem, Effect: asm.EffectReadOnly, Flags: asm.FlagsWrite, LLVMOp: "native_selector"},
+	{Op: "VERW", Family: asm.FamilySystem, Effect: asm.EffectReadOnly, Flags: asm.FlagsWrite, LLVMOp: "native_selector"},
+	{Op: "LARW", Family: asm.FamilySystem, Width: 16, Effect: asm.EffectReadWrite, Flags: asm.FlagsWrite, LLVMOp: "native_selector"},
+	{Op: "LARL", Family: asm.FamilySystem, Width: 32, Effect: asm.EffectReadWrite, Flags: asm.FlagsWrite, LLVMOp: "native_selector"},
+	{Op: "LARQ", Family: asm.FamilySystem, Width: 64, Effect: asm.EffectReadWrite, Flags: asm.FlagsWrite, LLVMOp: "native_selector"},
+	{Op: "LSLW", Family: asm.FamilySystem, Width: 16, Effect: asm.EffectReadWrite, Flags: asm.FlagsWrite, LLVMOp: "native_selector"},
+	{Op: "LSLL", Family: asm.FamilySystem, Width: 32, Effect: asm.EffectReadWrite, Flags: asm.FlagsWrite, LLVMOp: "native_selector"},
+	{Op: "LSLQ", Family: asm.FamilySystem, Width: 64, Effect: asm.EffectReadWrite, Flags: asm.FlagsWrite, LLVMOp: "native_selector"},
 }
 
 var x86ExtraScalarTable = asm.NewOpTable(x86ExtraScalarSpecs)
@@ -1220,6 +1220,14 @@ func (c *amd64Ctx) lowerX86ExtraBit(spec asm.OpSpec, ins asm.Instr) error {
 }
 
 func (c *amd64Ctx) lowerX86ExtraSystem(spec asm.OpSpec, ins asm.Instr) error {
+	if c.goarch == "386" {
+		switch spec.Op {
+		case "RDFSBASEL", "RDFSBASEQ", "RDGSBASEL", "RDGSBASEQ",
+			"WRFSBASEL", "WRFSBASEQ", "WRGSBASEL", "WRGSBASEQ",
+			"RDRANDQ", "RDSEEDQ":
+			return fmt.Errorf("386: %s requires 64-bit mode", spec.Op)
+		}
+	}
 	if spec.InlineAsm != "" && spec.LLVMOp == "" {
 		fmt.Fprintf(c.b, "  call void asm sideeffect %q, %q()\n", spec.InlineAsm, "~{memory}")
 		return nil
@@ -1236,22 +1244,18 @@ func (c *amd64Ctx) lowerX86ExtraSystem(spec asm.OpSpec, ins asm.Instr) error {
 		return fmt.Errorf("%s: unsupported instruction %s (port I/O is not modeled): %q", c.goarch, spec.Op, ins.Raw)
 	case "unsupported_rtm":
 		return fmt.Errorf("%s: unsupported instruction %s (RTM transactional memory is not modeled): %q", c.goarch, spec.Op, ins.Raw)
-	case "unsupported_trap_legacy":
-		return fmt.Errorf("%s: unsupported instruction %s (legacy bounds/overflow trap is not modeled): %q", c.goarch, spec.Op, ins.Raw)
 	case "unsupported_tlb":
 		return fmt.Errorf("%s: unsupported instruction %s (privileged TLB invalidation is not modeled): %q", c.goarch, spec.Op, ins.Raw)
 	case "unsupported_user_wait":
 		return fmt.Errorf("%s: unsupported instruction %s (user-wait monitor is not modeled): %q", c.goarch, spec.Op, ins.Raw)
-	case "unsupported_segment_desc":
-		return fmt.Errorf("%s: unsupported instruction %s (segment descriptor inspection is not modeled): %q", c.goarch, spec.Op, ins.Raw)
+	case "native_selector":
+		return c.lowerNativeSelector(spec, ins)
 	case "unsupported_ext_state":
 		return fmt.Errorf("%s: unsupported instruction %s (extended FPU/AVX state save/restore is not modeled): %q", c.goarch, spec.Op, ins.Raw)
 	case "unsupported_far_ptr":
 		return fmt.Errorf("%s: unsupported instruction %s (far pointer segment load is not modeled): %q", c.goarch, spec.Op, ins.Raw)
-	case "unsupported_sysreg_read":
-		return fmt.Errorf("%s: unsupported instruction %s (system descriptor/status register read is not modeled): %q", c.goarch, spec.Op, ins.Raw)
-	case "unsupported_stack16":
-		return fmt.Errorf("%s: unsupported instruction %s (16-bit push-all/pop-all is not modeled): %q", c.goarch, spec.Op, ins.Raw)
+	case "native_state_read":
+		return c.lowerNativeStateRead(spec, ins)
 	case "unsupported_duff":
 		return fmt.Errorf("%s: unsupported instruction %s (Go compiler memory pseudo-op is not modeled): %q", c.goarch, spec.Op, ins.Raw)
 	case "clc":

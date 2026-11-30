@@ -155,15 +155,24 @@ func (c *arm64Ctx) sveAllTruePred(baseLanes int) string {
 }
 
 func (c *arm64Ctx) sveSetPredFlags(pg, p16 string) {
-	// Architectural scalable SVE predicate flag semantics:
-	// N = first active element is true, Z = no active element is true,
-	// C = last active element is NOT true, V = 0.
-	n, any, z, last, cf := c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = call i1 @llvm.aarch64.sve.ptest.first(<vscale x 16 x i1> %s, <vscale x 16 x i1> %s)\n", n, pg, p16)
-	fmt.Fprintf(c.b, "  %%%s = call i1 @llvm.aarch64.sve.ptest.any(<vscale x 16 x i1> %s, <vscale x 16 x i1> %s)\n", any, pg, p16)
+	c.sveSetPredSpanFlags(pg, p16, p16)
+}
+
+func (c *arm64Ctx) sveSetPredSpanFlags(pg, first, last string) {
+	// N comes from the first active lane of the first mask, C is the
+	// inverse of the last active lane of the last mask, and Z tests both.
+	either := first
+	if first != last {
+		tmp := c.newTmp()
+		fmt.Fprintf(c.b, "  %%%s = or <vscale x 16 x i1> %s, %s\n", tmp, first, last)
+		either = "%" + tmp
+	}
+	n, any, z, tail, cf := c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp()
+	fmt.Fprintf(c.b, "  %%%s = call i1 @llvm.aarch64.sve.ptest.first(<vscale x 16 x i1> %s, <vscale x 16 x i1> %s)\n", n, pg, first)
+	fmt.Fprintf(c.b, "  %%%s = call i1 @llvm.aarch64.sve.ptest.any(<vscale x 16 x i1> %s, <vscale x 16 x i1> %s)\n", any, pg, either)
 	fmt.Fprintf(c.b, "  %%%s = xor i1 %%%s, true\n", z, any)
-	fmt.Fprintf(c.b, "  %%%s = call i1 @llvm.aarch64.sve.ptest.last(<vscale x 16 x i1> %s, <vscale x 16 x i1> %s)\n", last, pg, p16)
-	fmt.Fprintf(c.b, "  %%%s = xor i1 %%%s, true\n", cf, last)
+	fmt.Fprintf(c.b, "  %%%s = call i1 @llvm.aarch64.sve.ptest.last(<vscale x 16 x i1> %s, <vscale x 16 x i1> %s)\n", tail, pg, last)
+	fmt.Fprintf(c.b, "  %%%s = xor i1 %%%s, true\n", cf, tail)
 	fmt.Fprintf(c.b, "  store i1 %%%s, ptr %s\n", n, c.flagsNSlot)
 	fmt.Fprintf(c.b, "  store i1 %%%s, ptr %s\n", z, c.flagsZSlot)
 	fmt.Fprintf(c.b, "  store i1 %%%s, ptr %s\n", cf, c.flagsCSlot)
@@ -225,8 +234,72 @@ func (c *arm64Ctx) lowerSVEOrSys(op asm.Op, ins asm.Instr) (ok bool, terminated 
 		return true, false, c.lowerARM64SVEScalar(op, ins)
 	case "sve_pred":
 		return true, false, c.lowerARM64SVEPred(op, ins)
+	case "sve_pred_iter":
+		return true, false, c.lowerSVEPredicateIteration(ins)
+	case "sve_pred_select":
+		return true, false, c.lowerSVEPredicateSelect(ins)
+	case "sve_match":
+		return true, false, c.lowerSVEMatch(ins)
 	case "sve_mem":
 		return true, false, c.lowerARM64SVEMem(op, ins)
+	case "sve_struct":
+		return true, false, c.lowerSVEStructure(spec, ins)
+	case "sve_quad_mem":
+		return true, false, c.lowerSVEQuadMemory(spec, ins)
+	case "sve_special_load":
+		return true, false, c.lowerSVESpecialLoad(spec, ins)
+	case "sve_index":
+		return true, false, c.lowerSVEIndex(op, ins)
+	case "sve_addr":
+		return true, false, c.lowerSVEAddress(ins)
+	case "sve_integer":
+		return true, false, c.lowerSVEInteger(ins)
+	case "sve_lane":
+		return true, false, c.lowerSVELane(ins)
+	case "sve_last":
+		return true, false, c.lowerSVELast(ins)
+	case "sve_reduce":
+		return true, false, c.lowerSVEReduction(ins)
+	case "sve_ternary":
+		return true, false, c.lowerSVETernary(ins)
+	case "sve_crypto":
+		return true, false, c.lowerSVECrypto(ins)
+	case "sve_pred_fp_native":
+		return true, false, c.lowerSVEPredicatedFloat(ins)
+	case "sve_find_predicate":
+		return true, false, c.lowerSVEFindPredicate(ins)
+	case "sve_lookup_small":
+		return true, false, c.lowerSVESmallLookup(ins)
+	case "sve_lookup":
+		return true, false, c.lowerSVELookup(ins)
+	case "sve_broadcast":
+		return true, false, c.lowerSVEBroadcast(ins)
+	case "sve_count_vector":
+		return true, false, c.lowerSVECountVector(ins)
+	case "sve_fp8_convert":
+		return true, false, c.lowerSVEFP8Convert(ins)
+	case "sve_dot_matrix":
+		if sveFP8Feature(ins.Op, ins.Args) != "" {
+			return true, false, c.lowerSVEFP8Product(ins)
+		}
+		return true, false, c.lowerSVEDotMatrix(ins)
+	case "sve_complex":
+		return true, false, c.lowerSVEComplex(ins)
+	case "sve_bfloat":
+		return true, false, c.lowerSVEBFloat(ins)
+	case "sve_narrow_pair":
+		return true, false, c.lowerSVENarrowPair(ins)
+	case "sve_revd":
+		return true, false, c.lowerSVEReverseDoubles(ins)
+	case "sve_fp_data":
+		if ins.Op == "ZFCVTNT" && len(ins.Args) == 2 && ins.Args[0].Kind == asm.OpRegList {
+			return true, false, c.lowerSVEFP8Convert(ins)
+		}
+		return true, false, c.lowerSVEFPData(sveFPForm(spec.SubOp), ins)
+	case "sve_pmov":
+		return true, false, c.lowerSVEPredicateMove(ins)
+	case "sve_permute":
+		return true, false, c.lowerSVEPermute(op, ins)
 	case "sve_cmp":
 		return true, false, c.lowerARM64SVECmp(op, ins)
 	case "sve_fp":
@@ -394,29 +467,35 @@ func sveScaleToShift(scale int64) (uint, bool) {
 		return 2, true
 	case 8:
 		return 3, true
+	case 16:
+		return 4, true
 	default:
 		return 0, false
 	}
 }
 
 func sveParseVLMult(s string) (int64, bool) {
-	up := strings.ToUpper(strings.Trim(strings.TrimSpace(s), " ()"))
-	if !strings.Contains(up, "VL") {
+	text := strings.ToUpper(strings.Trim(strings.TrimSpace(s), " ()"))
+	base, multiplier, hasMultiplier := strings.Cut(text, "*")
+	base = strings.TrimSpace(base)
+	sign := ""
+	if strings.HasPrefix(base, "-") {
+		sign, base = "-", strings.TrimSpace(base[1:])
+	} else if strings.HasPrefix(base, "+") {
+		base = strings.TrimSpace(base[1:])
+	}
+	if base != "VL" {
 		return 0, false
 	}
-	mult := int64(1)
-	if strings.HasPrefix(up, "-") {
-		mult = -1
-		up = strings.TrimPrefix(up, "-")
+	if !hasMultiplier {
+		multiplier = "1"
 	}
-	if star := strings.IndexByte(up, '*'); star >= 0 {
-		k, err := strconv.ParseInt(strings.TrimSpace(up[star+1:]), 10, 64)
-		if err != nil {
-			return 0, false
-		}
-		mult *= k
+	multiplier = strings.TrimSpace(multiplier)
+	if multiplier == "" || multiplier[0] < '0' || multiplier[0] > '9' {
+		return 0, false
 	}
-	return mult, true
+	n, err := strconv.ParseInt(sign+multiplier, 10, 64)
+	return n, err == nil
 }
 
 type sveMemEval struct {
@@ -693,7 +772,15 @@ func (c *arm64Ctx) lowerARM64SVEPred(op asm.Op, ins asm.Instr) error {
 		}
 		return fmt.Errorf("arm64 PPFALSE expects P dst: %q", ins.Raw)
 
+	case name == "PPEXT":
+		return c.lowerSVECountExtract(ins)
+
 	case name == "PPTRUE":
+		if len(ins.Args) == 1 {
+			if index, suffix, ok := parseSVECountReg(arm64OpText(ins.Args[0])); ok {
+				return c.lowerSVECountTrue(ins, index, suffix)
+			}
+		}
 		if len(ins.Args) < 1 {
 			return fmt.Errorf("arm64 PPTRUE expects Pd: %q", ins.Raw)
 		}
@@ -766,10 +853,19 @@ func (c *arm64Ctx) lowerARM64SVEPred(op asm.Op, ins asm.Instr) error {
 		c.sveSetPredFlags(pg, pn)
 		return nil
 
+	case name == "PWHILERW" || name == "PWHILEWR":
+		return c.lowerSVEWhileConflict(ins)
+
 	case name == "PWHILELT" || name == "PWHILELTW" || name == "PWHILELE" || name == "PWHILELEW" ||
 		name == "PWHILELO" || name == "PWHILELOW" || name == "PWHILELS" || name == "PWHILELSW" ||
 		name == "PWHILEGE" || name == "PWHILEGEW" || name == "PWHILEGT" || name == "PWHILEGTW" ||
 		name == "PWHILEHI" || name == "PWHILEHIW" || name == "PWHILEHS" || name == "PWHILEHSW":
+		if len(ins.Args) == 4 {
+			return c.lowerSVECountWhile(name, ins)
+		}
+		if len(ins.Args) == 3 && ins.Args[2].Kind == asm.OpRegList {
+			return c.lowerSVEWhilePair(name, ins)
+		}
 		if len(ins.Args) != 3 || ins.Args[0].Kind != asm.OpReg || ins.Args[1].Kind != asm.OpReg {
 			return fmt.Errorf("arm64 %s expects Rm, Rn, Pd: %q", name, ins.Raw)
 		}
@@ -815,6 +911,11 @@ func (c *arm64Ctx) lowerARM64SVEPred(op asm.Op, ins asm.Instr) error {
 	case name == "PCNTP" || name == "PINCP" || name == "PDECP" ||
 		name == "PSQINCP" || name == "PSQINCPW" || name == "PSQDECP" || name == "PSQDECPW" ||
 		name == "PUQINCP" || name == "PUQINCPW" || name == "PUQDECP" || name == "PUQDECPW":
+		if name == "PCNTP" && len(ins.Args) == 3 {
+			if _, _, ok := parseSVECountReg(arm64OpText(ins.Args[1])); ok {
+				return c.lowerSVECountActive(ins)
+			}
+		}
 		if len(ins.Args) < 2 {
 			return fmt.Errorf("arm64 %s expects >=2 operands: %q", name, ins.Raw)
 		}
@@ -1119,6 +1220,14 @@ func (c *arm64Ctx) lowerARM64SVEMem(op asm.Op, ins asm.Instr) error {
 	isStore, isBcast, isSigned, memBits, supported := sveMemSpec(name)
 	if !supported {
 		return fmt.Errorf("arm64: unsupported SVE memory instruction %s", name)
+	}
+	if len(ins.Args) == 3 {
+		if pn, suffix, ok := parseSVECountReg(arm64OpText(ins.Args[1])); ok {
+			if isBcast || isSigned || name == "ZLDR" || name == "ZSTR" {
+				return fmt.Errorf("arm64 %s does not accept a predicate counter: %q", name, ins.Raw)
+			}
+			return c.lowerSVECountMemory(name, ins, isStore, memBits, pn, suffix)
+		}
 	}
 	var zRegs []int
 	laneBits := memBits
@@ -1577,17 +1686,15 @@ func (c *arm64Ctx) lowerARM64SVEFP(op asm.Op, ins asm.Instr) error {
 	gIdx := -1
 	var gMode byte
 	var srcs []string
-	var srcLBs []int
 	for _, a := range ins.Args[:len(ins.Args)-1] {
 		if pi, _, mode, ok := arm64ParsePReg(arm64OpText(a)); ok {
 			gIdx = pi
 			gMode = mode
 			continue
 		}
-		if zi, lb, _, ok := arm64ParseZReg(arm64OpText(a)); ok {
+		if zi, _, _, ok := arm64ParseZReg(arm64OpText(a)); ok {
 			v, _ := c.loadZIdx(zi)
 			srcs = append(srcs, v)
-			srcLBs = append(srcLBs, lb)
 		}
 	}
 	if len(srcs) == 0 {
@@ -1605,33 +1712,6 @@ func (c *arm64Ctx) lowerARM64SVEFP(op asm.Op, ins asm.Instr) error {
 		t := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = bitcast <vscale x 16 x i8> %s to %s\n", t, bRaw, fpTy)
 		bb = "%" + t
-	}
-
-	switch name {
-	case "ZSCVTF", "ZUCVTF":
-		if len(srcLBs) > 0 && srcLBs[0] != 0 && srcLBs[0] != laneBits {
-			return fmt.Errorf("arm64 %s mismatched source/dest lane widths (%d vs %d): %q", name, srcLBs[0], laneBits, ins.Raw)
-		}
-		intTy := fmt.Sprintf("<vscale x %d x i%d>", baseLanes, laneBits)
-		ib, cv, bo := c.newTmp(), c.newTmp(), c.newTmp()
-		cvt := "sitofp"
-		if name == "ZUCVTF" {
-			cvt = "uitofp"
-		}
-		fmt.Fprintf(c.b, "  %%%s = bitcast <vscale x 16 x i8> %s to %s\n", ib, aRaw, intTy)
-		fmt.Fprintf(c.b, "  %%%s = %s %s %%%s to %s\n", cv, cvt, intTy, ib, fpTy)
-		fmt.Fprintf(c.b, "  %%%s = bitcast %s %%%s to <vscale x 16 x i8>\n", bo, fpTy, cv)
-		return c.sveStoreVecResult(dstZ, nil, gIdx, gMode, baseLanes, laneBits, "%"+bo)
-
-	case "ZFCVTZS", "ZFCVTZU":
-		if len(srcLBs) > 0 && srcLBs[0] != 0 && srcLBs[0] != laneBits {
-			return fmt.Errorf("arm64 %s mismatched source/dest lane widths (%d vs %d): %q", name, srcLBs[0], laneBits, ins.Raw)
-		}
-		intTy := fmt.Sprintf("<vscale x %d x i%d>", baseLanes, laneBits)
-		cv := c.floatToInt(name == "ZFCVTZS", intTy, fmt.Sprintf("nxv%di%d", baseLanes, laneBits), fpTy, mangle, "%"+ab)
-		bo := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast %s %s to <vscale x 16 x i8>\n", bo, intTy, cv)
-		return c.sveStoreVecResult(dstZ, nil, gIdx, gMode, baseLanes, laneBits, "%"+bo)
 	}
 
 	var resFP string

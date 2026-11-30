@@ -640,7 +640,7 @@ func funcUsesPhysical386SP(fn Func) bool {
 	}
 	for _, ins := range fn.Instrs {
 		switch strings.ToUpper(string(ins.Op)) {
-		case "PUSHL", "POPL", "PUSHW", "POPW", "PUSHFL", "POPFL", "PUSHFW", "POPFW", "PUSHAL", "POPAL", "ADJSP", "LEAVEL", "LEAVEW":
+		case "PUSHL", "POPL", "PUSHW", "POPW", "PUSHFL", "POPFL", "PUSHFW", "POPFW", "PUSHAL", "POPAL", "PUSHAW", "POPAW", "ADJSP", "LEAVEL", "LEAVEW":
 			return true
 		}
 		for _, arg := range ins.Args {

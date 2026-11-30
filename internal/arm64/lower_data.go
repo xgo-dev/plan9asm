@@ -399,7 +399,16 @@ func (c *arm64Ctx) lowerNarrowMove(op asm.Op, ins asm.Instr, bits int, signed, p
 		value, err = c.loadMem(src.Mem, bits, postInc)
 	case asm.OpSym:
 		if strings.HasPrefix(strings.TrimSpace(src.Sym), "$") {
-			return fmt.Errorf("arm64 %s does not accept an address source: %q", op, ins.Raw)
+			if op != "MOVWU" || dst.Kind != asm.OpReg {
+				return fmt.Errorf("arm64 %s does not accept an address source: %q", op, ins.Raw)
+			}
+			// Go encodes MOVWU $sym(SB), Rd as ADRP/ADD, writing the
+			// full address. MOVWU sym(SB), Rd is a 32-bit load.
+			address, err := c.eval64(src, false)
+			if err != nil {
+				return err
+			}
+			return c.storeReg(dst.Reg, address)
 		}
 		var ptr string
 		ptr, err = c.ptrFromSB(src.Sym)

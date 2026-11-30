@@ -499,6 +499,7 @@ func synthARM64OptabOperand(op, cls string, idx int) (string, bool) {
 }
 
 func synthesizeARM64InstGenLines(op, spec string) []string {
+	defaultZ := arm64InstGenDefaultZ(op)
 	rawParts := strings.Split(spec, "__")
 	args := make([]string, 0, len(rawParts))
 	zIdx, pIdx, rIdx, vIdx := 0, 0, 0, 0
@@ -512,7 +513,7 @@ func synthesizeARM64InstGenLines(op, spec string) []string {
 		if isInstGenModifierToken(tok) {
 			continue
 		}
-		arg := synthARM64InstGenToken(tok, &zIdx, &pIdx, &rIdx, &vIdx)
+		arg := synthARM64InstGenToken(tok, defaultZ, &zIdx, &pIdx, &rIdx, &vIdx)
 		if arg == "" {
 			continue
 		}
@@ -522,6 +523,26 @@ func synthesizeARM64InstGenLines(op, spec string) []string {
 		return []string{op}
 	}
 	return []string{op + " " + strings.Join(args, ", ")}
+}
+
+// Some SVE encodings select part of the element size in the opcode and
+// the rest in the generated <T> operand. cmd/asm can accept a conflicting
+// arrangement and emit the bitwise combination. Probe the matching width.
+func arm64InstGenDefaultZ(op string) string {
+	switch op {
+	case "ZINSR", "ZLASTA", "ZLASTB":
+		return ".D"
+	}
+	last := len(op) - 1
+	if last > 0 && strings.ContainsRune("BHSD", rune(op[last])) {
+		switch op[:last] {
+		case "ZANDV", "ZEORV", "ZORV", "ZSMAXV", "ZSMINV", "ZUMAXV", "ZUMINV",
+			"ZFADDV", "ZFMAXV", "ZFMAXNMV", "ZFMINV", "ZFMINNMV", "ZFADDA",
+			"ZCPY", "ZINSR", "ZLASTA", "ZLASTB", "ZCLASTA", "ZCLASTB":
+			return "." + op[last:]
+		}
+	}
+	return ".S"
 }
 
 func isInstGenModifierToken(tok string) bool {
@@ -535,7 +556,7 @@ func isInstGenModifierToken(tok string) bool {
 	return strings.HasPrefix(tok, "LSL_") || strings.HasPrefix(tok, "mod_") || strings.HasPrefix(tok, "UXTW") || strings.HasPrefix(tok, "SXTW")
 }
 
-func synthARM64InstGenToken(tok string, zIdx, pIdx, rIdx, vIdx *int) string {
+func synthARM64InstGenToken(tok, defaultZ string, zIdx, pIdx, rIdx, vIdx *int) string {
 	switch {
 	case tok == "cimm" || tok == "cconst" || tok == "const" || tok == "vl" || tok == "imm" || tok == "amount" || tok == "pattern" || tok == "fbits":
 		return "$1"
@@ -548,11 +569,11 @@ func synthARM64InstGenToken(tok string, zIdx, pIdx, rIdx, vIdx *int) string {
 	case tok == "Pg" || tok == "Pv" || tok == "Pt":
 		return "P0"
 	case tok == "PNgZ":
-		return "PN0.Z"
+		return "PN8.Z"
 	case tok == "PNg":
-		return "PN0"
+		return "PN8"
 	case strings.HasPrefix(tok, "PN"):
-		reg := fmt.Sprintf("PN%d", (*pIdx)%4)
+		reg := fmt.Sprintf("PN%d", 8+(*pIdx)%8)
 		*pIdx++
 		return reg + arm64InstGenElemSuffix(tok, ".B")
 	case strings.HasPrefix(tok, "P") && len(tok) >= 2 && (tok[1] == 'd' || tok[1] == 'n' || tok[1] == 'm' || tok[1] == 't'):
@@ -562,7 +583,7 @@ func synthARM64InstGenToken(tok string, zIdx, pIdx, rIdx, vIdx *int) string {
 	case strings.HasPrefix(tok, "Z"):
 		// Handle multi-vector list tokens like Zt1_B_Zt2_B
 		if strings.Contains(tok, "_Zt2") || strings.Contains(tok, "_Zn2") || strings.Contains(tok, "_Zd2") {
-			suf := arm64InstGenElemSuffix(tok, ".S")
+			suf := arm64InstGenElemSuffix(tok, defaultZ)
 			a := fmt.Sprintf("Z%d%s", (*zIdx)%8, suf)
 			b := fmt.Sprintf("Z%d%s", (*zIdx+1)%8, suf)
 			*zIdx += 2
@@ -570,7 +591,7 @@ func synthARM64InstGenToken(tok string, zIdx, pIdx, rIdx, vIdx *int) string {
 		}
 		reg := fmt.Sprintf("Z%d", (*zIdx)%8)
 		*zIdx++
-		suf := arm64InstGenElemSuffix(tok, ".S")
+		suf := arm64InstGenElemSuffix(tok, defaultZ)
 		if strings.HasSuffix(tok, "_imm") || strings.HasSuffix(tok, "_index") {
 			return reg + suf + "[0]"
 		}
@@ -625,8 +646,10 @@ func synthesizeWASMLines(row encoderFormReport) []string {
 		return []string{op + " sym(SB)"}
 	case "MOVD", "MOVW", "MOVH", "MOVB":
 		return []string{op + " R0, R1"}
+	case "TABLECOPY":
+		return []string{op + " $0, $0"}
 	case "MEMORYGROW", "MEMORYSIZE", "MEMORYCOPY", "MEMORYFILL",
-		"MEMORYINIT", "DATADROP", "ELEMDROP", "TABLEINIT", "TABLECOPY", "TABLEFILL", "TABLESIZE", "TABLEGROW":
+		"MEMORYINIT", "DATADROP", "ELEMDROP", "TABLEINIT", "TABLEFILL", "TABLESIZE", "TABLEGROW":
 		return []string{op + " $0"}
 	case "V128LOAD8LANE", "V128LOAD16LANE", "V128LOAD32LANE", "V128LOAD64LANE",
 		"V128STORE8LANE", "V128STORE16LANE", "V128STORE32LANE", "V128STORE64LANE":
