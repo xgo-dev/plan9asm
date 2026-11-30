@@ -86,6 +86,8 @@ func TestCrossArchX86NativeStateWriteWidths(t *testing.T) {
 	}{
 		{"legacy SMSW upper word", "386", "i686-linux-gnu", "SMSWL AX\nSHRL $16, AX", "undefined"},
 		{"legacy SLDT upper word", "386", "i686-linux-gnu", "SLDTL AX\nSHRL $16, AX", "undefined"},
+		{"UMIP preserves unknown high bits", "amd64", "x86_64-linux-gnu", "SLDTL AX\nSHRQ $32, AX", "uninitialized"},
+		{"UMIP preserves known high bits", "amd64", "x86_64-linux-gnu", "MOVQ $0x1234567800000000, AX\nSLDTL AX\nSHRQ $32, AX", ""},
 		{"legacy descriptor bytes", "386", "i686-linux-gnu", "SGDT 0(SP)\nMOVB 5(SP), AL", ""},
 		{"legacy descriptor boundary", "386", "i686-linux-gnu", "SGDT 0(SP)\nMOVB 6(SP), AL", "reads uninitialized stack byte 6(SP)"},
 		{"long descriptor bytes", "amd64", "x86_64-linux-gnu", "SIDT 0(SP)\nMOVB 9(SP), AL", ""},

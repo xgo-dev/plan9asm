@@ -78,7 +78,9 @@ struct result { word dst; unsigned char zf, cf; };
 int main(void) {
     unsigned short cs, ds;
     asm volatile ("movw %%cs, %0; movw %%ds, %1" : "=r"(cs), "=r"(ds));
-    unsigned short selectors[] = {cs, ds, 0, 0xffff, (unsigned short)(cs & ~3)};
+    /* Stay in the GDT for the out-of-range probe. QEMU 8.2 can try to
+       read through base zero for an LDT selector before an LDT is installed. */
+    unsigned short selectors[] = {cs, ds, 0, 0xfffb, (unsigned short)(cs & ~3)};
     for (unsigned i = 0; i < sizeof(selectors) / sizeof(selectors[0]); ++i) {
         unsigned short selector = selectors[i];
 `

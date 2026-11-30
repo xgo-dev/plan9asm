@@ -1968,7 +1968,7 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 			}
 			// Keep invariant: uninitialized bytes have bit-definedness 0.
 			placedBits &= abi0ByteMaskToBitMask(placed)
-			if clearsUpper {
+			if clearsUpper && !nativeStateMayPreserveUpper32(spec, goarch) {
 				// 32-bit GP writes on amd64 zero-extend upper 4 bytes (known zero = initialized & bit-defined).
 				upperZero := wordMask &^ wMask
 				upperZeroBits := wordBitMask &^ wBitMask

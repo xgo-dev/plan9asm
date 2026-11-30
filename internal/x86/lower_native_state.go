@@ -113,6 +113,11 @@ func nativeStateReadBytes(spec asm.OpSpec, dst asm.Operand, goarch string) int64
 	return 2
 }
 
+func nativeStateMayPreserveUpper32(spec asm.OpSpec, goarch string) bool {
+	return goarch == "amd64" && spec.LLVMOp == "native_state_read" &&
+		spec.Width == 32 && spec.InlineAsm == ""
+}
+
 func validateNativeStateRead(spec asm.OpSpec, ins asm.Instr, goarch, triple string) error {
 	if goarch == "386" && spec.Width == 64 {
 		return fmt.Errorf("%s: unsupported instruction %s in this x86 mode", goarch, ins.Raw)
@@ -146,6 +151,19 @@ func (c *amd64Ctx) lowerNativeStateRead(spec asm.OpSpec, ins asm.Instr) error {
 		}
 	}
 	if dst.Kind == asm.OpReg {
+		if nativeStateMayPreserveUpper32(spec, c.goarch) {
+			old, err := c.loadReg(dst.Reg)
+			if err != nil {
+				return err
+			}
+			// Linux UMIP emulation can update only the low 32 bits of the
+			// interrupted register. Tie the full output to the same input
+			// so native execution and the kernel handler see the old bits.
+			result := c.newTmp()
+			fmt.Fprintf(c.b, "  %%%s = call i64 asm sideeffect %q, %q(i64 %s)\n",
+				result, name+"l ${0:k}", "=r,0,~{memory}", old)
+			return c.storeReg(dst.Reg, "%"+result)
+		}
 		ty := x86LLVMIntType(spec.Width)
 		suffix := "w"
 		switch ty {
