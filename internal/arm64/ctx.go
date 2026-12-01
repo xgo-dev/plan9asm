@@ -61,8 +61,11 @@ type arm64Ctx struct {
 	featureOutliningInitialized bool
 	featureAttrRef              func(string) string
 	usedSymbols                 map[string]bool
+	helperSeq                   *int
 	featHelpers                 map[string]string
 	helperDefs                  strings.Builder
+	cfgSuccs                    [][]int
+	cfgExits                    []bool
 	regionPlan                  *arm64RegionPlan
 }
 
@@ -402,32 +405,7 @@ func (c *arm64Ctx) emitEntryAllocasAndArgInit() error {
 	}
 
 	if c.regionPlan != nil && len(c.regionPlan.helpers) > 0 {
-		stateRegs := make([]asm.Reg, 0, len(regs))
-		for _, rs := range regs {
-			r := asm.Reg(rs)
-			stateRegs = append(stateRegs, r)
-			c.regionPlan.stateSlots = append(c.regionPlan.stateSlots, c.regSlot[r])
-		}
-		c.regionPlan.stateRegs = stateRegs
-		c.regionPlan.stateVRegs = vIdx
-		for _, i := range vIdx {
-			c.regionPlan.stateSlots = append(c.regionPlan.stateSlots, c.vRegSlot[i])
-		}
-		if emitScalableAllocas {
-			c.regionPlan.stateZRegs = zIdx
-			for _, i := range zIdx {
-				c.regionPlan.stateSlots = append(c.regionPlan.stateSlots, c.zRegSlot[i])
-			}
-			c.regionPlan.statePRegs = pIdx
-			for _, i := range pIdx {
-				c.regionPlan.stateSlots = append(c.regionPlan.stateSlots, c.pRegSlot[i])
-			}
-		}
-		c.regionPlan.stateSlots = append(c.regionPlan.stateSlots, c.flagsNSlot, c.flagsZSlot, c.flagsCSlot, c.flagsVSlot)
-		for _, r := range c.fpResults {
-			c.regionPlan.stateSlots = append(c.regionPlan.stateSlots, c.fpResAllocaIdx[r.Index])
-		}
-		fmt.Fprintf(c.b, "  %%__arm64_state = alloca [%d x ptr], align 8\n", len(c.regionPlan.stateSlots))
+		c.populateRegionStateSlots()
 	}
 
 	// Map args -> regs (best-effort for ABIInternal-style asm, and for helper<> reg assignments).

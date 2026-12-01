@@ -126,15 +126,22 @@ var outlinedHelperCallRe = regexp.MustCompile(`@(__plan9asm_[A-Za-z0-9_]+)\(`)
 func extractLLVMOutlinedHelperBodies(t *testing.T, ir, outerBody string) string {
 	t.Helper()
 	seen := map[string]bool{}
+	queue := []string{outerBody}
 	var out strings.Builder
-	for _, m := range outlinedHelperCallRe.FindAllStringSubmatch(outerBody, -1) {
-		name := m[1]
-		if seen[name] {
-			continue
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, m := range outlinedHelperCallRe.FindAllStringSubmatch(cur, -1) {
+			name := m[1]
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			body := extractLLVMFuncBody(t, ir, name)
+			out.WriteString(body)
+			out.WriteByte('\n')
+			queue = append(queue, body)
 		}
-		seen[name] = true
-		out.WriteString(extractLLVMFuncBody(t, ir, name))
-		out.WriteByte('\n')
 	}
 	return out.String()
 }

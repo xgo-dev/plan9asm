@@ -13,14 +13,36 @@ type amd64Block struct {
 }
 
 func amd64SplitBlocks(fn asm.Func) []amd64Block {
+	usedNames := map[string]bool{"entry": true}
+	usedLLVMNames := map[string]bool{asm.LLVMBlockName("entry"): true}
+	for _, ins := range fn.Instrs {
+		if ins.Op == asm.OpLABEL && len(ins.Args) == 1 && ins.Args[0].Kind == asm.OpLabel {
+			lbl := ins.Args[0].Sym
+			usedNames[lbl] = true
+			usedLLVMNames[asm.LLVMBlockName(lbl)] = true
+		}
+	}
+
 	blocks := []amd64Block{{name: "entry"}}
 	cur := 0
+	curIsAnon := false
 	anon := 0
 
 	startAnon := func() {
-		anon++
-		blocks = append(blocks, amd64Block{name: fmt.Sprintf("anon_%d", anon)})
+		var name string
+		for {
+			anon++
+			cand := fmt.Sprintf("anon_%d", anon)
+			if !usedNames[cand] && !usedLLVMNames[asm.LLVMBlockName(cand)] {
+				name = cand
+				usedNames[cand] = true
+				usedLLVMNames[asm.LLVMBlockName(cand)] = true
+				break
+			}
+		}
+		blocks = append(blocks, amd64Block{name: name})
 		cur = len(blocks) - 1
+		curIsAnon = true
 	}
 
 	isTerminator := func(ins asm.Instr) bool {
@@ -52,12 +74,14 @@ func amd64SplitBlocks(fn asm.Func) []amd64Block {
 	for _, ins := range fn.Instrs {
 		if ins.Op == asm.OpLABEL && len(ins.Args) == 1 && ins.Args[0].Kind == asm.OpLabel {
 			lbl := ins.Args[0].Sym
-			if len(blocks[cur].instrs) == 0 && strings.HasPrefix(blocks[cur].name, "anon_") {
+			if len(blocks[cur].instrs) == 0 && curIsAnon {
 				blocks[cur].name = lbl
+				curIsAnon = false
 				continue
 			}
 			blocks = append(blocks, amd64Block{name: lbl})
 			cur = len(blocks) - 1
+			curIsAnon = false
 			continue
 		}
 		if splitAt[li] && len(blocks[cur].instrs) != 0 {
@@ -70,7 +94,7 @@ func amd64SplitBlocks(fn asm.Func) []amd64Block {
 		}
 	}
 
-	if len(blocks) > 1 && len(blocks[len(blocks)-1].instrs) == 0 && strings.HasPrefix(blocks[len(blocks)-1].name, "anon_") {
+	if len(blocks) > 1 && len(blocks[len(blocks)-1].instrs) == 0 && curIsAnon {
 		blocks = blocks[:len(blocks)-1]
 	}
 	return blocks
@@ -101,13 +125,16 @@ func bindPCBranches(instrs []asm.Instr) ([]asm.Instr, error) {
 	}
 	var order []int
 	names := make(map[string]bool)
+	llvmNames := make(map[string]bool)
 	for i, ins := range instrs {
 		for _, arg := range ins.Args {
 			if arg.Kind == asm.OpLabel {
 				names[arg.Sym] = true
+				llvmNames[asm.LLVMBlockName(arg.Sym)] = true
 			}
 			if arg.Kind == asm.OpIdent {
 				names[arg.Ident] = true
+				llvmNames[asm.LLVMBlockName(arg.Ident)] = true
 			}
 		}
 		if ins.Op == asm.OpLABEL {
@@ -132,7 +159,9 @@ func bindPCBranches(instrs []asm.Instr) ([]asm.Instr, error) {
 			for {
 				label = fmt.Sprintf("p9_pc_%d", id)
 				id++
-				if !names[label] {
+				if !names[label] && !llvmNames[asm.LLVMBlockName(label)] {
+					names[label] = true
+					llvmNames[asm.LLVMBlockName(label)] = true
 					break
 				}
 			}

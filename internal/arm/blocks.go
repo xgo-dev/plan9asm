@@ -33,14 +33,36 @@ var armCondCodes = map[string]bool{
 }
 
 func armSplitBlocks(fn asm.Func) []armBlock {
+	usedNames := map[string]bool{"entry": true}
+	usedLLVMNames := map[string]bool{armLLVMBlockName("entry"): true}
+	for _, ins := range fn.Instrs {
+		if ins.Op == asm.OpLABEL && len(ins.Args) == 1 && ins.Args[0].Kind == asm.OpLabel {
+			lbl := ins.Args[0].Sym
+			usedNames[lbl] = true
+			usedLLVMNames[armLLVMBlockName(lbl)] = true
+		}
+	}
+
 	blocks := []armBlock{{name: "entry"}}
 	cur := 0
+	curIsAnon := false
 	anon := 0
 
 	startAnon := func() {
-		anon++
-		blocks = append(blocks, armBlock{name: fmt.Sprintf("anon_%d", anon)})
+		var name string
+		for {
+			anon++
+			cand := fmt.Sprintf("anon_%d", anon)
+			if !usedNames[cand] && !usedLLVMNames[armLLVMBlockName(cand)] {
+				name = cand
+				usedNames[cand] = true
+				usedLLVMNames[armLLVMBlockName(cand)] = true
+				break
+			}
+		}
+		blocks = append(blocks, armBlock{name: name})
 		cur = len(blocks) - 1
+		curIsAnon = true
 	}
 
 	isTerminator := func(ins asm.Instr) bool {
@@ -92,12 +114,14 @@ func armSplitBlocks(fn asm.Func) []armBlock {
 	for _, ins := range fn.Instrs {
 		if ins.Op == asm.OpLABEL && len(ins.Args) == 1 && ins.Args[0].Kind == asm.OpLabel {
 			lbl := ins.Args[0].Sym
-			if len(blocks[cur].instrs) == 0 && strings.HasPrefix(blocks[cur].name, "anon_") {
+			if len(blocks[cur].instrs) == 0 && curIsAnon {
 				blocks[cur].name = lbl
+				curIsAnon = false
 				continue
 			}
 			blocks = append(blocks, armBlock{name: lbl})
 			cur = len(blocks) - 1
+			curIsAnon = false
 			continue
 		}
 
@@ -111,7 +135,7 @@ func armSplitBlocks(fn asm.Func) []armBlock {
 		}
 	}
 
-	if len(blocks) > 1 && len(blocks[len(blocks)-1].instrs) == 0 && strings.HasPrefix(blocks[len(blocks)-1].name, "anon_") {
+	if len(blocks) > 1 && len(blocks[len(blocks)-1].instrs) == 0 && curIsAnon {
 		prev := blocks[len(blocks)-2].instrs
 		if len(prev) != 0 {
 			op, cond, _, _ := armDecodeOp(string(prev[len(prev)-1].Op))

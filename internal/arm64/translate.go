@@ -96,6 +96,10 @@ func (c *arm64Ctx) lowerBlocks() error {
 }
 
 func (c *arm64Ctx) lowerOuterBlocks() ([]flagBlock, error) {
+	return c.lowerRegionBlocks(false)
+}
+
+func (c *arm64Ctx) lowerRegionBlocks(emitAllLabels bool) ([]flagBlock, error) {
 	flows := make([]flagBlock, len(c.blocks))
 	emitBr := func(target string) {
 		c.flagFlow.successors[0] = target
@@ -121,7 +125,7 @@ func (c *arm64Ctx) lowerOuterBlocks() ([]flagBlock, error) {
 		}
 		blk := c.blocks[bi]
 		c.flagFlow, c.flagsDefined = &flows[bi], 0
-		if bi != 0 {
+		if emitAllLabels || bi != 0 {
 			fmt.Fprintf(c.b, "\n%s:\n", asm.LLVMBlockName(blk.name))
 		}
 

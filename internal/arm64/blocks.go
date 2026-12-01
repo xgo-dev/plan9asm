@@ -14,15 +14,37 @@ type arm64Block struct {
 }
 
 func arm64SplitBlocks(fn asm.Func) []arm64Block {
+	usedNames := map[string]bool{"entry": true}
+	usedLLVMNames := map[string]bool{asm.LLVMBlockName("entry"): true}
+	for _, ins := range fn.Instrs {
+		if ins.Op == asm.OpLABEL && len(ins.Args) == 1 && ins.Args[0].Kind == asm.OpLabel {
+			lbl := ins.Args[0].Sym
+			usedNames[lbl] = true
+			usedLLVMNames[asm.LLVMBlockName(lbl)] = true
+		}
+	}
+
 	blocks := []arm64Block{{name: "entry"}}
 	cur := 0
+	curIsAnon := false
 	anon := 0
 	var pc int64
 
 	startAnon := func() {
-		anon++
-		blocks = append(blocks, arm64Block{name: fmt.Sprintf("anon_%d", anon), startPC: pc})
+		var name string
+		for {
+			anon++
+			cand := fmt.Sprintf("anon_%d", anon)
+			if !usedNames[cand] && !usedLLVMNames[asm.LLVMBlockName(cand)] {
+				name = cand
+				usedNames[cand] = true
+				usedLLVMNames[asm.LLVMBlockName(cand)] = true
+				break
+			}
+		}
+		blocks = append(blocks, arm64Block{name: name, startPC: pc})
 		cur = len(blocks) - 1
+		curIsAnon = true
 	}
 
 	isTerminator := func(ins asm.Instr) bool {
@@ -71,12 +93,14 @@ func arm64SplitBlocks(fn asm.Func) []arm64Block {
 			lbl := ins.Args[0].Sym
 			// Labels start a new basic block. If we previously created an empty
 			// synthetic fallthrough block, reuse it by renaming.
-			if len(blocks[cur].instrs) == 0 && strings.HasPrefix(blocks[cur].name, "anon_") {
+			if len(blocks[cur].instrs) == 0 && curIsAnon {
 				blocks[cur].name = lbl
+				curIsAnon = false
 				continue
 			}
 			blocks = append(blocks, arm64Block{name: lbl, startPC: pc})
 			cur = len(blocks) - 1
+			curIsAnon = false
 			continue
 		}
 
@@ -92,7 +116,7 @@ func arm64SplitBlocks(fn asm.Func) []arm64Block {
 	}
 
 	// Drop trailing empty synthetic block if present.
-	if len(blocks) > 1 && len(blocks[len(blocks)-1].instrs) == 0 && strings.HasPrefix(blocks[len(blocks)-1].name, "anon_") {
+	if len(blocks) > 1 && len(blocks[len(blocks)-1].instrs) == 0 && curIsAnon {
 		previous := blocks[len(blocks)-2].instrs
 		if len(previous) > 0 && previous[len(previous)-1].Op == exclusive.ExitOpcode {
 			return blocks

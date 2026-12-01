@@ -288,6 +288,9 @@ func parseExplicitTargetFeatures(attrs string) map[string]bool {
 func (c *amd64Ctx) initFeatureOutlining(fn asm.Func, attrRef func(string) string, usedSymbols map[string]bool) {
 	c.featureOutliningInitialized = true
 	c.featureAttrRef = attrRef
+	if usedSymbols == nil {
+		usedSymbols = make(map[string]bool)
+	}
 	c.usedSymbols = usedSymbols
 	c.outerFeatures = parseExplicitTargetFeatures(c.sig.Attrs)
 	if always := AlwaysExecutedFeatures(c.goarch, fn); always != "" {

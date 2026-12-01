@@ -109,4 +109,105 @@ func TestARM64FeatureAnalysisAndCFGEdgeCases(t *testing.T) {
 	if strings.Count(ir, "define private i32 @__plan9asm_arm64_") != 1 {
 		t.Fatalf("expected CRC32X helper to be reused once:\n%s", ir)
 	}
+
+	// Out-of-range start and empty feature blocks in alwaysExecutedFeaturesFrom.
+	if got := alwaysExecutedFeaturesFrom(blocks, succs, exits, -1); got != nil {
+		t.Fatalf("alwaysExecutedFeaturesFrom(-1) = %v, want nil", got)
+	}
+	if got := alwaysExecutedFeaturesFrom(blocks, succs, exits, len(blocks)); got != nil {
+		t.Fatalf("alwaysExecutedFeaturesFrom(len) = %v, want nil", got)
+	}
+
+	// Synthetic block splitting must skip both raw user labels and LLVM-sanitized
+	// collisions (__feat_split_1, __feat.split.2, anon_1, trailing empty anon_1).
+	fnSplitCollision := asm.Func{
+		Sym: "·SplitCollision",
+		Instrs: []asm.Instr{
+			{Op: "CBZ", Args: []asm.Operand{{Kind: asm.OpReg, Reg: "R0"}, {Kind: asm.OpIdent, Ident: "__feat_split_1"}}},
+			{Op: "BL", Args: []asm.Operand{{Kind: asm.OpSym, Sym: "hook(SB)"}}},
+			{Op: "PPTRUE", Args: []asm.Operand{{Kind: asm.OpIdent, Ident: "P0.B"}}},
+			{Op: "BL", Args: []asm.Operand{{Kind: asm.OpSym, Sym: "hook(SB)"}}},
+			{Op: "ZBCAX", Args: []asm.Operand{
+				{Kind: asm.OpIdent, Ident: "Z0.D"},
+				{Kind: asm.OpIdent, Ident: "Z0.D"},
+				{Kind: asm.OpIdent, Ident: "Z1.D"},
+				{Kind: asm.OpIdent, Ident: "Z1.D"},
+			}},
+			{Op: asm.OpRET},
+			{Op: asm.OpLABEL, Args: []asm.Operand{{Kind: asm.OpLabel, Sym: "__feat_split_1"}}},
+			{Op: asm.OpLABEL, Args: []asm.Operand{{Kind: asm.OpLabel, Sym: "__feat.split.2"}}},
+			{Op: asm.OpLABEL, Args: []asm.Operand{{Kind: asm.OpLabel, Sym: "anon_1"}}},
+			{Op: "MOVD", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 37}, {Kind: asm.OpReg, Reg: "R0"}}},
+			{Op: asm.OpRET},
+			{Op: asm.OpLABEL, Args: []asm.Operand{{Kind: asm.OpLabel, Sym: "anon_2"}}},
+		},
+	}
+	splitBlocks := arm64SplitBlocks(fnSplitCollision)
+	seenBlockNames := map[string]bool{}
+	seenLLVMNames := map[string]bool{}
+	for _, blk := range splitBlocks {
+		if seenBlockNames[blk.name] {
+			t.Fatalf("duplicate block name %q in arm64SplitBlocks: %+v", blk.name, splitBlocks)
+		}
+		llvmName := asm.LLVMBlockName(blk.name)
+		if seenLLVMNames[llvmName] {
+			t.Fatalf("duplicate LLVM block name %q (from %q) in arm64SplitBlocks", llvmName, blk.name)
+		}
+		seenBlockNames[blk.name] = true
+		seenLLVMNames[llvmName] = true
+	}
+	if !seenBlockNames["anon_1"] || !seenBlockNames["anon_2"] {
+		t.Fatalf("user anon_* labels lost in arm64SplitBlocks: %v", seenBlockNames)
+	}
+
+	var splitOut strings.Builder
+	sigs := map[string]asm.FuncSig{
+		"hook": {Name: "hook", Ret: asm.Void},
+	}
+	err = TranslateFunc(&splitOut, fnSplitCollision, asm.FuncSig{Name: "SplitCollision", Args: []asm.LLVMType{asm.I64}, Ret: asm.I64},
+		func(s string) string { return s }, sigs, false, "aarch64-unknown-linux-gnu")
+	if err != nil {
+		t.Fatalf("TranslateFunc(SplitCollision): %v", err)
+	}
+	splitIR := splitOut.String()
+	if !strings.Contains(splitIR, "__feat_split_3:") || !strings.Contains(splitIR, "__feat_split_4:") {
+		t.Fatalf("expected split labels to skip __feat_split_1 and __feat.split.2:\n%s", splitIR)
+	}
+	if !strings.Contains(splitIR, `noinline "target-features"="+sve"`) || !strings.Contains(splitIR, `noinline "target-features"="+sve,+sve2"`) {
+		t.Fatalf("expected nested +sve and +sve,+sve2 helpers from multi-segment post-BL split:\n%s", splitIR)
+	}
+
+	// nextHelperSymbol with nil helperSeq initializes cleanly.
+	var emptyCtx arm64Ctx
+	emptyCtx.sig.Name = "NilSeq"
+	emptyCtx.usedSymbols = map[string]bool{}
+	if sym := emptyCtx.nextHelperSymbol(); !strings.Contains(sym, "__plan9asm_arm64_") {
+		t.Fatalf("nextHelperSymbol() = %q", sym)
+	}
+	if inc, _, _ := emptyCtx.planRegionTier([]int{-1}, nil); inc != nil {
+		t.Fatalf("planRegionTier([-1]) = %v, want nil", inc)
+	}
+
+	// splitBeforeConditionalFeatures must never split between ZMOVPRFX and its
+	// paired instruction when outerFeatures already carries +sve.
+	zmovCtx := &arm64Ctx{
+		outerFeatures: map[string]bool{"+sve": true},
+		blocks: []arm64Block{{
+			name: "entry",
+			instrs: []asm.Instr{
+				{Op: "BL", Args: []asm.Operand{{Kind: asm.OpSym, Sym: "hook(SB)"}}},
+				{Op: "ZMOVPRFX", Args: []asm.Operand{{Kind: asm.OpIdent, Ident: "Z0"}, {Kind: asm.OpIdent, Ident: "Z1"}}},
+				{Op: "ZBCAX", Args: []asm.Operand{
+					{Kind: asm.OpIdent, Ident: "Z0.D"},
+					{Kind: asm.OpIdent, Ident: "Z0.D"},
+					{Kind: asm.OpIdent, Ident: "Z1.D"},
+					{Kind: asm.OpIdent, Ident: "Z1.D"},
+				}},
+			},
+		}},
+	}
+	zmovCtx.splitBeforeConditionalFeatures()
+	if len(zmovCtx.blocks) != 2 || len(zmovCtx.blocks[0].instrs) != 1 || len(zmovCtx.blocks[1].instrs) != 2 || zmovCtx.blocks[1].instrs[0].Op != "ZMOVPRFX" {
+		t.Fatalf("ZMOVPRFX split broke prefix pairing: %+v", zmovCtx.blocks)
+	}
 }
