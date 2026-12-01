@@ -191,6 +191,18 @@ func TestARM64FeatureAnalysisAndCFGEdgeCases(t *testing.T) {
 		t.Fatal("expected WORD $0xd4200000 (BRK #0) to be recognized as call/trap boundary")
 	}
 
+	// BRK / raw BRK must both mark exit (blocking AlwaysExecutedFeatures across
+	// the trap) AND retain the fallthrough CFG edge to the following block so
+	// signal-resumed execution reaches the outlined SVE helper.
+	brkBlocks := []arm64Block{
+		{startPC: 0, name: "entry", instrs: []asm.Instr{{Op: asm.OpWORD, Args: []asm.Operand{{Kind: asm.OpImm, Imm: 0xd4200000}}}}},
+		{startPC: 1, name: "resume", instrs: []asm.Instr{{Op: asm.OpRET}}},
+	}
+	brkSuccs, brkExits := arm64BuildCFG(brkBlocks)
+	if !brkExits[0] || len(brkSuccs[0]) != 1 || brkSuccs[0][0] != 1 {
+		t.Fatalf("arm64BuildCFG(raw BRK): exits=%v succs=%v, want exits[0]=true and succs[0]=[1]", brkExits, brkSuccs)
+	}
+
 	// splitBeforeConditionalFeatures must never split between ZMOVPRFX and its
 	// paired instruction when outerFeatures already carries +sve.
 	zmovCtx := &arm64Ctx{

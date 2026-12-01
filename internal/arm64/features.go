@@ -418,8 +418,17 @@ func arm64BuildCFG(blocks []arm64Block) (blockSuccs [][]int, blockExits []bool) 
 			}
 		}
 		switch op {
-		case asm.OpRET, "BREAK", "BRK", "HLT", "UDF", "UNDEF":
+		case asm.OpRET, "UNDEF":
 			blockExits[i] = true
+		case "BREAK", "BRK", "HLT", "UDF":
+			// Traps may exit/deliver a signal (so features after them are NOT
+			// always executed), but a signal handler or debugger can advance PC
+			// and resume at the fallthrough block, matching lowerBlockBody's
+			// fallthrough branch.
+			blockExits[i] = true
+			if i+1 < len(blocks) {
+				blockSuccs[i] = []int{i + 1}
+			}
 		case "B", "JMP":
 			if len(last.Args) == 1 {
 				if tgt, ok := arm64ResolveCFGTarget(blocks, labelToIdx, i, last.Args[0]); ok {
@@ -973,7 +982,7 @@ func (c *arm64Ctx) planFeatureRegionOutlining() {
 		}
 		for _, h := range helpers {
 			for bi, inc := range h.included {
-				if inc {
+				if inc && c.blockOwnerSym[bi] == "" {
 					c.blockOwnerSym[bi] = h.sym
 				}
 			}
@@ -1151,7 +1160,7 @@ func (c *arm64Ctx) planFeatureRegionOutlining() {
 		}
 		for _, ch := range carrier.children {
 			for bi, inc := range ch.included {
-				if inc {
+				if inc && c.blockOwnerSym[bi] == "" {
 					c.blockOwnerSym[bi] = ch.sym
 				}
 			}
@@ -1172,16 +1181,7 @@ func (c *arm64Ctx) addressOwnerForBlock(bi int) string {
 		}
 		return c.curFuncSym
 	}
-	if bi >= 0 && bi < len(c.regionPlan.outerIncluded) && c.regionPlan.outerIncluded[bi] {
-		if bi != 0 || c.curFuncSym != asm.LLVMGlobal(c.sig.Name) {
-			return c.curFuncSym
-		}
-		return ""
-	}
-	if owner := c.blockOwnerSym[bi]; owner != "" {
-		return owner
-	}
-	return ""
+	return c.blockOwnerSym[bi]
 }
 
 func (c *arm64Ctx) regionPlanNeedsRetSlot() bool {

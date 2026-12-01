@@ -277,14 +277,14 @@ jobs:
         env:
           QEMU_CPU: cortex-a53
           PLAN9ASM_TEST_ARM64_QEMU: qemu-aarch64
-        run: go test . -run '^(TestCrossArchARM64ConditionalSVEFallback|TestCrossArchARM64NestedSVE1ToSVE2|TestCrossArchARM64SyntheticLabelCollision|TestCrossArchARM64UniqueSourceBlockLabels|TestCrossArchARM64RawEncodedTrapSignal|TestCrossArchARM64ADROutlinedHelpers|TestCrossArchARM64LinearCarrierLiveZState)$' -count=1 -v
+        run: go test . -run '^(TestCrossArchARM64ConditionalSVEFallback|TestCrossArchARM64NestedSVE1ToSVE2|TestCrossArchARM64SyntheticLabelCollision|TestCrossArchARM64UniqueSourceBlockLabels|TestCrossArchARM64RawEncodedTrapSignal|TestCrossArchARM64ADROutlinedHelpers|TestCrossArchARM64LinearCarrierLiveZState|TestCrossArchARM64ADRCanonicalEquality|TestCrossArchARM64BRKResumeExecution)$' -count=1 -v
 
       - name: Verify ARM64 nested SVE1->SVE2 dispatch on A64FX (SVE1-only, -O0 and -O2)
         env:
           QEMU_CPU: a64fx
           PLAN9ASM_TEST_EXPECT_SVE: '1'
           PLAN9ASM_TEST_ARM64_QEMU: qemu-aarch64
-        run: go test . -run '^(TestCrossArchARM64ConditionalSVEFallback|TestCrossArchARM64NestedSVE1ToSVE2|TestCrossArchARM64SyntheticLabelCollision|TestCrossArchARM64UniqueSourceBlockLabels|TestCrossArchARM64RawEncodedTrapSignal|TestCrossArchARM64ADROutlinedHelpers|TestCrossArchARM64LinearCarrierLiveZState)$' -count=1 -v
+        run: go test . -run '^(TestCrossArchARM64ConditionalSVEFallback|TestCrossArchARM64NestedSVE1ToSVE2|TestCrossArchARM64SyntheticLabelCollision|TestCrossArchARM64UniqueSourceBlockLabels|TestCrossArchARM64RawEncodedTrapSignal|TestCrossArchARM64ADROutlinedHelpers|TestCrossArchARM64LinearCarrierLiveZState|TestCrossArchARM64ADRCanonicalEquality|TestCrossArchARM64BRKResumeExecution)$' -count=1 -v
 
       - name: Verify ARM64 conditional SVE extended paths on max CPU (-O0 and -O2)
         env:
@@ -292,7 +292,7 @@ jobs:
           PLAN9ASM_TEST_EXPECT_SVE: '1'
           PLAN9ASM_TEST_EXPECT_SVE2: '1'
           PLAN9ASM_TEST_ARM64_QEMU: qemu-aarch64
-        run: go test . -run '^(TestCrossArchARM64ConditionalSVEFallback|TestCrossArchARM64NestedSVE1ToSVE2|TestCrossArchARM64SyntheticLabelCollision|TestCrossArchARM64UniqueSourceBlockLabels|TestCrossArchARM64RawEncodedTrapSignal|TestCrossArchARM64ADROutlinedHelpers|TestCrossArchARM64LinearCarrierLiveZState)$' -count=1 -v
+        run: go test . -run '^(TestCrossArchARM64ConditionalSVEFallback|TestCrossArchARM64NestedSVE1ToSVE2|TestCrossArchARM64SyntheticLabelCollision|TestCrossArchARM64UniqueSourceBlockLabels|TestCrossArchARM64RawEncodedTrapSignal|TestCrossArchARM64ADROutlinedHelpers|TestCrossArchARM64LinearCarrierLiveZState|TestCrossArchARM64ADRCanonicalEquality|TestCrossArchARM64BRKResumeExecution)$' -count=1 -v
 
   arm64-sve2p1-runtime:
     name: ARM64 SVE2.1 differential execution
