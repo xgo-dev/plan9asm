@@ -78,8 +78,10 @@ func TestARM64SVE2p2RoundExpandAndLookup(t *testing.T) {
 	tests.add("guardedLookup", load+"RDVL $1, R8\nCMP $32, R8\nBLO done\n"+
 		"ZLUTI4 Z0[0], [Z1.H], Z1.H\ndone:"+output)
 	ir := tests.run(t, []int{1, 2, 3, 4, 8}, os.Getenv("PLAN9ASM_SVE2P2_QEMU"))
-	guard := extractLLVMFuncBody(t, runOptO2(t, ir), "guardedLookup")
-	if !strings.Contains(guard, "br i1 ") || !strings.Contains(guard, `asm sideeffect "luti4 `) {
+	optIR := runOptO2(t, ir)
+	guard := extractLLVMFuncBody(t, optIR, "guardedLookup")
+	helpers := extractLLVMOutlinedHelperBodies(t, optIR, guard)
+	if !strings.Contains(guard, "br i1 ") || !strings.Contains(guard+"\n"+helpers, `asm sideeffect "luti4 `) {
 		t.Fatal("optimized lowering lost the vector-length guard")
 	}
 }

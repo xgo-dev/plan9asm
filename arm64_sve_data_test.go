@@ -79,8 +79,10 @@ func TestARM64SVEDataFamilies(t *testing.T) {
 	tests.add("guardedDeadDoubleMatrix", "RDVL $1, R8\nCMP $32, R8\nBLO done\n"+
 		"ZFMMLA Z7.D, Z6.D, Z23.D\ndone:\nMOVD $1, R2\nMOVB R2, (R1)")
 	ir := tests.run(t, []int{1, 2, 3, 4, 8}, os.Getenv("PLAN9ASM_SVE2P1_QEMU"))
-	body := extractLLVMFuncBody(t, runOptO2(t, ir), "guardedDeadDoubleMatrix")
-	if !strings.Contains(body, `asm sideeffect "fmmla `) || !strings.Contains(body, "br i1 ") {
+	optIR := runOptO2(t, ir)
+	body := extractLLVMFuncBody(t, optIR, "guardedDeadDoubleMatrix")
+	helpers := extractLLVMOutlinedHelperBodies(t, optIR, body)
+	if !strings.Contains(body+"\n"+helpers, `asm sideeffect "fmmla `) || !strings.Contains(body, "br i1 ") {
 		t.Fatal("optimization removed the potentially trapping FMMLA .D or its guard")
 	}
 }

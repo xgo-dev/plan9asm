@@ -264,14 +264,27 @@ jobs:
         env:
           QEMU_CPU: Nehalem
           PLAN9ASM_TEST_X86_64_QEMU: qemu-x86_64
-        run: go test . -run '^TestCrossArchX86FallbackCPUDispatch$' -count=1 -v
+        run: go test . -run '^(TestCrossArchX86FallbackCPUDispatch|TestCrossArchX86NonReturningSpinFallback)$' -count=1 -v
 
       - name: Verify x86 runtime CPU dispatch extended path on max CPU
         env:
           QEMU_CPU: max
           PLAN9ASM_TEST_EXPECT_EXT: '1'
           PLAN9ASM_TEST_X86_64_QEMU: qemu-x86_64
-        run: go test . -run '^TestCrossArchX86FallbackCPUDispatch$' -count=1 -v
+        run: go test . -run '^(TestCrossArchX86FallbackCPUDispatch|TestCrossArchX86NonReturningSpinFallback)$' -count=1 -v
+
+      - name: Verify ARM64 conditional SVE fallback on Cortex-A53 (-O0 and -O2)
+        env:
+          QEMU_CPU: cortex-a53
+          PLAN9ASM_TEST_ARM64_QEMU: qemu-aarch64
+        run: go test . -run '^TestCrossArchARM64ConditionalSVEFallback$' -count=1 -v
+
+      - name: Verify ARM64 conditional SVE extended path on max CPU (-O0 and -O2)
+        env:
+          QEMU_CPU: max
+          PLAN9ASM_TEST_EXPECT_SVE: '1'
+          PLAN9ASM_TEST_ARM64_QEMU: qemu-aarch64
+        run: go test . -run '^TestCrossArchARM64ConditionalSVEFallback$' -count=1 -v
 
   arm64-sve2p1-runtime:
     name: ARM64 SVE2.1 differential execution

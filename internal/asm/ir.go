@@ -1,6 +1,7 @@
 package asm
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"math"
 	"regexp"
@@ -43,6 +44,23 @@ func LLVMBlockName(src string) string {
 		s = "bb_entry"
 	}
 	return s
+}
+
+// UniqueHelperSymbol returns a collision-free LLVM global symbol name derived
+// from prefix, owner, and idx, avoiding any symbol already present in used.
+// A SHA-256 tag over owner ensures distinct non-ASCII or punctuation-bearing
+// Go function names (e.g. Unicode identifiers) never collapse to the same name.
+func UniqueHelperSymbol(prefix, owner string, idx int, used map[string]bool) string {
+	sum := sha256.Sum256([]byte(owner))
+	base := fmt.Sprintf("__plan9asm_%s_%s_%x_%d", prefix, LLVMBlockName(owner), sum[:8], idx)
+	name := base
+	for suffix := 1; used != nil && used[name]; suffix++ {
+		name = fmt.Sprintf("%s_%d", base, suffix)
+	}
+	if used != nil {
+		used[name] = true
+	}
+	return LLVMGlobal(name)
 }
 
 // FuncSigSymbol returns the effective symbol name for sig.

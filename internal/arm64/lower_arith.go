@@ -700,10 +700,9 @@ func (c *arm64Ctx) lowerArith(op asm.Op, ins asm.Instr) (ok bool, terminated boo
 		if intr == "" || dataTy == "" || dataVal == "" {
 			return true, false, fmt.Errorf("arm64 %s: missing intrinsic mapping", op)
 		}
-		rt := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call i32 @%s(i32 %%%s, %s %s)\n", rt, intr, crc32t, dataTy, dataVal)
+		rt := c.emitARM64CRC32Call(intr, "%"+crc32t, dataTy, dataVal)
 		z := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i32 %%%s to i64\n", z, rt)
+		fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", z, rt)
 		return true, false, c.storeReg(dstReg, "%"+z)
 
 	case "CMP", "CMPW":

@@ -74,8 +74,10 @@ done:
 MOVD $1, R6
 MOVB R6, (R1)`)
 	ir := tests.run(t, []int{1, 2, 3, 4, 8}, os.Getenv("PLAN9ASM_SVE2P1_QEMU"))
-	guarded := extractLLVMFuncBody(t, runOptO2(t, ir), "guardedDeadQuadPermute")
-	if !strings.Contains(guarded, "asm sideeffect \"zip1 ") || !strings.Contains(guarded, "br i1 ") {
-		t.Fatalf("the dead .Q instruction must remain guarded after optimization:\n%s", guarded)
+	optIR := runOptO2(t, ir)
+	guarded := extractLLVMFuncBody(t, optIR, "guardedDeadQuadPermute")
+	helpers := extractLLVMOutlinedHelperBodies(t, optIR, guarded)
+	if !strings.Contains(guarded+"\n"+helpers, "asm sideeffect \"zip1 ") || !strings.Contains(guarded, "br i1 ") {
+		t.Fatalf("the dead .Q instruction must remain guarded after optimization:\n%s\n%s", guarded, helpers)
 	}
 }

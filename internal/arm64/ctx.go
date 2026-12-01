@@ -56,6 +56,14 @@ type arm64Ctx struct {
 	fpResAllocaIdx map[int]string          // result index -> alloca
 	fpResWritten   map[int]bool            // result index -> direct writes to fp slot
 	fpResAddrTaken map[int]bool            // result index -> fp result slot address escaped
+
+	outerFeatures               map[string]bool
+	featureOutliningInitialized bool
+	featureAttrRef              func(string) string
+	usedSymbols                 map[string]bool
+	featHelpers                 map[string]string
+	helperDefs                  strings.Builder
+	regionPlan                  *arm64RegionPlan
 }
 
 func newARM64Ctx(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve func(string) string, sigs map[string]asm.FuncSig, annotate bool) *arm64Ctx {
@@ -335,8 +343,13 @@ func (c *arm64Ctx) emitEntryAllocasAndArgInit() error {
 		fmt.Fprintf(c.b, "  store <16 x i8> zeroinitializer, ptr %s\n", name)
 	}
 	// Scalable SVE vector registers: <vscale x 16 x i8> (runtime-scalable VL).
-	if len(c.usedZRegs) > 0 {
-		zIdx := make([]int, 0, len(c.usedZRegs))
+	// When conditional SVE outlining is active and the outer function does not
+	// carry +sve, keep all scalable allocas strictly inside the SVE helper so
+	// baseline CPUs never execute scalable stack-frame setup (addvl sp, ...).
+	emitScalableAllocas := c.regionPlan == nil || c.hasOuterFeatures("+sve")
+	var zIdx, pIdx []int
+	if emitScalableAllocas && len(c.usedZRegs) > 0 {
+		zIdx = make([]int, 0, len(c.usedZRegs))
 		for i := range c.usedZRegs {
 			zIdx = append(zIdx, i)
 		}
@@ -348,8 +361,8 @@ func (c *arm64Ctx) emitEntryAllocasAndArgInit() error {
 			fmt.Fprintf(c.b, "  store <vscale x 16 x i8> zeroinitializer, ptr %s\n", name)
 		}
 	}
-	if len(c.usedPRegs) > 0 {
-		pIdx := make([]int, 0, len(c.usedPRegs))
+	if emitScalableAllocas && len(c.usedPRegs) > 0 {
+		pIdx = make([]int, 0, len(c.usedPRegs))
 		for i := range c.usedPRegs {
 			pIdx = append(pIdx, i)
 		}
@@ -386,6 +399,35 @@ func (c *arm64Ctx) emitEntryAllocasAndArgInit() error {
 		c.fpResAllocaOff[r.Offset] = name
 		fmt.Fprintf(c.b, "  %s = alloca %s\n", name, r.Type)
 		fmt.Fprintf(c.b, "  store %s %s, ptr %s\n", r.Type, asm.LLVMZeroValue(r.Type), name)
+	}
+
+	if c.regionPlan != nil && len(c.regionPlan.helpers) > 0 {
+		stateRegs := make([]asm.Reg, 0, len(regs))
+		for _, rs := range regs {
+			r := asm.Reg(rs)
+			stateRegs = append(stateRegs, r)
+			c.regionPlan.stateSlots = append(c.regionPlan.stateSlots, c.regSlot[r])
+		}
+		c.regionPlan.stateRegs = stateRegs
+		c.regionPlan.stateVRegs = vIdx
+		for _, i := range vIdx {
+			c.regionPlan.stateSlots = append(c.regionPlan.stateSlots, c.vRegSlot[i])
+		}
+		if emitScalableAllocas {
+			c.regionPlan.stateZRegs = zIdx
+			for _, i := range zIdx {
+				c.regionPlan.stateSlots = append(c.regionPlan.stateSlots, c.zRegSlot[i])
+			}
+			c.regionPlan.statePRegs = pIdx
+			for _, i := range pIdx {
+				c.regionPlan.stateSlots = append(c.regionPlan.stateSlots, c.pRegSlot[i])
+			}
+		}
+		c.regionPlan.stateSlots = append(c.regionPlan.stateSlots, c.flagsNSlot, c.flagsZSlot, c.flagsCSlot, c.flagsVSlot)
+		for _, r := range c.fpResults {
+			c.regionPlan.stateSlots = append(c.regionPlan.stateSlots, c.fpResAllocaIdx[r.Index])
+		}
+		fmt.Fprintf(c.b, "  %%__arm64_state = alloca [%d x ptr], align 8\n", len(c.regionPlan.stateSlots))
 	}
 
 	// Map args -> regs (best-effort for ABIInternal-style asm, and for helper<> reg assignments).

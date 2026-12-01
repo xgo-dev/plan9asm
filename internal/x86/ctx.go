@@ -91,6 +91,7 @@ type amd64Ctx struct {
 	outerFeatures               map[string]bool
 	featureOutliningInitialized bool
 	featureAttrRef              func(string) string
+	usedSymbols                 map[string]bool
 	needsFeatScratch            bool
 	featHelpers                 map[string]string
 	helperDefs                  strings.Builder

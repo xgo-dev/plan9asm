@@ -120,3 +120,21 @@ func extractLLVMFuncBody(t *testing.T, ir, fnName string) string {
 	}
 	return rest[:end+2]
 }
+
+var outlinedHelperCallRe = regexp.MustCompile(`@(__plan9asm_[A-Za-z0-9_]+)\(`)
+
+func extractLLVMOutlinedHelperBodies(t *testing.T, ir, outerBody string) string {
+	t.Helper()
+	seen := map[string]bool{}
+	var out strings.Builder
+	for _, m := range outlinedHelperCallRe.FindAllStringSubmatch(outerBody, -1) {
+		name := m[1]
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		out.WriteString(extractLLVMFuncBody(t, ir, name))
+		out.WriteByte('\n')
+	}
+	return out.String()
+}

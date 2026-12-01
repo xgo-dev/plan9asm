@@ -125,7 +125,7 @@ func AlwaysExecutedFeatures(goarch string, fn asm.Func) string {
 		last := blk.instrs[len(blk.instrs)-1]
 		op := asm.Op(strings.ToUpper(string(last.Op)))
 		switch {
-		case op == asm.OpRET || op == "UD2" || op == "HLT":
+		case op == asm.OpRET || op == "UD2" || op == "UNDEF" || op == "HLT":
 			blockExits[i] = true
 		case op == "JMP":
 			if tgt, ok := x86LocalBranchTarget(last, labelToIdx); ok {
@@ -155,54 +155,84 @@ func AlwaysExecutedFeatures(goarch string, fn asm.Func) string {
 
 	always := map[string]bool{}
 	for feat := range all {
-		// Check whether any path from block 0 can reach an exit or external
-		// call/trap without first executing an instruction requiring feat, AND
-		// verify that at least one instruction requiring feat is reachable.
-		visited := make([]bool, len(blocks))
-		queue := []int{0}
-		visited[0] = true
-		avoidable := false
-		reachedFeat := false
-
-		for len(queue) > 0 && !avoidable {
-			bi := queue[0]
-			queue = queue[1:]
-			hitFeat := false
-			for _, ins := range blocks[bi].instrs {
-				insFeats := RequiredInstrFeatures(goarch, ins)
-				for _, f := range insFeats {
+		// Pre-classify each block with respect to feat:
+		//   blockHitsFeat[i]: executes an instruction requiring feat before any
+		//                     external call, trap, or exit boundary.
+		//   blockAvoids[i]:   can exit, call, or trap without executing feat.
+		blockHitsFeat := make([]bool, len(blocks))
+		blockAvoids := make([]bool, len(blocks))
+		for bi, blk := range blocks {
+			hit := false
+			avoid := false
+			for _, ins := range blk.instrs {
+				for _, f := range RequiredInstrFeatures(goarch, ins) {
 					if f == feat {
-						hitFeat = true
-						reachedFeat = true
+						hit = true
 						break
 					}
 				}
-				if hitFeat {
+				if hit {
 					break
 				}
 				op := strings.ToUpper(string(ins.Op))
 				switch op {
-				case "CALL", "SYSCALL", "SYSENTER", "INT", "INTO", "UD2", "HLT":
-					avoidable = true
+				case "CALL", "SYSCALL", "SYSENTER", "INT", "INT1", "INT3", "INTO", "ICEBP", "UD2", "UNDEF", "HLT", "BOUND", "XABORT":
+					avoid = true
 				}
-				if avoidable {
+				if avoid {
 					break
 				}
 			}
-			if hitFeat || avoidable {
-				continue
-			}
-			if blockExits[bi] {
-				avoidable = true
-				break
-			}
-			for _, next := range blockSuccs[bi] {
-				if !visited[next] {
-					visited[next] = true
-					queue = append(queue, next)
-				}
+			blockHitsFeat[bi] = hit
+			if !hit && (avoid || blockExits[bi]) {
+				blockAvoids[bi] = true
 			}
 		}
+
+		// 3-color DFS from block 0 in the subgraph that stops at blocks
+		// guaranteed to execute feat. Any reachable exit/call/trap OR any
+		// reachable cycle (e.g. a non-returning polling/spin fallback loop)
+		// means feat is NOT guaranteed to execute on every invocation.
+		const (
+			white = 0
+			gray  = 1
+			black = 2
+		)
+		color := make([]uint8, len(blocks))
+		avoidable := false
+		reachedFeat := false
+
+		var dfs func(bi int)
+		dfs = func(bi int) {
+			if avoidable {
+				return
+			}
+			if blockHitsFeat[bi] {
+				reachedFeat = true
+				return
+			}
+			if blockAvoids[bi] {
+				avoidable = true
+				return
+			}
+			switch color[bi] {
+			case gray:
+				// Cycle reachable from entry without executing feat.
+				avoidable = true
+				return
+			case black:
+				return
+			}
+			color[bi] = gray
+			for _, next := range blockSuccs[bi] {
+				dfs(next)
+				if avoidable {
+					return
+				}
+			}
+			color[bi] = black
+		}
+		dfs(0)
 		if reachedFeat && !avoidable {
 			always[feat] = true
 		}
@@ -255,9 +285,10 @@ func parseExplicitTargetFeatures(attrs string) map[string]bool {
 	return out
 }
 
-func (c *amd64Ctx) initFeatureOutlining(fn asm.Func, attrRef func(string) string) {
+func (c *amd64Ctx) initFeatureOutlining(fn asm.Func, attrRef func(string) string, usedSymbols map[string]bool) {
 	c.featureOutliningInitialized = true
 	c.featureAttrRef = attrRef
+	c.usedSymbols = usedSymbols
 	c.outerFeatures = parseExplicitTargetFeatures(c.sig.Attrs)
 	if always := AlwaysExecutedFeatures(c.goarch, fn); always != "" {
 		for _, f := range strings.Split(always, ",") {
@@ -309,8 +340,7 @@ func (c *amd64Ctx) getOrDefineFeatHelper(key, retTy, params, features, body stri
 		return name
 	}
 	idx := len(c.featHelpers)
-	rawName := fmt.Sprintf("__plan9asm_x86_%s_%d", asm.LLVMBlockName(c.sig.Name), idx)
-	sym := asm.LLVMGlobal(rawName)
+	sym := asm.UniqueHelperSymbol("x86", c.sig.Name, idx, c.usedSymbols)
 	c.featHelpers[key] = sym
 	attr := c.helperAttr(features)
 	fmt.Fprintf(&c.helperDefs, "\ndefine private %s %s(%s) unnamed_addr %s {\n%s}\n", retTy, sym, params, attr, body)

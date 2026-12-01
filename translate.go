@@ -101,8 +101,22 @@ func translateIRText(file *File, opt Options) (string, error) {
 	}
 	var body strings.Builder
 	attrRegistry := newFeatureAttrRegistry()
-	for _, sig := range opt.Sigs {
+	usedSymbols := make(map[string]bool, len(file.Funcs)+len(opt.Sigs)+len(layouts)+len(externGlobals))
+	for _, layout := range layouts {
+		usedSymbols[layout.name] = true
+	}
+	for ext := range externGlobals {
+		usedSymbols[ext] = true
+	}
+	for name, sig := range opt.Sigs {
 		attrRegistry.reserveFromAttrs(sig.Attrs)
+		usedSymbols[name] = true
+		if sig.Name != "" {
+			usedSymbols[sig.Name] = true
+		}
+	}
+	for i := range file.Funcs {
+		usedSymbols[resolve(file.Funcs[i].Sym)] = true
 	}
 	for i := range file.Funcs {
 		fn := &file.Funcs[i]
@@ -128,9 +142,12 @@ func translateIRText(file *File, opt Options) (string, error) {
 			return "", fmt.Errorf("%s: %w", name, err)
 		}
 		useX86CFG := file.Arch == ArchAMD64 && (opt.Goarch == "386" || (opt.Goarch == "amd64" && x86.FuncNeedsCFG(*fn)))
+		useARM64CFG := file.Arch == ArchARM64 && arm64.FuncNeedsCFG(*fn)
 		outerFeatures := allFeatures
 		if useX86CFG {
 			outerFeatures = x86.AlwaysExecutedFeatures(opt.Goarch, *fn)
+		} else if useARM64CFG {
+			outerFeatures = arm64.AlwaysExecutedFeatures(*fn)
 		}
 		sig.Attrs, err = attrRegistry.merge(sig.Attrs, outerFeatures)
 		if err != nil {
@@ -144,8 +161,8 @@ func translateIRText(file *File, opt Options) (string, error) {
 			body.WriteString("\n")
 			continue
 		}
-		if file.Arch == ArchARM64 && arm64.FuncNeedsCFG(*fn) {
-			if err := arm64.TranslateFunc(&body, *fn, sig, resolve, opt.Sigs, opt.AnnotateSource, opt.TargetTriple); err != nil {
+		if useARM64CFG {
+			if err := arm64.TranslateFuncWithFeatureAttrs(&body, *fn, sig, resolve, opt.Sigs, opt.AnnotateSource, opt.TargetTriple, attrRegistry.refNoinline, usedSymbols); err != nil {
 				return "", fmt.Errorf("%s: %w", name, err)
 			}
 			body.WriteString("\n")
@@ -154,7 +171,7 @@ func translateIRText(file *File, opt Options) (string, error) {
 		if useX86CFG {
 			callOpt := opt
 			callOpt.ResolveSym = resolve
-			if err := x86.TranslateFuncWithFeatureAttrs(&body, *fn, sig, callOpt, attrRegistry.refNoinline); err != nil {
+			if err := x86.TranslateFuncWithFeatureAttrs(&body, *fn, sig, callOpt, attrRegistry.refNoinline, usedSymbols); err != nil {
 				return "", fmt.Errorf("%s: %w", name, err)
 			}
 			body.WriteString("\n")

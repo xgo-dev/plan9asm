@@ -1,0 +1,1133 @@
+package arm64
+
+import (
+	"fmt"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/xgo-dev/plan9asm/internal/asm"
+	"github.com/xgo-dev/plan9asm/internal/exclusive"
+)
+
+var arm64TargetFeaturesAttr = regexp.MustCompile(`"target-features"\s*=\s*"([^"]*)"`)
+
+// RequiredInstrFeatures returns the sorted, deduplicated LLVM AArch64 target
+// features needed to lower ins without extra global -mattr flags.
+func RequiredInstrFeatures(ins asm.Instr) []string {
+	var featureSet []string
+	add := func(features ...string) {
+		for _, feature := range features {
+			if feature == "" {
+				continue
+			}
+			exists := false
+			for _, v := range featureSet {
+				if v == feature {
+					exists = true
+					break
+				}
+			}
+			if !exists {
+				featureSet = append(featureSet, feature)
+			}
+		}
+	}
+
+	op := strings.ToUpper(string(ins.Op))
+	if ins.Op == asm.OpWORD && len(ins.Args) == 1 && ins.Args[0].Kind == asm.OpImm && ins.Args[0].ImmRaw == "" {
+		w := uint32(ins.Args[0].Imm)
+		// Fast filter: all SVE encodings have bits [28:25] == 0b0010, and CRC32
+		// encodings have bits [29:21] == 0b011010110, [15:13] == 0b010.
+		if (w>>25)&15 == 2 || ((w>>21)&0x1ff == 0xd6 && (w>>13)&7 == 2) {
+			if decoded, ok := DecodeRawWord(w); ok {
+				op = strings.ToUpper(string(decoded.Op))
+				ins = decoded
+			}
+		}
+	}
+
+	fp8Features := SVEFP8TargetFeatures(ins.Op, ins.Args)
+	if fp8Features != "" {
+		add(strings.Split(fp8Features, ",")...)
+	}
+
+	if strings.HasPrefix(op, "CRC32") {
+		add("+crc")
+	}
+	if arm64InstrUsesSVE(op, ins) {
+		add("+sve")
+	}
+	if arm64InstrUsesF64MM(op, ins) {
+		add("+f64mm")
+	}
+	if arm64InstrUsesSVE2p1(op, ins) {
+		add("+sve", "+sve2", "+sve2p1")
+	}
+	if arm64InstrUsesSVE2(op) || SVEIntUsesSVE2(ins.Op) ||
+		((op == "ZMLA" || op == "ZMLS") && len(ins.Args) == 3) ||
+		(op == "ZTBL" && len(ins.Args) == 3 && len(ins.Args[1].RegList) == 2) {
+		add("+sve", "+sve2")
+	}
+	if len(ins.Args) == 3 && (op == "ZFCVTNT" || op == "ZFCVTXNT" || op == "ZBFCVT" || op == "ZBFCVTNT") {
+		pred := strings.ToUpper(ins.Args[1].String())
+		if strings.HasSuffix(pred, ".Z") || strings.HasSuffix(pred, "/Z") {
+			add("+sve2p2")
+		}
+	}
+	switch op {
+	case "ZFRINT32X", "ZFRINT32Z", "ZFRINT64X", "ZFRINT64Z", "ZEXPAND", "PFIRSTP", "PLASTP":
+		add("+sve2p2")
+	case "ZFAMAX", "ZFAMIN":
+		add("+sve2", "+faminmax")
+	case "ZLUTI2", "ZLUTI4":
+		add("+sve2", "+lut")
+	case "ZBDEP", "ZBEXT", "ZBGRP":
+		add("+sve2-bitperm")
+	case "ZAESD", "ZAESE":
+		if len(ins.Args) != 0 && ins.Args[len(ins.Args)-1].Kind == asm.OpRegList {
+			add("+sve2", "+sve-aes2")
+		} else {
+			add("+sve2-aes")
+		}
+	case "ZAESDIMC", "ZAESEMC", "ZPMULL", "ZPMLAL":
+		add("+sve2", "+sve-aes2")
+	case "ZAESIMC", "ZAESMC":
+		add("+sve2-aes")
+	case "ZPMULLB", "ZPMULLT":
+		if len(ins.Args) == 3 && strings.HasSuffix(strings.ToUpper(ins.Args[2].String()), ".Q") {
+			add("+sve2-aes")
+		} else {
+			add("+sve", "+sve2")
+		}
+	case "ZRAX1":
+		add("+sve2-sha3")
+	case "ZSM4E", "ZSM4EKEY":
+		add("+sve2-sm4")
+	case "ZUSDOT", "ZSUDOT", "ZSMMLA", "ZUMMLA", "ZUSMMLA":
+		add("+i8mm")
+	case "ZBFDOT", "ZBFMMLA", "ZBFMLALB", "ZBFMLALT", "ZBFMLSLB", "ZBFMLSLT":
+		add("+bf16")
+	case "ZBFADD", "ZBFSUB", "ZBFMUL", "ZBFMAX", "ZBFMAXNM", "ZBFMIN", "ZBFMINNM",
+		"ZBFMLA", "ZBFMLS", "ZBFCLAMP":
+		add("+sve2", "+bf16", "+sve-b16b16")
+	case "ZBFSCALE":
+		add("+sve2", "+bf16", "+sve-b16b16", "+sve-bfscale")
+	case "ZBFCVT", "ZBFCVTNT":
+		add("+bf16")
+	case "ZREVD":
+		add("+sme")
+	case "ZFMMLA":
+		if fp8Features != "" {
+			break
+		}
+		if len(ins.Args) == 3 && strings.HasSuffix(strings.ToUpper(ins.Args[2].String()), ".D") {
+			add("+f64mm")
+		} else {
+			add("+f32mm")
+		}
+	}
+
+	if len(featureSet) == 0 {
+		return nil
+	}
+	sort.Strings(featureSet)
+	return featureSet
+}
+
+func arm64InstrUsesSVE(op string, ins asm.Instr) bool {
+	if dot := strings.IndexByte(op, '.'); dot >= 0 {
+		op = op[:dot]
+	}
+	switch op {
+	case "RDVL", "ADDVL", "ADDPL", "CTERMEQ", "CTERMEQW", "CTERMNE", "CTERMNEW",
+		"CNTB", "CNTH", "CNTW", "CNTD", "SETFFR",
+		"PLDR", "PSTR", "PPFALSE", "PPTRUE", "PWRFFR", "PRDFFR", "PRDFFRS", "PPTEST",
+		"PCNTP", "PFIRSTP", "PLASTP", "PINCP", "PDECP", "PREV", "PSEL",
+		"PAND", "PANDS", "PBIC", "PBICS", "PEOR", "PEORS", "PNAND", "PNANDS",
+		"PNOR", "PNORS", "PORN", "PORNS", "PORR", "PORRS":
+		return true
+	}
+	if strings.HasPrefix(op, "PWHILE") || strings.HasPrefix(op, "PPRF") ||
+		strings.HasPrefix(op, "PBRK") || strings.HasPrefix(op, "PSQINC") ||
+		strings.HasPrefix(op, "PSQDEC") || strings.HasPrefix(op, "PUQINC") ||
+		strings.HasPrefix(op, "PUQDEC") ||
+		(len(op) >= 2 && op[0] == 'Z' && op[1] >= 'A' && op[1] <= 'Z') {
+		return true
+	}
+	if !arm64IsBranchOp(op) {
+		for _, a := range ins.Args {
+			switch a.Kind {
+			case asm.OpReg:
+				if arm64IsSVERegToken(string(a.Reg), false) {
+					return true
+				}
+			case asm.OpIdent:
+				if arm64IsSVERegToken(a.Ident, false) {
+					return true
+				}
+			case asm.OpSym:
+				if !strings.Contains(a.Sym, "(") && arm64IsSVERegToken(a.Sym, false) {
+					return true
+				}
+			case asm.OpRegList:
+				for _, r := range a.RegList {
+					if arm64IsSVERegToken(string(r), false) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+func arm64IsBranchOp(op string) bool {
+	if strings.HasPrefix(op, "B.") {
+		return true
+	}
+	switch op {
+	case "B", "BL", "BLR", "JMP", "CALL", "CBZ", "CBNZ", "CBZW", "CBNZW", "TBZ", "TBNZ",
+		"BEQ", "BNE", "BHS", "BLO", "BCC", "BCS", "BMI", "BPL", "BVS", "BVC", "BHI", "BLS",
+		"BGE", "BLT", "BGT", "BLE", "BAL", "BNV":
+		return true
+	}
+	return false
+}
+
+func arm64IsSVERegToken(raw string, pnOnly bool) bool {
+	u := strings.ToUpper(strings.TrimSpace(raw))
+	var rest string
+	maxIdx := 15
+	switch {
+	case strings.HasPrefix(u, "PN"):
+		rest = u[2:]
+	case !pnOnly && strings.HasPrefix(u, "Z"):
+		rest = u[1:]
+		maxIdx = 31
+	case !pnOnly && strings.HasPrefix(u, "P"):
+		rest = u[1:]
+	default:
+		return false
+	}
+	i := 0
+	for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+		i++
+	}
+	if i == 0 || i > 2 {
+		return false
+	}
+	n, err := strconv.Atoi(rest[:i])
+	if err != nil || n < 0 || n > maxIdx {
+		return false
+	}
+	if i == len(rest) {
+		return true
+	}
+	return rest[i] == '.' || rest[i] == '/' || rest[i] == '['
+}
+
+func arm64ArgHasElemSuffix(arg asm.Operand, elem byte) bool {
+	u := strings.ToUpper(strings.TrimSpace(arg.String()))
+	dot := strings.IndexByte(u, '.')
+	if dot < 0 || dot+1 >= len(u) {
+		return false
+	}
+	return u[dot+1] == elem
+}
+
+func arm64InstrUsesF64MM(op string, ins asm.Instr) bool {
+	if strings.HasPrefix(op, "ZLD1RO") {
+		return true
+	}
+	switch op {
+	case "ZZIP1", "ZZIP2", "ZUZP1", "ZUZP2", "ZTRN1", "ZTRN2":
+		if len(ins.Args) == 3 {
+			return strings.HasSuffix(strings.ToUpper(ins.Args[2].String()), ".Q")
+		}
+	}
+	return false
+}
+
+func arm64InstrUsesSVE2p1(op string, ins asm.Instr) bool {
+	switch op {
+	case "PPEXT", "ZLD1Q", "ZLD2Q", "ZLD3Q", "ZLD4Q", "ZST1Q", "ZST2Q", "ZST3Q", "ZST4Q",
+		"ZZIPQ1", "ZZIPQ2", "ZUZPQ1", "ZUZPQ2", "ZPMOV", "ZEXTQ",
+		"ZADDQV", "ZANDQV", "ZEORQV", "ZORQV", "ZSMAXQV", "ZSMINQV", "ZUMAXQV", "ZUMINQV",
+		"ZFADDQV", "ZFMAXQV", "ZFMAXNMQV", "ZFMINQV", "ZFMINNMQV",
+		"ZDUPQ", "ZTBLQ", "ZTBXQ", "ZSCLAMP", "ZUCLAMP", "ZFCLAMP",
+		"ZBFMLSLB", "ZBFMLSLT", "ZBFCLAMP",
+		"ZSQCVTN", "ZSQCVTUN", "ZUQCVTN", "ZSQRSHRN", "ZSQRSHRUN", "ZUQRSHRN":
+		return true
+	case "ZSDOT", "ZUDOT", "ZFDOT":
+		if len(ins.Args) == 3 && arm64ArgHasElemSuffix(ins.Args[1], 'H') && arm64ArgHasElemSuffix(ins.Args[2], 'S') {
+			return true
+		}
+	case "PWHILEGE", "PWHILEGT", "PWHILEHI", "PWHILEHS", "PWHILELE", "PWHILELO", "PWHILELS", "PWHILELT":
+		if len(ins.Args) == 3 && ins.Args[2].Kind == asm.OpRegList {
+			return true
+		}
+	}
+	if !arm64IsBranchOp(op) {
+		for _, arg := range ins.Args {
+			switch arg.Kind {
+			case asm.OpReg:
+				if arm64IsSVERegToken(string(arg.Reg), true) {
+					return true
+				}
+			case asm.OpIdent:
+				if arm64IsSVERegToken(arg.Ident, true) {
+					return true
+				}
+			case asm.OpSym:
+				if !strings.Contains(arg.Sym, "(") && arm64IsSVERegToken(arg.Sym, true) {
+					return true
+				}
+			case asm.OpRegList:
+				for _, r := range arg.RegList {
+					if arm64IsSVERegToken(string(r), true) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+func arm64InstrUsesSVE2(op string) bool {
+	if dot := strings.IndexByte(op, '.'); dot >= 0 {
+		op = op[:dot]
+	}
+	switch op {
+	case "PWHILEGE", "PWHILEGEW", "PWHILEGT", "PWHILEGTW",
+		"PWHILEHI", "PWHILEHIW", "PWHILEHS", "PWHILEHSW",
+		"PWHILERW", "PWHILEWR", "ZUMULLB", "ZFLOGB", "ZFCVTLT", "ZFCVTNT", "ZFCVTX", "ZFCVTXNT",
+		"ZFADDP", "ZFMAXP", "ZFMAXNMP", "ZFMINP", "ZFMINNMP",
+		"ZBCAX", "ZBSL", "ZBSL1N", "ZBSL2N", "ZEOR3", "ZNBSL", "ZXAR", "ZTBX", "ZMATCH", "ZNMATCH",
+		"ZFMLALB", "ZFMLALT", "ZFMLSLB", "ZFMLSLT",
+		"ZCADD", "ZCDOT", "ZCMLA", "ZSQCADD", "ZSQRDCMLAH", "ZBFCVTNT":
+		return true
+	}
+	return false
+}
+
+func arm64NormalizeOp(raw asm.Op) asm.Op {
+	op := strings.ToUpper(string(raw))
+	if strings.HasPrefix(op, "B.") {
+		op = "B" + op[2:]
+		if op == "BAL" {
+			op = "B"
+		}
+		return asm.Op(op)
+	}
+	if dot := strings.IndexByte(op, '.'); dot >= 0 {
+		op = op[:dot]
+	}
+	return asm.Op(op)
+}
+
+func arm64IsCallOrTrapOp(op asm.Op) bool {
+	switch arm64NormalizeOp(op) {
+	case "BL", "BLR", "CALL", "SVC", "HVC", "SMC", "BRK", "BREAK", "UNDEF", asm.OpRET:
+		return true
+	}
+	return false
+}
+
+func arm64ResolveCFGTarget(blocks []arm64Block, labelToIdx map[string]int, bi int, op asm.Operand) (int, bool) {
+	if op.Kind == asm.OpSym && strings.HasSuffix(strings.TrimSpace(op.Sym), "(SB)") {
+		return 0, false
+	}
+	if tgt, ok := arm64BranchTarget(op); ok {
+		if idx, found := labelToIdx[tgt]; found {
+			return idx, true
+		}
+		return 0, false
+	}
+	if op.Kind == asm.OpMem && op.Mem.Base == asm.PC && bi >= 0 && bi < len(blocks) {
+		block := blocks[bi]
+		dest := block.startPC + int64(len(block.instrs)) - 1 + op.Mem.Off
+		for idx, b := range blocks {
+			if len(b.instrs) != 0 && b.startPC == dest {
+				return idx, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func arm64BuildCFG(blocks []arm64Block) (blockSuccs [][]int, blockExits []bool) {
+	labelToIdx := make(map[string]int, len(blocks))
+	for i, blk := range blocks {
+		labelToIdx[blk.name] = i
+	}
+	blockSuccs = make([][]int, len(blocks))
+	blockExits = make([]bool, len(blocks))
+	for i, blk := range blocks {
+		if len(blk.instrs) == 0 {
+			if i+1 < len(blocks) {
+				blockSuccs[i] = []int{i + 1}
+			} else {
+				blockExits[i] = true
+			}
+			continue
+		}
+		last := blk.instrs[len(blk.instrs)-1]
+		if last.Op == exclusive.ExitOpcode {
+			if len(last.Args) == 1 {
+				if tgt, ok := arm64ResolveCFGTarget(blocks, labelToIdx, i, last.Args[0]); ok {
+					blockSuccs[i] = append(blockSuccs[i], tgt)
+				} else {
+					blockExits[i] = true
+				}
+			} else {
+				blockExits[i] = true
+			}
+			if i+1 < len(blocks) {
+				blockSuccs[i] = append(blockSuccs[i], i+1)
+			} else {
+				blockExits[i] = true
+			}
+			continue
+		}
+		op := arm64NormalizeOp(last.Op)
+		switch op {
+		case asm.OpRET, "BREAK", "BRK", "UNDEF":
+			blockExits[i] = true
+		case "B", "JMP":
+			if len(last.Args) == 1 {
+				if tgt, ok := arm64ResolveCFGTarget(blocks, labelToIdx, i, last.Args[0]); ok {
+					blockSuccs[i] = []int{tgt}
+				} else {
+					blockExits[i] = true
+				}
+			} else {
+				blockExits[i] = true
+			}
+		case "BEQ", "BNE", "BLO", "BHI", "BLT", "BGE", "BLE", "BGT", "BHS", "BLS",
+			"BMI", "BPL", "BVS", "BVC", "BCC", "BCS",
+			"CBZ", "CBNZ", "CBZW", "CBNZW", "TBZ", "TBNZ":
+			if len(last.Args) > 0 {
+				if tgt, ok := arm64ResolveCFGTarget(blocks, labelToIdx, i, last.Args[len(last.Args)-1]); ok {
+					blockSuccs[i] = append(blockSuccs[i], tgt)
+				} else {
+					blockExits[i] = true
+				}
+			} else {
+				blockExits[i] = true
+			}
+			if i+1 < len(blocks) {
+				blockSuccs[i] = append(blockSuccs[i], i+1)
+			} else {
+				blockExits[i] = true
+			}
+		default:
+			if i+1 < len(blocks) {
+				blockSuccs[i] = []int{i + 1}
+			} else {
+				blockExits[i] = true
+			}
+		}
+	}
+	return blockSuccs, blockExits
+}
+
+func arm64BlocksForFeatures(fn asm.Func) []arm64Block {
+	if lowered, groups, err := exclusive.Rewrite(fn, true, false); err == nil && len(groups) > 0 {
+		return arm64SplitBlocks(lowered)
+	}
+	return arm64SplitBlocks(fn)
+}
+
+// AlwaysExecutedFeatures returns the sorted comma-separated subset of ARM64
+// target features guaranteed to execute on every path from entry before any
+// return, tail jump, external call, trap, or cycle. Conditional features (such
+// as SVE or CRC32 behind a runtime CPU feature check) are excluded so baseline
+// CPUs (e.g. Cortex-A53) never execute extended prologue/fallback instructions
+// at -O0 or -O2.
+func AlwaysExecutedFeatures(fn asm.Func) string {
+	blocks := arm64BlocksForFeatures(fn)
+	if len(blocks) == 0 {
+		return ""
+	}
+	all := map[string]bool{}
+	for _, blk := range blocks {
+		for _, ins := range blk.instrs {
+			for _, f := range RequiredInstrFeatures(ins) {
+				all[f] = true
+			}
+		}
+	}
+	if len(all) == 0 {
+		return ""
+	}
+
+	blockSuccs, blockExits := arm64BuildCFG(blocks)
+	always := map[string]bool{}
+
+	for feat := range all {
+		blockHitsFeat := make([]bool, len(blocks))
+		blockAvoids := make([]bool, len(blocks))
+		for bi, blk := range blocks {
+			hit := false
+			avoid := false
+			for _, ins := range blk.instrs {
+				for _, f := range RequiredInstrFeatures(ins) {
+					if f == feat {
+						hit = true
+						break
+					}
+				}
+				if hit {
+					break
+				}
+				if arm64IsCallOrTrapOp(ins.Op) {
+					avoid = true
+					break
+				}
+			}
+			blockHitsFeat[bi] = hit
+			if !hit && (avoid || blockExits[bi]) {
+				blockAvoids[bi] = true
+			}
+		}
+
+		const (
+			white = 0
+			gray  = 1
+			black = 2
+		)
+		color := make([]uint8, len(blocks))
+		avoidable := false
+		reachedFeat := false
+
+		var dfs func(bi int)
+		dfs = func(bi int) {
+			if avoidable {
+				return
+			}
+			if blockHitsFeat[bi] {
+				reachedFeat = true
+				return
+			}
+			if blockAvoids[bi] {
+				avoidable = true
+				return
+			}
+			switch color[bi] {
+			case gray:
+				avoidable = true
+				return
+			case black:
+				return
+			}
+			color[bi] = gray
+			for _, next := range blockSuccs[bi] {
+				dfs(next)
+				if avoidable {
+					return
+				}
+			}
+			color[bi] = black
+		}
+		dfs(0)
+		if reachedFeat && !avoidable {
+			always[feat] = true
+		}
+	}
+	return arm64JoinFeatureSet(always)
+}
+
+func arm64JoinFeatureSet(set map[string]bool) string {
+	if len(set) == 0 {
+		return ""
+	}
+	list := make([]string, 0, len(set))
+	for f := range set {
+		list = append(list, f)
+	}
+	sort.Strings(list)
+	return strings.Join(list, ",")
+}
+
+func parseARM64ExplicitTargetFeatures(attrs string) map[string]bool {
+	out := map[string]bool{}
+	m := arm64TargetFeaturesAttr.FindStringSubmatch(attrs)
+	if len(m) < 2 {
+		return out
+	}
+	for _, f := range strings.Split(m[1], ",") {
+		f = strings.TrimSpace(f)
+		if strings.HasPrefix(f, "+") {
+			out[f] = true
+		}
+	}
+	return out
+}
+
+type arm64RegionHelper struct {
+	sym      string
+	features string
+	entries  []int
+	blocks   map[int]bool
+}
+
+type arm64RegionPlan struct {
+	outerIncluded  []bool
+	frontierHelper map[int]*arm64RegionHelper
+	helpers        []*arm64RegionHelper
+	stateSlots     []string // ordered alloca slot names shared via %__arm64_state
+	stateRegs      []asm.Reg
+	stateVRegs     []int
+	stateZRegs     []int
+	statePRegs     []int
+}
+
+func (c *arm64Ctx) initFeatureOutlining(fn asm.Func, attrRef func(string) string, usedSymbols map[string]bool) {
+	c.featureOutliningInitialized = true
+	c.featureAttrRef = attrRef
+	c.usedSymbols = usedSymbols
+	c.outerFeatures = parseARM64ExplicitTargetFeatures(c.sig.Attrs)
+	if always := AlwaysExecutedFeatures(fn); always != "" {
+		for _, f := range strings.Split(always, ",") {
+			if f != "" {
+				c.outerFeatures[f] = true
+			}
+		}
+	}
+	c.planFeatureRegionOutlining()
+}
+
+func (c *arm64Ctx) hasOuterFeatures(feats ...string) bool {
+	if !c.featureOutliningInitialized {
+		return true
+	}
+	for _, f := range feats {
+		if f != "" && !c.outerFeatures[f] {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *arm64Ctx) helperAttr(features string) string {
+	if c.featureAttrRef != nil {
+		return c.featureAttrRef(features)
+	}
+	return fmt.Sprintf("noinline \"target-features\"=%q", features)
+}
+
+func (c *arm64Ctx) instrNeedsRegionOutlining(ins asm.Instr) bool {
+	for _, f := range RequiredInstrFeatures(ins) {
+		if f == "+crc" {
+			continue
+		}
+		if !c.outerFeatures[f] {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *arm64Ctx) splitBeforeConditionalFeatures() {
+	var out []arm64Block
+	splitSeq := 0
+	changed := false
+	for _, blk := range c.blocks {
+		splitAt := -1
+		seenBoundary := false
+		for i, ins := range blk.instrs {
+			if c.instrNeedsRegionOutlining(ins) {
+				if seenBoundary {
+					splitAt = i
+				}
+				break
+			}
+			if arm64IsCallOrTrapOp(ins.Op) {
+				seenBoundary = true
+			}
+		}
+		if splitAt > 0 {
+			changed = true
+			splitSeq++
+			first := arm64Block{
+				startPC: blk.startPC,
+				name:    blk.name,
+				instrs:  blk.instrs[:splitAt],
+			}
+			second := arm64Block{
+				startPC: blk.startPC + int64(splitAt),
+				name:    fmt.Sprintf("__feat_split_%d", splitSeq),
+				instrs:  blk.instrs[splitAt:],
+			}
+			out = append(out, first, second)
+			continue
+		}
+		out = append(out, blk)
+	}
+	if changed {
+		c.blocks = out
+	}
+}
+
+func (c *arm64Ctx) planFeatureRegionOutlining() {
+	hasRegionCond := false
+	for _, blk := range c.blocks {
+		for _, ins := range blk.instrs {
+			if c.instrNeedsRegionOutlining(ins) {
+				hasRegionCond = true
+				break
+			}
+		}
+		if hasRegionCond {
+			break
+		}
+	}
+	if !hasRegionCond {
+		return
+	}
+
+	c.splitBeforeConditionalFeatures()
+	blockSuccs, _ := arm64BuildCFG(c.blocks)
+	condBlock := make([]bool, len(c.blocks))
+	for bi, blk := range c.blocks {
+		for _, ins := range blk.instrs {
+			if c.instrNeedsRegionOutlining(ins) {
+				condBlock[bi] = true
+				break
+			}
+		}
+	}
+
+	// If block 0 itself requires a region feature (which only happens if an
+	// earlier error or unexpected shape prevented splitting), do not outline.
+	if condBlock[0] {
+		return
+	}
+
+	// BFS from entry without crossing into any condBlock. Every visited block
+	// is reachable on a baseline CPU and stays in the outer function.
+	outerIncluded := make([]bool, len(c.blocks))
+	queue := []int{0}
+	outerIncluded[0] = true
+	for len(queue) > 0 {
+		bi := queue[0]
+		queue = queue[1:]
+		for _, next := range blockSuccs[bi] {
+			if condBlock[next] || outerIncluded[next] {
+				continue
+			}
+			outerIncluded[next] = true
+			queue = append(queue, next)
+		}
+	}
+
+	frontierSet := map[int]bool{}
+	for bi, inOuter := range outerIncluded {
+		if !inOuter {
+			continue
+		}
+		for _, next := range blockSuccs[bi] {
+			if condBlock[next] {
+				frontierSet[next] = true
+			}
+		}
+	}
+
+	frontier := make([]int, 0, len(frontierSet))
+	for bi := range frontierSet {
+		frontier = append(frontier, bi)
+	}
+	sort.Ints(frontier)
+
+	plan := &arm64RegionPlan{
+		outerIncluded:  outerIncluded,
+		frontierHelper: map[int]*arm64RegionHelper{},
+	}
+
+	byFeatures := map[string]*arm64RegionHelper{}
+	for _, entryIdx := range frontier {
+		// Collect all blocks reachable from entryIdx (including shared epilogues
+		// or loop headers re-entered after the feature-requiring instruction).
+		reach := map[int]bool{entryIdx: true}
+		q := []int{entryIdx}
+		for len(q) > 0 {
+			bi := q[0]
+			q = q[1:]
+			for _, next := range blockSuccs[bi] {
+				if !reach[next] {
+					reach[next] = true
+					q = append(q, next)
+				}
+			}
+		}
+		feats := map[string]bool{}
+		for f := range c.outerFeatures {
+			feats[f] = true
+		}
+		for bi := range reach {
+			for _, ins := range c.blocks[bi].instrs {
+				for _, f := range RequiredInstrFeatures(ins) {
+					feats[f] = true
+				}
+			}
+		}
+		featStr := arm64JoinFeatureSet(feats)
+		h, ok := byFeatures[featStr]
+		if !ok {
+			idx := len(c.featHelpers) + len(plan.helpers)
+			h = &arm64RegionHelper{
+				sym:      asm.UniqueHelperSymbol("arm64", c.sig.Name, idx, c.usedSymbols),
+				features: featStr,
+				blocks:   map[int]bool{},
+			}
+			byFeatures[featStr] = h
+			plan.helpers = append(plan.helpers, h)
+		}
+		h.entries = append(h.entries, entryIdx)
+		for bi := range reach {
+			h.blocks[bi] = true
+		}
+		plan.frontierHelper[entryIdx] = h
+	}
+
+	c.regionPlan = plan
+}
+
+func (c *arm64Ctx) emitARM64CRC32Call(intr, crcVal, dataTy, dataVal string) string {
+	t := c.newTmp()
+	if c.hasOuterFeatures("+crc") {
+		fmt.Fprintf(c.b, "  %%%s = call i32 @%s(i32 %s, %s %s)\n", t, intr, crcVal, dataTy, dataVal)
+		return "%" + t
+	}
+	helper := c.getOrDefineCRC32Helper(intr, dataTy)
+	fmt.Fprintf(c.b, "  %%%s = call i32 %s(i32 %s, %s %s)\n", t, helper, crcVal, dataTy, dataVal)
+	return "%" + t
+}
+
+func (c *arm64Ctx) getOrDefineCRC32Helper(intr, dataTy string) string {
+	if c.featHelpers == nil {
+		c.featHelpers = make(map[string]string)
+	}
+	if name, ok := c.featHelpers[intr]; ok {
+		return name
+	}
+	idx := len(c.featHelpers)
+	if c.regionPlan != nil {
+		idx += len(c.regionPlan.helpers)
+	}
+	sym := asm.UniqueHelperSymbol("arm64", c.sig.Name, idx, c.usedSymbols)
+	c.featHelpers[intr] = sym
+	attr := c.helperAttr("+crc")
+	fmt.Fprintf(&c.helperDefs,
+		"\ndefine private i32 %s(i32 %%a, %s %%b) unnamed_addr %s {\n  %%r = call i32 @%s(i32 %%a, %s %%b)\n  ret i32 %%r\n}\n",
+		sym, dataTy, attr, intr, dataTy)
+	return sym
+}
+
+func (c *arm64Ctx) emitRegionFrontierStub(bi int, h *arm64RegionHelper) {
+	blk := c.blocks[bi]
+	fmt.Fprintf(c.b, "\n%s:\n", asm.LLVMBlockName(blk.name))
+	nSlots := len(c.regionPlan.stateSlots)
+	for i, slot := range c.regionPlan.stateSlots {
+		gep := c.newTmp()
+		fmt.Fprintf(c.b, "  %%%s = getelementptr inbounds [%d x ptr], ptr %%__arm64_state, i64 0, i64 %d\n", gep, nSlots, i)
+		fmt.Fprintf(c.b, "  store ptr %s, ptr %%%s, align 8\n", slot, gep)
+	}
+	var callArgs []string
+	for i, ty := range c.sig.Args {
+		callArgs = append(callArgs, fmt.Sprintf("%s %%arg%d", ty, i))
+	}
+	callArgs = append(callArgs, fmt.Sprintf("i32 %d", bi), "ptr %__arm64_state")
+	if c.sig.Ret == asm.Void {
+		fmt.Fprintf(c.b, "  call void %s(%s)\n", h.sym, strings.Join(callArgs, ", "))
+		c.b.WriteString("  ret void\n")
+		return
+	}
+	res := c.newTmp()
+	fmt.Fprintf(c.b, "  %%%s = call %s %s(%s)\n", res, c.sig.Ret, h.sym, strings.Join(callArgs, ", "))
+	fmt.Fprintf(c.b, "  ret %s %%%s\n", c.sig.Ret, res)
+}
+
+func (c *arm64Ctx) emitRegionHelpers(combinedFlows []flagBlock) error {
+	if c.regionPlan == nil {
+		return nil
+	}
+	for _, h := range c.regionPlan.helpers {
+		if err := c.emitSingleRegionHelper(h, combinedFlows); err != nil {
+			return err
+		}
+	}
+	// Preserve error reporting on unreachable conditional blocks (e.g. malformed
+	// instructions in dead code), while still ignoring unreachable raw WORD
+	// literal pools via flagFlow.rawErr.
+	var deadDiscard strings.Builder
+	for bi := range c.blocks {
+		if c.regionPlan.outerIncluded[bi] {
+			continue
+		}
+		inAnyHelper := false
+		for _, h := range c.regionPlan.helpers {
+			if h.blocks[bi] {
+				inAnyHelper = true
+				break
+			}
+		}
+		if inAnyHelper {
+			continue
+		}
+		if err := c.validateDeadBlock(&deadDiscard, bi); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *arm64Ctx) newRegionHelperCtx(b *strings.Builder, features string, blockSubset map[int]bool) *arm64Ctx {
+	hc := &arm64Ctx{
+		exclusive:                   c.exclusive,
+		nativeAArch64:               c.nativeAArch64,
+		targetTriple:                c.targetTriple,
+		b:                           b,
+		sig:                         c.sig,
+		resolve:                     c.resolve,
+		sigs:                        c.sigs,
+		annotate:                    c.annotate,
+		blocks:                      c.blocks,
+		frameSize:                   c.frameSize,
+		usedRegs:                    map[asm.Reg]bool{},
+		regSlot:                     map[asm.Reg]string{},
+		localStackSlot:              c.localStackSlot,
+		usedVRegs:                   map[int]bool{},
+		vRegSlot:                    map[int]string{},
+		usedZRegs:                   map[int]bool{},
+		zRegSlot:                    map[int]string{},
+		usedPRegs:                   map[int]bool{},
+		pRegSlot:                    map[int]string{},
+		explicitFPEnvironment:       c.explicitFPEnvironment,
+		flagsNSlot:                  c.flagsNSlot,
+		flagsZSlot:                  c.flagsZSlot,
+		flagsCSlot:                  c.flagsCSlot,
+		flagsVSlot:                  c.flagsVSlot,
+		fpParams:                    c.fpParams,
+		fpResults:                   c.fpResults,
+		fpResAllocaOff:              map[int64]string{},
+		fpResAllocaIdx:              map[int]string{},
+		fpResWritten:                map[int]bool{},
+		fpResAddrTaken:              map[int]bool{},
+		featureOutliningInitialized: true,
+		featureAttrRef:              c.featureAttrRef,
+		usedSymbols:                 c.usedSymbols,
+		outerFeatures:               map[string]bool{},
+	}
+	for _, f := range strings.Split(features, ",") {
+		f = strings.TrimSpace(f)
+		if f != "" {
+			hc.outerFeatures[f] = true
+		}
+	}
+	for k, v := range c.fpResWritten {
+		hc.fpResWritten[k] = v
+	}
+	for k, v := range c.fpResAddrTaken {
+		hc.fpResAddrTaken[k] = v
+	}
+	hc.scanSVEUsedRegs(blockSubset)
+	return hc
+}
+
+func (c *arm64Ctx) scanSVEUsedRegs(blockSubset map[int]bool) {
+	markReg := func(r asm.Reg) {
+		if idx, _, _, ok := arm64ParseZReg(string(r)); ok {
+			c.usedZRegs[idx] = true
+			return
+		}
+		if idx, _, _, ok := arm64ParsePReg(string(r)); ok {
+			c.usedPRegs[idx] = true
+			return
+		}
+		if idx, _, ok := parseSVECountReg(string(r)); ok {
+			c.usedPRegs[idx] = true
+			return
+		}
+	}
+	markOp := func(op asm.Operand) {
+		switch op.Kind {
+		case asm.OpReg:
+			markReg(op.Reg)
+		case asm.OpSym, asm.OpIdent:
+			name := arm64OpText(op)
+			if idx, _, _, ok := arm64ParseZReg(name); ok {
+				c.usedZRegs[idx] = true
+			} else if idx, _, _, ok := arm64ParsePReg(name); ok {
+				c.usedPRegs[idx] = true
+			} else if idx, _, ok := parseSVECountReg(name); ok {
+				c.usedPRegs[idx] = true
+			} else if idx, _, ok := sveExtractCounterSource(name); ok {
+				c.usedPRegs[idx] = true
+			}
+		case asm.OpRegList:
+			for _, r := range op.RegList {
+				markReg(r)
+			}
+		}
+	}
+	for bi, blk := range c.blocks {
+		if blockSubset != nil && !blockSubset[bi] {
+			continue
+		}
+		for _, ins := range blk.instrs {
+			for _, op := range ins.Args {
+				markOp(op)
+			}
+			if ins.Op == asm.OpWORD && len(ins.Args) == 1 && ins.Args[0].Kind == asm.OpImm && ins.Args[0].ImmRaw == "" {
+				if decoded, ok := DecodeRawWord(uint32(ins.Args[0].Imm)); ok {
+					for _, op := range decoded.Args {
+						markOp(op)
+					}
+				}
+			}
+		}
+	}
+}
+
+func (c *arm64Ctx) emitSingleRegionHelper(h *arm64RegionHelper, combinedFlows []flagBlock) error {
+	var hb strings.Builder
+	var params []string
+	for i, ty := range c.sig.Args {
+		params = append(params, fmt.Sprintf("%s %%arg%d", ty, i))
+	}
+	params = append(params, "i32 %__entry", "ptr %__state")
+	attr := c.helperAttr(h.features)
+	fmt.Fprintf(&hb, "\ndefine private %s %s(%s) unnamed_addr %s {\nentry:\n", c.sig.Ret, h.sym, strings.Join(params, ", "), attr)
+
+	hc := c.newRegionHelperCtx(&hb, h.features, h.blocks)
+	nSlots := len(c.regionPlan.stateSlots)
+	slotIdx := 0
+	loadStatePtr := func(targetName string) {
+		gep := hc.newTmp()
+		fmt.Fprintf(&hb, "  %%%s = getelementptr inbounds [%d x ptr], ptr %%__state, i64 0, i64 %d\n", gep, nSlots, slotIdx)
+		fmt.Fprintf(&hb, "  %s = load ptr, ptr %%%s, align 8\n", targetName, gep)
+		slotIdx++
+	}
+	for _, r := range c.regionPlan.stateRegs {
+		name := c.regSlot[r]
+		hc.regSlot[r] = name
+		loadStatePtr(name)
+	}
+	for _, idx := range c.regionPlan.stateVRegs {
+		name := c.vRegSlot[idx]
+		hc.vRegSlot[idx] = name
+		loadStatePtr(name)
+	}
+	for _, idx := range c.regionPlan.stateZRegs {
+		name := c.zRegSlot[idx]
+		hc.zRegSlot[idx] = name
+		loadStatePtr(name)
+	}
+	for _, idx := range c.regionPlan.statePRegs {
+		name := c.pRegSlot[idx]
+		hc.pRegSlot[idx] = name
+		loadStatePtr(name)
+	}
+	loadStatePtr(hc.flagsNSlot)
+	loadStatePtr(hc.flagsZSlot)
+	loadStatePtr(hc.flagsCSlot)
+	loadStatePtr(hc.flagsVSlot)
+	for _, r := range c.fpResults {
+		name := c.fpResAllocaIdx[r.Index]
+		hc.fpResAllocaIdx[r.Index] = name
+		hc.fpResAllocaOff[r.Offset] = name
+		loadStatePtr(name)
+	}
+
+	// Allocate scalable Z and P register slots strictly inside this SVE-featured
+	// helper whenever the outer function does not carry +sve.
+	if len(c.regionPlan.stateZRegs) == 0 && len(hc.usedZRegs) > 0 {
+		zIdx := make([]int, 0, len(hc.usedZRegs))
+		for i := range hc.usedZRegs {
+			zIdx = append(zIdx, i)
+		}
+		sort.Ints(zIdx)
+		for _, i := range zIdx {
+			name := fmt.Sprintf("%%z%d", i)
+			hc.zRegSlot[i] = name
+			fmt.Fprintf(&hb, "  %s = alloca <vscale x 16 x i8>\n", name)
+			if vSlot, ok := hc.vRegSlot[i]; ok {
+				lv := hc.newTmp()
+				iv := hc.newTmp()
+				fmt.Fprintf(&hb, "  %%%s = load <16 x i8>, ptr %s\n", lv, vSlot)
+				fmt.Fprintf(&hb, "  %%%s = call <vscale x 16 x i8> @llvm.vector.insert.nxv16i8.v16i8(<vscale x 16 x i8> zeroinitializer, <16 x i8> %%%s, i64 0)\n", iv, lv)
+				fmt.Fprintf(&hb, "  store <vscale x 16 x i8> %%%s, ptr %s\n", iv, name)
+			} else {
+				fmt.Fprintf(&hb, "  store <vscale x 16 x i8> zeroinitializer, ptr %s\n", name)
+			}
+		}
+	}
+	if len(c.regionPlan.statePRegs) == 0 && len(hc.usedPRegs) > 0 {
+		pIdx := make([]int, 0, len(hc.usedPRegs))
+		for i := range hc.usedPRegs {
+			pIdx = append(pIdx, i)
+		}
+		sort.Ints(pIdx)
+		for _, i := range pIdx {
+			name := fmt.Sprintf("%%p%d", i)
+			hc.pRegSlot[i] = name
+			fmt.Fprintf(&hb, "  %s = alloca <vscale x 16 x i1>\n", name)
+			fmt.Fprintf(&hb, "  store <vscale x 16 x i1> zeroinitializer, ptr %s\n", name)
+		}
+	}
+
+	if len(h.entries) == 1 {
+		fmt.Fprintf(&hb, "  br label %%%s\n", asm.LLVMBlockName(c.blocks[h.entries[0]].name))
+	} else {
+		fmt.Fprintf(&hb, "  switch i32 %%__entry, label %%%s [\n", asm.LLVMBlockName(c.blocks[h.entries[0]].name))
+		for _, ei := range h.entries {
+			fmt.Fprintf(&hb, "    i32 %d, label %%%s\n", ei, asm.LLVMBlockName(c.blocks[ei].name))
+		}
+		hb.WriteString("  ]\n")
+	}
+
+	hFlows, err := hc.lowerBlockSubset(h.blocks)
+	if err != nil {
+		return err
+	}
+	for bi := range h.blocks {
+		if !c.regionPlan.outerIncluded[bi] {
+			combinedFlows[bi] = hFlows[bi]
+		}
+	}
+	hb.WriteString("}\n")
+	c.helperDefs.WriteString(hb.String())
+	if hc.helperDefs.Len() > 0 {
+		c.helperDefs.WriteString(hc.helperDefs.String())
+	}
+	return nil
+}
+
+func (c *arm64Ctx) validateDeadBlock(discard *strings.Builder, bi int) error {
+	subset := map[int]bool{bi: true}
+	hc := c.newRegionHelperCtx(discard, "", subset)
+	for r, slot := range c.regSlot {
+		hc.regSlot[r] = slot
+	}
+	for i, slot := range c.vRegSlot {
+		hc.vRegSlot[i] = slot
+	}
+	for idx, slot := range c.fpResAllocaIdx {
+		hc.fpResAllocaIdx[idx] = slot
+	}
+	for off, slot := range c.fpResAllocaOff {
+		hc.fpResAllocaOff[off] = slot
+	}
+	for i := range hc.usedZRegs {
+		hc.zRegSlot[i] = fmt.Sprintf("%%z%d", i)
+	}
+	for i := range hc.usedPRegs {
+		hc.pRegSlot[i] = fmt.Sprintf("%%p%d", i)
+	}
+	_, err := hc.lowerBlockSubset(subset)
+	return err
+}

@@ -34,6 +34,10 @@ func EmitPrelude(b *strings.Builder) {
 }
 
 func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve func(string) string, sigs map[string]asm.FuncSig, annotateSource bool, targetTriple string) error {
+	return TranslateFuncWithFeatureAttrs(b, fn, sig, resolve, sigs, annotateSource, targetTriple, nil, nil)
+}
+
+func TranslateFuncWithFeatureAttrs(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve func(string) string, sigs map[string]asm.FuncSig, annotateSource bool, targetTriple string, featureAttrRef func(string) string, usedSymbols map[string]bool) error {
 	fmt.Fprintf(b, "define %s %s(", sig.Ret, asm.LLVMGlobal(sig.Name))
 	for i, t := range sig.Args {
 		if i > 0 {
@@ -59,18 +63,39 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 
 	c.nativeAArch64 = IsTarget(targetTriple)
 	c.targetTriple = strings.ToLower(targetTriple)
+	c.initFeatureOutlining(fn, featureAttrRef, usedSymbols)
 	if err := c.emitEntryAllocasAndArgInit(); err != nil {
 		return err
 	}
-	if err := c.lowerBlocks(); err != nil {
+	flows, err := c.lowerOuterBlocks()
+	if err != nil {
 		return err
 	}
 
 	b.WriteString("}\n")
+	if c.regionPlan != nil {
+		if err := c.emitRegionHelpers(flows); err != nil {
+			return err
+		}
+	}
+	if err := c.validateFlagInputs(flows); err != nil {
+		return err
+	}
+	if c.helperDefs.Len() > 0 {
+		b.WriteString(c.helperDefs.String())
+	}
 	return nil
 }
 
 func (c *arm64Ctx) lowerBlocks() error {
+	flows, err := c.lowerOuterBlocks()
+	if err != nil {
+		return err
+	}
+	return c.validateFlagInputs(flows)
+}
+
+func (c *arm64Ctx) lowerOuterBlocks() ([]flagBlock, error) {
 	flows := make([]flagBlock, len(c.blocks))
 	emitBr := func(target string) {
 		c.flagFlow.successors[0] = target
@@ -86,49 +111,93 @@ func (c *arm64Ctx) lowerBlocks() error {
 	}
 
 	for bi := 0; bi < len(c.blocks); bi++ {
+		if c.regionPlan != nil {
+			if !c.regionPlan.outerIncluded[bi] {
+				if h := c.regionPlan.frontierHelper[bi]; h != nil {
+					c.emitRegionFrontierStub(bi, h)
+				}
+				continue
+			}
+		}
 		blk := c.blocks[bi]
 		c.flagFlow, c.flagsDefined = &flows[bi], 0
 		if bi != 0 {
 			fmt.Fprintf(c.b, "\n%s:\n", asm.LLVMBlockName(blk.name))
 		}
 
-		terminated := false
-		for i, ins := range blk.instrs {
-			c.pc = blk.startPC + int64(i)
-			c.emitSourceComment(ins)
-			if ins.Op == "ZMOVPRFX" {
-				var next asm.Instr
-				if i+1 < len(blk.instrs) {
-					next = blk.instrs[i+1]
-				}
-				if err := c.lowerSVEMovePrefix(ins, next); err != nil {
-					return err
-				}
-				continue
+		if err := c.lowerBlockBody(bi, blk, emitBr, emitCondBr); err != nil {
+			return nil, err
+		}
+	}
+	return flows, nil
+}
+
+func (c *arm64Ctx) lowerBlockSubset(subset map[int]bool) ([]flagBlock, error) {
+	flows := make([]flagBlock, len(c.blocks))
+	emitBr := func(target string) {
+		c.flagFlow.successors[0] = target
+		fmt.Fprintf(c.b, "  br label %%%s\n", asm.LLVMBlockName(target))
+	}
+	emitCondBr := func(cond string, target string, fall string) error {
+		cv, err := c.condValue(cond)
+		if err != nil {
+			return err
+		}
+		c.branchIf(cv, target, fall)
+		return nil
+	}
+
+	for bi := 0; bi < len(c.blocks); bi++ {
+		if !subset[bi] {
+			continue
+		}
+		blk := c.blocks[bi]
+		c.flagFlow, c.flagsDefined = &flows[bi], 0
+		fmt.Fprintf(c.b, "\n%s:\n", asm.LLVMBlockName(blk.name))
+		if err := c.lowerBlockBody(bi, blk, emitBr, emitCondBr); err != nil {
+			return nil, err
+		}
+	}
+	return flows, nil
+}
+
+func (c *arm64Ctx) lowerBlockBody(bi int, blk arm64Block, emitBr arm64EmitBr, emitCondBr arm64EmitCondBr) error {
+	terminated := false
+	for i, ins := range blk.instrs {
+		c.pc = blk.startPC + int64(i)
+		c.emitSourceComment(ins)
+		if ins.Op == "ZMOVPRFX" {
+			var next asm.Instr
+			if i+1 < len(blk.instrs) {
+				next = blk.instrs[i+1]
 			}
-			term, err := c.lowerInstr(bi, ins, emitBr, emitCondBr)
-			if err != nil {
+			if err := c.lowerSVEMovePrefix(ins, next); err != nil {
 				return err
 			}
-			if term {
-				terminated = true
-				break
-			}
-		}
-
-		c.flagFlow.defines = c.flagsDefined
-		if terminated {
 			continue
 		}
-		// Fallthrough to next block.
-		if bi+1 < len(c.blocks) {
-			emitBr(c.blocks[bi+1].name)
-			continue
+		term, err := c.lowerInstr(bi, ins, emitBr, emitCondBr)
+		if err != nil {
+			return err
 		}
-		// Last block: implicit return zero.
-		c.lowerRetZero()
+		if term {
+			terminated = true
+			break
+		}
 	}
-	return c.validateFlagInputs(flows)
+
+	c.flagFlow.defines = c.flagsDefined
+	if terminated {
+		return nil
+	}
+	// Fallthrough to next block.
+	if bi+1 < len(c.blocks) {
+		emitBr(c.blocks[bi+1].name)
+		return nil
+	}
+	// Last block: implicit return zero.
+	c.lowerRetZero()
+	return nil
 }
 
 func (c *arm64Ctx) lowerInstr(bi int, ins asm.Instr, emitBr arm64EmitBr, emitCondBr arm64EmitCondBr) (terminated bool, err error) {

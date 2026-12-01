@@ -205,10 +205,10 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 }
 
 func TranslateFuncWithOptions(b *strings.Builder, fn asm.Func, sig asm.FuncSig, opt asm.Options) error {
-	return TranslateFuncWithFeatureAttrs(b, fn, sig, opt, nil)
+	return TranslateFuncWithFeatureAttrs(b, fn, sig, opt, nil, nil)
 }
 
-func TranslateFuncWithFeatureAttrs(b *strings.Builder, fn asm.Func, sig asm.FuncSig, opt asm.Options, featureAttrRef func(string) string) error {
+func TranslateFuncWithFeatureAttrs(b *strings.Builder, fn asm.Func, sig asm.FuncSig, opt asm.Options, featureAttrRef func(string) string, usedSymbols map[string]bool) error {
 	if ok, err := translateWindows386Entry(b, fn, sig, opt); ok {
 		return err
 	}
@@ -263,7 +263,7 @@ func TranslateFuncWithFeatureAttrs(b *strings.Builder, fn asm.Func, sig asm.Func
 
 	c := newX86Ctx(b, fn, sig, opt.ResolveSym, opt.Sigs, opt.Goarch, opt.TargetTriple, opt.AnnotateSource)
 	c.x87Mode = opt.X87Mode
-	c.initFeatureOutlining(fn, featureAttrRef)
+	c.initFeatureOutlining(fn, featureAttrRef, usedSymbols)
 	c.fxSpill = usesFXSpill(fn)
 	if c.fxSpill {
 		if _, err := CheckPreparedABI0ResultInit(fn, sig, opt.Goarch, opt.ResolveSym, opt.Sigs, opt.X87Mode, opt.TargetTriple); err != nil {
