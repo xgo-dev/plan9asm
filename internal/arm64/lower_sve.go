@@ -476,27 +476,7 @@ func sveScaleToShift(scale int64) (uint, bool) {
 }
 
 func sveParseVLMult(s string) (int64, bool) {
-	text := strings.ToUpper(strings.Trim(strings.TrimSpace(s), " ()"))
-	base, multiplier, hasMultiplier := strings.Cut(text, "*")
-	base = strings.TrimSpace(base)
-	sign := ""
-	if strings.HasPrefix(base, "-") {
-		sign, base = "-", strings.TrimSpace(base[1:])
-	} else if strings.HasPrefix(base, "+") {
-		base = strings.TrimSpace(base[1:])
-	}
-	if base != "VL" {
-		return 0, false
-	}
-	if !hasMultiplier {
-		multiplier = "1"
-	}
-	multiplier = strings.TrimSpace(multiplier)
-	if multiplier == "" || multiplier[0] < '0' || multiplier[0] > '9' {
-		return 0, false
-	}
-	n, err := strconv.ParseInt(sign+multiplier, 10, 64)
-	return n, err == nil
+	return asm.ParseSVEVLMult(s)
 }
 
 type sveMemEval struct {

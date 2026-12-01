@@ -120,6 +120,55 @@ func F(a, b uint64) uint64
 			goSrc:  goSrc1,
 			asmSrc: "DATA ·tab+0(SB)/8, $(-8/2)\nGLOBL ·tab(SB), 24, $8\nTEXT ·F(SB),4,$0-16\n\tMOVQ ·tab(SB), AX\n\tMOVQ AX, ret+8(FP)\n\tRET\n",
 		},
+		{
+			name:   "arm64_imm_octal_08",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVD $08, R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "amd64_imm_octal_08",
+			goarch: "amd64",
+			triple: "x86_64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVQ $08, AX\n\tMOVQ AX, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_imm_octal_expr_09",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVD $(09+0), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_mem_octal_08",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVD 08(R3), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_data_octal_08",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "DATA ·tab+0(SB)/8, $08\nGLOBL ·tab(SB), 24, $8\nTEXT ·F(SB),4,$0-16\n\tMOVD ·tab(SB), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "amd64_data_octal_08",
+			goarch: "amd64",
+			triple: "x86_64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "DATA ·tab+0(SB)/8, $08\nGLOBL ·tab(SB), 24, $8\nTEXT ·F(SB),4,$0-16\n\tMOVQ ·tab(SB), AX\n\tMOVQ AX, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_fp_octal_08",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc2,
+			asmSrc: "TEXT ·F(SB),4,$0-24\n\tMOVD a+08(FP), R1\n\tMOVD R1, ret+16(FP)\n\tRET\n",
+		},
 	}
 	for _, tc := range invalidCases {
 		t.Run("reject_"+tc.name, func(t *testing.T) {
@@ -174,6 +223,60 @@ func F(a, b uint64) uint64
 			triple: "x86_64-unknown-linux-gnu",
 			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVQ $111, AX\n\tMOVQ AX, ret+8(FP)\n\tMOVQ ret-0+8(FP), AX\n\tMOVQ AX, ret+8(FP)\n\tRET\n",
 		},
+		{
+			name:   "arm64_fp_neg_compound",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVD a+0-8(FP), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_fp_neg_direct",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVD a-8(FP), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_fp_neg_addr",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVD $a-8(FP), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_fp_neg_store",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVD $7, R1\n\tMOVD R1, a-8(FP)\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_fp_neg_cfg",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVD a+0(FP), R1\n\tCBZ R1, done\n\tMOVD a+0-8(FP), R1\ndone:\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "amd64_fp_neg_compound",
+			goarch: "amd64",
+			triple: "x86_64-unknown-linux-gnu",
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVQ a+0-8(FP), AX\n\tMOVQ AX, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "amd64_fp_neg_direct",
+			goarch: "amd64",
+			triple: "x86_64-unknown-linux-gnu",
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVQ a-8(FP), AX\n\tMOVQ AX, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "amd64_fp_neg_lea",
+			goarch: "amd64",
+			triple: "x86_64-unknown-linux-gnu",
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tLEAQ a-8(FP), AX\n\tMOVQ AX, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm_fp_neg_addr",
+			goarch: "arm",
+			triple: "armv7-unknown-linux-gnueabihf",
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVW $sp-4(FP), R7\n\tMOVW R7, ret+8(FP)\n\tRET\n",
+		},
 	} {
 		t.Run("fp_result_"+tc.name, func(t *testing.T) {
 			ir, err := translateR31GoModuleErr(t, "r37inv", goSrc1, tc.asmSrc, tc.goarch, tc.triple)
@@ -181,6 +284,133 @@ func F(a, b uint64) uint64
 				t.Fatalf("%s: TranslateGoModule err = %v, want ErrProbeNeedsContext (ir=%s)", tc.name, err, ir)
 			}
 		})
+	}
+
+	// Unresolved symbolic offsets, unresolved immediates, and invalid FP syntax
+	// must be rejected via public TranslateGoModule instead of dropping unknown
+	// identifiers or degrading offsets to zero.
+	for _, tc := range []struct {
+		name   string
+		goarch string
+		triple string
+		goSrc  string
+		asmSrc string
+	}{
+		{
+			name:   "arm64_fp_unknown_tail",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc2,
+			asmSrc: "TEXT ·F(SB),4,$0-24\n\tMOVD b+UNKNOWN+8(FP), R1\n\tMOVD R1, ret+16(FP)\n\tRET\n",
+		},
+		{
+			name:   "amd64_fp_unknown_tail",
+			goarch: "amd64",
+			triple: "x86_64-unknown-linux-gnu",
+			goSrc:  goSrc2,
+			asmSrc: "TEXT ·F(SB),4,$0-24\n\tMOVQ b+UNKNOWN+8(FP), AX\n\tMOVQ AX, ret+16(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_fp_empty",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVD (FP), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_fp_zero",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVD 0(FP), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_mem_paren_nosuch",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVD (2*NO_SUCH)(R3), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_mem_nosuch",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVD NO_SUCH(R3), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_mem_nosuch_off",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVD NO_SUCH+8(R3), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_mem_sp_unknown_tail",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "TEXT ·F(SB),4,$16-16\n\tMOVD local+UNKNOWN+8(SP), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_addr_nosuch",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVD $NO_SUCH(R3), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_imm_sym_plus",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVD $b+NO_SUCH+8, R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "amd64_imm_sym_plus",
+			goarch: "amd64",
+			triple: "x86_64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVQ $b+NO_SUCH+8, AX\n\tMOVQ AX, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_sb_unknown_tail",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "DATA ·tab+0(SB)/8, $1\nGLOBL ·tab(SB), 24, $64\nTEXT ·F(SB),4,$0-16\n\tMOVD $·tab+UNKNOWN+8(SB), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "amd64_sb_indexed_unknown",
+			goarch: "amd64",
+			triple: "x86_64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "DATA ·tab+0(SB)/8, $1\nGLOBL ·tab(SB), 24, $64\nTEXT ·F(SB),4,$0-16\n\tMOVQ $0, BX\n\tMOVQ ·tab+UNKNOWN+8(SB)(BX*8), AX\n\tMOVQ AX, ret+8(FP)\n\tRET\n",
+		},
+	} {
+		t.Run("unresolved_"+tc.name, func(t *testing.T) {
+			ir, err := translateR31GoModuleErr(t, "r37inv", tc.goSrc, tc.asmSrc, tc.goarch, tc.triple)
+			if err == nil {
+				t.Fatalf("%s: TranslateGoModule unexpectedly succeeded (ir=%s)", tc.name, ir)
+			}
+		})
+	}
+
+	// Valid octal zero ($00), valid leading-zero float literals ($08.0, $08e0),
+	// and DATA strings containing apostrophes must continue to translate.
+	validAsm := `DATA ·s+0(SB)/8, $"don't"
+GLOBL ·s(SB), 24, $8
+TEXT ·F(SB),4,$0-16
+	MOVD $00, R1
+	FMOVD $08.0, F0
+	FMOVD $08e0, F1
+	FMOVD F0, R2
+	ADD R2, R1
+	MOVD R1, ret+8(FP)
+	RET
+`
+	if _, err := translateR31GoModuleErr(t, "r37ok", goSrc1, validAsm, "arm64", "aarch64-unknown-linux-gnu"); err != nil {
+		t.Fatalf("valid float/octal-zero control unexpectedly failed: %v", err)
 	}
 }
 
@@ -227,6 +457,10 @@ func buildR37Sources(goarch string) (goDecls string, asmSrc string, fpFns []stri
 		fn  string
 		ref string
 	}{
+		{"FP_bare_a", "a(FP)"},
+		{"FP_explicit_a0", "a+0(FP)"},
+		{"FP_minus0_a", "a-0(FP)"},
+		{"FP_unicode_a", "甲(FP)"},
 		{"FP_compound", fmt.Sprintf("b+%d+0(FP)", w)},
 		{"FP_group", fmt.Sprintf("b+(%d+0)(FP)", w)},
 		{"FP_normal", fmt.Sprintf("b+%d(FP)", w)},

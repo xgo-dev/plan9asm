@@ -216,6 +216,9 @@ func sigsForAsmFile(pkg plan9asm.GoPackage, sizes types.Sizes, file *plan9asm.Fi
 			fs = fallbackSigForAsmFunc(fn, resolved, goarch)
 		} else {
 			declaredSigs[resolved] = true
+			if pkg.Path == "runtime" {
+				fs = bindRuntimeNegativeFPReads(fn, fs, goarch)
+			}
 		}
 		sigs[resolved] = fs
 	}
@@ -408,6 +411,48 @@ func fallbackSigForAsmFunc(fn plan9asm.Func, resolved, goarch string) plan9asm.F
 			Results: results,
 		},
 	}
+}
+
+// bindRuntimeNegativeFPReads appends corpus-only parameter slots for low-level
+// runtime stubs (such as runtime.debugCallV2 reading caller frame metadata at
+// frameSize-24(FP) and retpc-8(FP)) that declare no Go parameters.
+func bindRuntimeNegativeFPReads(fn plan9asm.Func, sig plan9asm.FuncSig, goarch string) plan9asm.FuncSig {
+	existing := make(map[int64]bool, len(sig.Frame.Params))
+	for _, p := range sig.Frame.Params {
+		existing[p.Offset] = true
+	}
+	negOffs := map[int64]struct{}{}
+	for _, ins := range fn.Instrs {
+		op := strings.ToUpper(string(ins.Op))
+		for i, a := range ins.Args {
+			if a.Kind != plan9asm.OpFP || a.FPOffset >= 0 || existing[a.FPOffset] {
+				continue
+			}
+			if len(ins.Args) > 1 && i == len(ins.Args)-1 &&
+				(strings.HasPrefix(op, "MOV") || strings.HasPrefix(op, "VMOV") || strings.HasPrefix(op, "FMOV")) {
+				continue
+			}
+			negOffs[a.FPOffset] = struct{}{}
+		}
+	}
+	if len(negOffs) == 0 {
+		return sig
+	}
+	word := plan9asm.I64
+	if goarch == "386" || goarch == "arm" {
+		word = plan9asm.I32
+	}
+	for _, off := range sortOffsets(negOffs) {
+		idx := len(sig.Args)
+		sig.Args = append(sig.Args, word)
+		sig.Frame.Params = append(sig.Frame.Params, plan9asm.FrameSlot{
+			Offset: off,
+			Type:   word,
+			Index:  idx,
+			Field:  -1,
+		})
+	}
+	return sig
 }
 
 func isLikelyResultSlot(op string, argIndex int, argCount int, fpName string) bool {

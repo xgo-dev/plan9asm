@@ -9,6 +9,8 @@ import (
 	"math/bits"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 type Arch string
@@ -300,9 +302,9 @@ func (o Operand) String() string {
 		}
 		return fmt.Sprintf("%s%s%s", o.Reg, o.ShiftOp, suffix)
 	case OpFP:
-		return fmt.Sprintf("%s+%d(FP)", o.FPName, o.FPOffset)
+		return fmt.Sprintf("%s%+d(FP)", o.FPName, o.FPOffset)
 	case OpFPAddr:
-		return fmt.Sprintf("$%s+%d(FP)", o.FPName, o.FPOffset)
+		return fmt.Sprintf("$%s%+d(FP)", o.FPName, o.FPOffset)
 	case OpIdent:
 		return o.Ident
 	case OpSym:
@@ -364,7 +366,7 @@ func parseImmWithErr(s string) (int64, bool, error) {
 		return 0, false, nil
 	}
 	v := strings.TrimPrefix(s, "$")
-	if v == "" {
+	if v == "" || strings.HasPrefix(v, "\"") {
 		return 0, false, nil
 	}
 	// Plan 9 character literal immediates such as $'a', $'\n', $'\x7f', $',', $'·'.
@@ -494,31 +496,73 @@ func evalFloatExpr(e ast.Expr) (float64, bool) {
 	}
 }
 
+// parseAsmIdentPrefix parses a leading Plan 9 / Go cmd/asm local symbol
+// identifier (such as an FP parameter name or pseudo-SP local name) and returns
+// the identifier and trimmed remainder.
+func parseAsmIdentPrefix(s string) (ident, rest string, ok bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", "", false
+	}
+	r0, w0 := utf8.DecodeRuneInString(s)
+	if r0 == utf8.RuneError && w0 == 1 {
+		return "", "", false
+	}
+	if !(r0 == '_' || r0 == '·' || unicode.IsLetter(r0)) {
+		return "", "", false
+	}
+	i := w0
+	for i < len(s) {
+		r, w := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && w == 1 {
+			break
+		}
+		if r == '_' || r == '·' || unicode.IsLetter(r) || unicode.IsDigit(r) {
+			i += w
+			continue
+		}
+		break
+	}
+	return s[:i], strings.TrimSpace(s[i:]), true
+}
+
 func ParseFP(s string) (name string, off int64, ok bool) {
 	name, off, ok, _ = parseFPWithErr(s)
 	return name, off, ok
 }
 
 func parseFPWithErr(s string) (name string, off int64, ok bool, err error) {
-	// Supports name+off(FP), compound offsets such as name+8+0(FP),
-	// name-8+16(FP), name-0+8(FP), and parenthesized expressions such as
-	// a_Hi+(8+8)(FP), matching cmd/asm's symbolReference grammar.
+	// Supports omitted-offset name(FP), name+off(FP), compound offsets such as
+	// name+8+0(FP), name-8+16(FP), name+0-8(FP), and parenthesized expressions
+	// such as a_Hi+(8+8)(FP), matching cmd/asm's symbolReference grammar.
+	// Once an operand ends with "(FP)", never silently fall through to generic
+	// symbol/memory parsing.
 	s = strings.TrimSpace(s)
 	if !strings.HasSuffix(s, "(FP)") {
 		return "", 0, false, nil
 	}
 	base := strings.TrimSpace(strings.TrimSuffix(s, "(FP)"))
 	if base == "" {
-		return "", 0, false, nil
+		return "", 0, false, fmt.Errorf("cannot reference FP without a symbol")
 	}
-	sym, delta, hasOff, ierr := splitSymOffsetErr(base)
+	sym, rest, identOK := parseAsmIdentPrefix(base)
+	if !identOK || sym == "" {
+		return "", 0, false, fmt.Errorf("cannot reference FP without a symbol")
+	}
+	if rest == "" {
+		return sym, 0, true, nil
+	}
+	if rest[0] != '+' && rest[0] != '-' {
+		return "", 0, false, fmt.Errorf("unexpected FP offset %q", rest)
+	}
+	delta, exprOK, ierr := EvalImmExpr(rest)
 	if ierr != nil {
 		return "", 0, false, ierr
 	}
-	if !hasOff || sym == "" || delta < 0 {
-		return "", 0, false, nil
+	if !exprOK {
+		return "", 0, false, fmt.Errorf("unresolved FP offset %q", rest)
 	}
-	return sym, delta, true, nil
+	return sym, int64(delta), true, nil
 }
 
 func ParseFPAddr(s string) (name string, off int64, ok bool) {
@@ -527,7 +571,7 @@ func ParseFPAddr(s string) (name string, off int64, ok bool) {
 }
 
 func parseFPAddrWithErr(s string) (name string, off int64, ok bool, err error) {
-	// Minimal: $name+off(FP) (address-of FP slot).
+	// $name(FP) or $name+off(FP) (address-of FP slot).
 	s = strings.TrimSpace(s)
 	if !strings.HasPrefix(s, "$") {
 		return "", 0, false, nil
@@ -539,6 +583,11 @@ func ParseOperand(s string) (Operand, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return Operand{}, fmt.Errorf("empty operand")
+	}
+	if name, off, ok, err := parseFPAddrWithErr(s); err != nil {
+		return Operand{}, fmt.Errorf("invalid FP address %q: %w", s, err)
+	} else if ok {
+		return Operand{Kind: OpFPAddr, FPName: name, FPOffset: off}, nil
 	}
 	// A leading '$' on a register-relative memory expression means effective
 	// address, not an immediate load. Recognize this before parseImm so forms
@@ -563,11 +612,6 @@ func ParseOperand(s string) (Operand, error) {
 			}
 		}
 		return op, nil
-	}
-	if name, off, ok, err := parseFPAddrWithErr(s); err != nil {
-		return Operand{}, fmt.Errorf("invalid FP address %q: %w", s, err)
-	} else if ok {
-		return Operand{Kind: OpFPAddr, FPName: name, FPOffset: off}, nil
 	}
 	if r, ext, shift, ok := parseRegExtendShift(s); ok {
 		return Operand{Kind: OpRegExtend, Reg: r, Ext: ext, ShiftOp: ShiftLeft, ShiftAmount: shift}, nil
@@ -967,6 +1011,17 @@ func parseMemWithErr(s string) (MemRef, bool, error) {
 		// Plan 9 indirect branch/call memory operand prefix, e.g. CALL *4(SP), CALL *(AX).
 		s = strings.TrimSpace(strings.TrimPrefix(s, "*"))
 	}
+	var prefixSeg Reg
+	if len(s) >= 3 && s[2] == ':' {
+		switch strings.ToUpper(s[:2]) {
+		case "FS":
+			prefixSeg = FS
+			s = strings.TrimSpace(s[3:])
+		case "GS":
+			prefixSeg = GS
+			s = strings.TrimSpace(s[3:])
+		}
+	}
 	if !strings.Contains(s, "(") || !strings.Contains(s, ")") {
 		return MemRef{}, false, nil
 	}
@@ -1136,26 +1191,38 @@ func parseMemWithErr(s string) (MemRef, bool, error) {
 		return strings.HasPrefix(string(r), "Z") && strings.Contains(string(r), ".")
 	}
 
-	evalOffPart := func() (int64, error) {
+	evalOffPart := func(base Reg) (int64, string, error) {
 		if offPart == "" {
-			return 0, nil
+			return 0, "", nil
 		}
 		if n, err := strconv.ParseInt(offPart, 0, 64); err == nil {
-			return n, nil
+			return n, "", nil
 		}
 		if u, ok, ierr := EvalImmExpr(offPart); ierr != nil {
-			return 0, ierr
+			return 0, "", ierr
 		} else if ok {
-			return int64(u), nil
+			return int64(u), "", nil
 		}
-		// Stack slots commonly use a descriptive name before their numeric
-		// displacement (for example control-4(SP)). Preserve the displacement;
-		// only an unresolved include-derived expression degrades to zero.
-		_, off, _, ierr := splitSymOffsetErr(offPart)
-		if ierr != nil {
-			return 0, ierr
+		// Pseudo-SP stack slots may carry a descriptive local symbol prefix
+		// (e.g. local(SP), control-4(SP), local+(4+4)(SP)). Hardware registers
+		// never take a descriptive symbol prefix, so any unresolved offset on
+		// them (e.g. g_m(g), NO_SUCH(R3), NO_SUCH+8(R3)) preserves OffRaw for
+		// preprocessing or explicit rejection during translation.
+		if base == SP {
+			if _, tail, identOK := parseAsmIdentPrefix(offPart); identOK {
+				if tail == "" {
+					return 0, "", nil
+				}
+				if tail[0] == '+' || tail[0] == '-' {
+					if u, ok, ierr := EvalImmExpr(tail); ierr != nil {
+						return 0, "", ierr
+					} else if ok {
+						return int64(u), "", nil
+					}
+				}
+			}
 		}
-		return off, nil
+		return 0, offPart, nil
 	}
 
 	base, ok := ParseReg(baseStr)
@@ -1179,19 +1246,20 @@ func parseMemWithErr(s string) (MemRef, bool, error) {
 		// Newer/legacy Plan 9 forms may encode displacement expression in the
 		// first parens and then provide base/index groups, e.g.:
 		//   (0*8)(R8)(BX*8)
+		//   (N*4)(REG)
 		//   (-VL*2)(R1)
 		if offPart == "" && strings.HasPrefix(rest, "(") {
 			j2 := strings.IndexByte(rest, ')')
 			if j2 > 1 {
 				base2 := strings.TrimSpace(rest[1:j2])
 				if br, ok := ParseReg(base2); ok {
-					mem := MemRef{Base: br, Off: 0}
-					if strings.Contains(strings.ToUpper(baseStr), "VL") {
-						mem.OffRaw = baseStr
-					} else if u, ok, ierr := EvalImmExpr(baseStr); ierr != nil {
+					mem := MemRef{Base: br, Off: 0, Segment: prefixSeg}
+					if u, ok, ierr := EvalImmExpr(baseStr); ierr != nil {
 						return MemRef{}, false, ierr
 					} else if ok {
 						mem.Off = int64(u)
+					} else {
+						mem.OffRaw = baseStr
 					}
 					rem := strings.TrimSpace(rest[j2+1:])
 					if rem == "" {
@@ -1210,42 +1278,27 @@ func parseMemWithErr(s string) (MemRef, bool, error) {
 				}
 			}
 		}
-		// Legacy Go amd64 asm syntax in older stdlib releases uses
-		// "(N*4)(REG)" for word-indexed offsets.
-		if offPart == "" && strings.HasPrefix(rest, "(") && strings.HasSuffix(rest, ")") {
-			base2 := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(rest, "("), ")"))
-			if br, ok := ParseReg(base2); ok {
-				if strings.Contains(strings.ToUpper(baseStr), "VL") {
-					return MemRef{Base: br, OffRaw: baseStr}, true, nil
-				}
-				if u, ok, ierr := EvalImmExpr(baseStr); ierr != nil {
-					return MemRef{}, false, ierr
-				} else if ok {
-					return MemRef{Base: br, Off: int64(u)}, true, nil
-				}
-				// Accept (symExpr)(REG) by degrading symExpr to offset 0 when
-				// include-derived constants are unavailable in preprocessing.
-				return MemRef{Base: br, Off: 0}, true, nil
-			}
-		}
 		// Accept off(index*scale) with no base, e.g. -1(AX*2).
 		idx, ext, scale, ok := parseIndexScale(baseStr)
 		if !ok || rest != "" {
 			return MemRef{}, false, nil
 		}
-		off, err := evalOffPart()
+		off, offRaw, err := evalOffPart("")
 		if err != nil {
 			return MemRef{}, false, err
 		}
-		return MemRef{Base: "", Off: off, Index: idx, IndexExt: ext, Scale: scale}, true, nil
+		return MemRef{Base: "", Off: off, OffRaw: offRaw, Index: idx, IndexExt: ext, Scale: scale, Segment: prefixSeg}, true, nil
 	}
 
-	off, err := evalOffPart()
+	off, offRaw, err := evalOffPart(base)
 	if err != nil {
 		return MemRef{}, false, err
 	}
-	mem := MemRef{Base: base, Off: off}
+	mem := MemRef{Base: base, Off: off, OffRaw: offRaw, Segment: prefixSeg}
 	if base == FS || base == GS {
+		if mem.Segment != "" {
+			return MemRef{}, false, nil
+		}
 		mem.Base = ""
 		mem.Segment = base
 	}

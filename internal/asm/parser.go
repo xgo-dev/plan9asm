@@ -338,6 +338,10 @@ func ParseDATAStmt(arch Arch, rest string) (DataStmt, error) {
 		}
 		ds.Payload = []byte(str)
 	case strings.HasSuffix(expr, "(SB)"):
+		body := strings.TrimSpace(strings.TrimSuffix(expr, "(SB)"))
+		if _, _, _, err := splitSymOffsetErr(body); err != nil {
+			return DataStmt{}, fmt.Errorf("DATA invalid address %q: %w", rhs, err)
+		}
 		ds.Addr = expr
 	default:
 		if value, ok, ierr := EvalImmExpr(expr); ierr != nil {
@@ -467,6 +471,19 @@ func splitSymOffsetErr(s string) (base string, off int64, hasOff bool, err error
 	nameAt := 0
 	if lastDot >= 0 {
 		nameAt = lastDot
+	} else {
+		for i := 0; i < len(s); i++ {
+			ch := s[i]
+			if ch == '+' || ch == '-' || ch == '\'' || ch == '(' || ch == '<' {
+				break
+			}
+			if ch == '/' {
+				nameAt = i + 1
+			} else if strings.HasPrefix(s[i:], "∕") {
+				nameAt = i + len("∕")
+				i += len("∕") - 1
+			}
+		}
 	}
 	inChar = false
 	paren = 0
@@ -514,6 +531,10 @@ func splitSymOffsetErr(s string) (base string, off int64, hasOff bool, err error
 			if ok {
 				return candBase, int64(delta), true, nil
 			}
+			// Stop at the first top-level offset operator after the symbol name
+			// so unresolved offsets such as ·sym+UNKNOWN+8 do not silently skip
+			// past +UNKNOWN and accept +8.
+			return s, 0, false, nil
 		}
 	}
 	return s, 0, false, nil
@@ -774,7 +795,9 @@ func ParseWASMMem(s string) (mem MemRef, matched bool, err error) {
 	if n, parseErr := strconv.ParseInt(offset, 0, 64); parseErr == nil {
 		return MemRef{Base: base, Off: n}, true, nil
 	}
-	if n, ok := ParseImmExpr(offset); ok {
+	if n, ok, ierr := EvalImmExpr(offset); ierr != nil {
+		return MemRef{}, false, ierr
+	} else if ok {
 		return MemRef{Base: base, Off: int64(n)}, true, nil
 	}
 	return MemRef{Base: base, OffRaw: offset}, true, nil

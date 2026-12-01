@@ -42,25 +42,27 @@ func (p *asmExprParser) fail(msg string) uint64 {
 	return 0
 }
 
-func lexAsmExpr(v string) ([]asmExprToken, bool) {
+func lexAsmExpr(v string) ([]asmExprToken, string) {
 	v = strings.TrimSpace(v)
 	if v == "" {
-		return nil, false
+		return nil, ""
 	}
 	var s scanner.Scanner
 	s.Init(strings.NewReader(v))
 	s.Whitespace = 1<<'\t' | 1<<'\r' | 1<<' ' | 1<<'\n'
-	s.Mode = scanner.ScanInts | scanner.ScanChars | scanner.ScanFloats | scanner.ScanIdents
-	lexErr := false
-	s.Error = func(*scanner.Scanner, string) {
-		lexErr = true
+	s.Mode = scanner.ScanInts | scanner.ScanChars | scanner.ScanFloats | scanner.ScanStrings | scanner.ScanIdents
+	lexErr := ""
+	s.Error = func(_ *scanner.Scanner, msg string) {
+		if lexErr == "" {
+			lexErr = msg
+		}
 	}
 
 	var tokens []asmExprToken
 	for {
 		tok := s.Scan()
-		if lexErr {
-			return nil, false
+		if lexErr != "" {
+			return nil, lexErr
 		}
 		if tok == scanner.EOF {
 			break
@@ -89,9 +91,9 @@ func lexAsmExpr(v string) ([]asmExprToken, bool) {
 		tokens = append(tokens, asmExprToken{tok: tok, text: text})
 	}
 	if len(tokens) == 0 {
-		return nil, false
+		return nil, ""
 	}
-	return tokens, true
+	return tokens, ""
 }
 
 func isPureIntExprTokens(tokens []asmExprToken) bool {
@@ -278,8 +280,11 @@ func (p *asmExprParser) factor() uint64 {
 //   - (0, false, err): pure integer expression that failed cmd/asm evaluation
 //     (wrapping ErrInvalidImmExpr).
 func EvalImmExpr(v string) (uint64, bool, error) {
-	tokens, ok := lexAsmExpr(v)
-	if !ok || !isPureIntExprTokens(tokens) {
+	tokens, lexErr := lexAsmExpr(v)
+	if lexErr != "" {
+		return 0, false, fmt.Errorf("%w: %s", ErrInvalidImmExpr, lexErr)
+	}
+	if len(tokens) == 0 || !isPureIntExprTokens(tokens) {
 		return 0, false, nil
 	}
 	p := asmExprParser{tokens: tokens}
@@ -298,4 +303,36 @@ func EvalImmExpr(v string) (uint64, bool, error) {
 func ParseImmExpr(v string) (uint64, bool) {
 	val, ok, _ := EvalImmExpr(v)
 	return val, ok
+}
+
+// ParseSVEVLMult parses an ARM64 SVE scalable vector-length displacement such
+// as "VL", "-VL", "VL*2", or "-VL*3".
+func ParseSVEVLMult(s string) (int64, bool) {
+	text := strings.ToUpper(strings.Trim(strings.TrimSpace(s), " ()"))
+	base, multiplier, hasMultiplier := strings.Cut(text, "*")
+	base = strings.TrimSpace(base)
+	sign := ""
+	if strings.HasPrefix(base, "-") {
+		sign, base = "-", strings.TrimSpace(base[1:])
+	} else if strings.HasPrefix(base, "+") {
+		base = strings.TrimSpace(base[1:])
+	}
+	if base != "VL" {
+		return 0, false
+	}
+	if !hasMultiplier {
+		multiplier = "1"
+	}
+	multiplier = strings.TrimSpace(multiplier)
+	if multiplier == "" || multiplier[0] < '0' || multiplier[0] > '9' {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(sign+multiplier, 10, 64)
+	return n, err == nil
+}
+
+// IsSVEVLOffset reports whether s is a valid ARM64 SVE VL-scaled offset.
+func IsSVEVLOffset(s string) bool {
+	_, ok := ParseSVEVLMult(s)
+	return ok
 }

@@ -117,8 +117,9 @@ func TestSplitSymPlusOffAndSBExprOffsets(t *testing.T) {
 		{"$·symtbl+((64>>1)*2)", "$·symtbl", 64},
 		{"github.com/foo-bar/pkg·symtbl+(4+4)", "github.com/foo-bar/pkg·symtbl", 8},
 		{"github.com/foo-bar/pkg·symtbl", "github.com/foo-bar/pkg·symtbl", 0},
-		{"foo-bar+4*2", "foo-bar", 8},
-		{"foo-bar", "foo-bar", 0},
+		{"runtime/foo+8", "runtime/foo", 8},
+		{"runtime∕foo+8", "runtime∕foo", 8},
+		{"·symtbl+UNKNOWN+8", "·symtbl+UNKNOWN+8", 0},
 		{"$+8", "$+8", 0},
 	} {
 		gotBase, gotOff := SplitSymPlusOff(tc.in)
@@ -197,6 +198,12 @@ func TestSplitSymPlusOffAndSBExprOffsets(t *testing.T) {
 		{"b+16-8(FP)", "b", 8},
 		{"b+4*2(FP)", "b", 8},
 		{"ret+8+0(FP)", "ret", 8},
+		{"b(FP)", "b", 0},
+		{"a-0(FP)", "a", 0},
+		{"甲(FP)", "甲", 0},
+		{"甲+8(FP)", "甲", 8},
+		{"retpc-8(FP)", "retpc", -8},
+		{"a+0-8(FP)", "a", -8},
 	} {
 		if name, off, ok := ParseFP(tc.in); !ok || name != tc.wantName || off != tc.wantOff {
 			t.Fatalf("ParseFP(%q) = (%q, %d, %v), want (%q, %d, true)", tc.in, name, off, ok, tc.wantName, tc.wantOff)
@@ -205,9 +212,15 @@ func TestSplitSymPlusOffAndSBExprOffsets(t *testing.T) {
 			t.Fatalf("ParseFPAddr(%q) = (%q, %d, %v), want (%q, %d, true)", "$"+tc.in, name, off, ok, tc.wantName, tc.wantOff)
 		}
 	}
-	for _, nonFP := range []string{"0(FP)", "+8(FP)", "(FP)", "b(FP)", "retpc-8(FP)"} {
+	for _, nonFP := range []string{"0(FP)", "+8(FP)", "(FP)", "b+UNKNOWN+8(FP)", "foo-bar+8(FP)", "a*2(FP)", "a.b+8(FP)"} {
 		if name, off, ok := ParseFP(nonFP); ok {
 			t.Fatalf("ParseFP(%q) = (%q, %d, true), want false", nonFP, name, off)
+		}
+		if _, err := ParseOperand(nonFP); err == nil {
+			t.Fatalf("ParseOperand(%q) unexpectedly succeeded", nonFP)
+		}
+		if _, err := ParseOperand("$" + nonFP); err == nil {
+			t.Fatalf("ParseOperand(%q) unexpectedly succeeded", "$"+nonFP)
 		}
 	}
 	if mem, ok := ParseMem("*4(SP)"); !ok || mem.Base != SP || mem.Off != 4 {
@@ -372,6 +385,15 @@ func TestCmdAsmImmExprPrecedenceAndLiterals(t *testing.T) {
 		"(1<<4>>1)",
 		"(0x8000000000000000/2)",
 		"0xffffffffffffffff1",
+		"08",
+		"09",
+		"(09+0)",
+		"0x",
+		"0b2",
+		"0o8",
+		"0_8",
+		"'ab'",
+		"1 + 'unterminated",
 	} {
 		if _, ok, err := EvalImmExpr(invalidExpr); ok || !errors.Is(err, ErrInvalidImmExpr) {
 			t.Fatalf("EvalImmExpr(%q) = (ok=%v, err=%v), want ErrInvalidImmExpr", invalidExpr, ok, err)
@@ -386,13 +408,19 @@ func TestCmdAsmImmExprPrecedenceAndLiterals(t *testing.T) {
 	for _, badOp := range []string{
 		"b+(-8/2)(FP)",
 		"$b+(-8/2)(FP)",
+		"a+08(FP)",
 		"$·symtbl+(-8/2)(SB)",
 		"·symtbl+(-8/2)(SB)",
+		"·symtbl+08(SB)",
 		"·mask+(-8/2)(SB)(BX*8)",
 		"(-8/2)(AX)",
+		"08(R3)",
+		"(09+0)(R3)",
 		"4+(-8/2)(AX)",
 		"local+(-8/2)(SP)",
+		"local+08(SP)",
 		"$(-8/2)(R1)",
+		"$08(R3)",
 	} {
 		if op, err := ParseOperand(badOp); !errors.Is(err, ErrInvalidImmExpr) {
 			t.Fatalf("ParseOperand(%q) = (%+v, %v), want ErrInvalidImmExpr", badOp, op, err)
@@ -404,18 +432,109 @@ func TestCmdAsmImmExprPrecedenceAndLiterals(t *testing.T) {
 	if _, err := ParseDATAStmt(ArchARM64, "·tab+(-8/2)(SB)/8, $1"); !errors.Is(err, ErrInvalidImmExpr) {
 		t.Fatalf("ParseDATAStmt(bad addr) err = %v, want ErrInvalidImmExpr", err)
 	}
+	if _, err := ParseDATAStmt(ArchARM64, "·tab+0(SB)/8, $·other+08(SB)"); !errors.Is(err, ErrInvalidImmExpr) {
+		t.Fatalf("ParseDATAStmt(bad SB addr rhs) err = %v, want ErrInvalidImmExpr", err)
+	}
+	if _, _, err := ParseWASMMem("08(SP)"); !errors.Is(err, ErrInvalidImmExpr) {
+		t.Fatalf("ParseWASMMem(08(SP)) err = %v, want ErrInvalidImmExpr", err)
+	}
 	if _, err := parseOperandsCSV(ArchWASM, "F32CONST", "$(-8/2)"); !errors.Is(err, ErrInvalidImmExpr) {
 		t.Fatalf("parseOperandsCSV(WASM F32CONST $(-8/2)) err = %v, want ErrInvalidImmExpr", err)
 	}
-	// Genuine floating-point constants and symbolic placeholders still succeed.
-	if op, err := ParseOperand("$(-4.0)"); err != nil || op.Kind != OpImm || op.ImmRaw != "" {
-		t.Fatalf("ParseOperand($(-4.0)) = (%+v, %v), want float immediate", op, err)
+	// Genuine octal-zero, floating-point constants, strings with apostrophes,
+	// and symbolic placeholders still succeed.
+	if op, err := ParseOperand("$00"); err != nil || op.Kind != OpImm || op.Imm != 0 {
+		t.Fatalf("ParseOperand($00) = (%+v, %v), want OpImm 0", op, err)
+	}
+	for _, flt := range []string{"$(-4.0)", "$08.0", "$08e0", "$.5"} {
+		if op, err := ParseOperand(flt); err != nil || op.Kind != OpImm || op.ImmRaw != "" {
+			t.Fatalf("ParseOperand(%s) = (%+v, %v), want float immediate", flt, op, err)
+		}
+	}
+	if ds, err := ParseDATAStmt(ArchARM64, `·tab+0(SB)/8, $"don't"`); err != nil || string(ds.Payload) != "don't" {
+		t.Fatalf("ParseDATAStmt(don't) = (%+v, %v)", ds, err)
+	}
+	if _, ok, err := parseImmWithErr(`$"don't"`); ok || err != nil {
+		t.Fatalf("parseImmWithErr($\"don't\") = (ok=%v, err=%v), want (false, nil)", ok, err)
 	}
 	if ds, err := ParseDATAStmt(ArchARM64, "·tab+0(SB)/8, $(-4.0)"); err != nil || !ds.floatLiteral {
 		t.Fatalf("ParseDATAStmt($(-4.0)) = (%+v, %v), want float DATA", ds, err)
 	}
 	if op, err := ParseOperand("$0x48|((0&8)>>1)"); err != nil || op.Kind != OpImm || op.Imm != 0x48 {
 		t.Fatalf("ParseOperand($0x48|((0&8)>>1)) = (%+v, %v), want OpImm 0x48", op, err)
+	}
+
+	// Unresolved symbolic memory displacements preserve OffRaw instead of
+	// silently degrading to 0 or dropping the unknown identifier prefix.
+	for _, tc := range []struct {
+		in      string
+		wantReg Reg
+		wantOff int64
+		wantRaw string
+		wantSeg Reg
+	}{
+		{"(2*NO_SUCH)(R3)", Reg("R3"), 0, "2*NO_SUCH", ""},
+		{"NO_SUCH(R3)", Reg("R3"), 0, "NO_SUCH", ""},
+		{"NO_SUCH+8(R3)", Reg("R3"), 0, "NO_SUCH+8", ""},
+		{"local+UNKNOWN+8(SP)", SP, 0, "local+UNKNOWN+8", ""},
+		{"local(SP)", SP, 0, "", ""},
+		{"local-4(SP)", SP, -4, "", ""},
+		{"(-VL*2)(R1)", Reg("R1"), 0, "-VL*2", ""},
+		{"FS:8(BX)", BX, 8, "", FS},
+		{"GS:0x30(BX)(SI*4)", BX, 0x30, "", GS},
+		{"FS:8(AX*2)", "", 8, "", FS},
+	} {
+		mem, ok := ParseMem(tc.in)
+		if !ok || mem.Base != tc.wantReg || mem.Off != tc.wantOff || mem.OffRaw != tc.wantRaw || mem.Segment != tc.wantSeg {
+			t.Fatalf("ParseMem(%q) = (%+v, %v), want Base=%q Off=%d OffRaw=%q Seg=%q",
+				tc.in, mem, ok, tc.wantReg, tc.wantOff, tc.wantRaw, tc.wantSeg)
+		}
+	}
+	for _, badSeg := range []string{"FS:8(FS)", "FS:8(BX)(GS)"} {
+		if mem, ok := ParseMem(badSeg); ok {
+			t.Fatalf("ParseMem(%q) = (%+v, true), want false", badSeg, mem)
+		}
+	}
+	if _, _, err := ParseDataSymbol("·sym+UNKNOWN+8"); !errors.Is(err, ErrProbeNeedsContext) {
+		t.Fatalf("ParseDataSymbol(·sym+UNKNOWN+8) err = %v, want ErrProbeNeedsContext", err)
+	}
+	if got := (Operand{Kind: OpFP, FPName: "retpc", FPOffset: -8}).String(); got != "retpc-8(FP)" {
+		t.Fatalf("OpFP(-8).String() = %q, want retpc-8(FP)", got)
+	}
+	if got := (Operand{Kind: OpFPAddr, FPName: "ret", FPOffset: -8}).String(); got != "$ret-8(FP)" {
+		t.Fatalf("OpFPAddr(-8).String() = %q, want $ret-8(FP)", got)
+	}
+	for _, tc := range []struct {
+		in   string
+		want bool
+		mult int64
+	}{
+		{"VL", true, 1},
+		{"+VL", true, 1},
+		{"-VL", true, -1},
+		{"VL*2", true, 2},
+		{"(-VL*3)", true, -3},
+		{"2*NO_VL", false, 0},
+		{"AVL", false, 0},
+		{"VL*", false, 0},
+		{"VL*abc", false, 0},
+		{"", false, 0},
+	} {
+		gotMult, gotOK := ParseSVEVLMult(tc.in)
+		if gotOK != tc.want || gotMult != tc.mult || IsSVEVLOffset(tc.in) != tc.want {
+			t.Fatalf("ParseSVEVLMult(%q) = (%d, %v), want (%d, %v)", tc.in, gotMult, gotOK, tc.mult, tc.want)
+		}
+	}
+	probeIns := Instr{
+		Op:   "MOVD",
+		Args: []Operand{{Kind: OpMem, Mem: MemRef{Base: Reg("R28"), OffRaw: "g_m"}}, {Kind: OpReg, Reg: Reg("R21")}},
+		Raw:  "MOVD g_m(g), R21",
+	}
+	if err := ProbeInstructionWith(ArchARM64, "arm64", probeIns, func(*File, Options) (string, error) {
+		t.Fatal("translateFn should not run for symbolic memory offset probe")
+		return "", nil
+	}); !errors.Is(err, ErrProbeNeedsContext) {
+		t.Fatalf("ProbeInstructionWith(g_m(g)) err = %v, want ErrProbeNeedsContext", err)
 	}
 	if op, err := ParseOperand("$(16 + callbackArgs__size)"); err != nil || op.Kind != OpImm || op.ImmRaw != "$(16 + callbackArgs__size)" {
 		t.Fatalf("ParseOperand(symbolic placeholder) = (%+v, %v)", op, err)

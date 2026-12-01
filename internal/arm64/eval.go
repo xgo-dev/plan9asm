@@ -383,7 +383,7 @@ func (c *arm64Ctx) extendReg64(v string, ext asm.ExtendOp) (string, error) {
 func (c *arm64Ctx) evalFPValue64(op asm.Operand) (string, error) {
 	slot, ok := c.fpParams[op.FPOffset]
 	if !ok {
-		return "", fmt.Errorf("arm64: unsupported FP param slot: %s", op.String())
+		return "", fmt.Errorf("%w: arm64: unsupported FP param slot: %s", asm.ErrProbeNeedsContext, op.String())
 	}
 	idx := slot.Index
 	if idx < 0 || idx >= len(c.sig.Args) {

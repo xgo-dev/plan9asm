@@ -223,16 +223,18 @@ func translateIRText(file *File, opt Options) (string, error) {
 }
 
 func validateResolvedImmediates(arch Arch, fn Func) error {
-	if arch != ArchARM && arch != ArchWASM {
-		return nil
-	}
 	for _, ins := range fn.Instrs {
 		for _, arg := range ins.Args {
-			if arg.Kind == OpImm && arg.ImmRaw != "" {
+			if (arch == ArchARM || arch == ArchWASM) && arg.Kind == OpImm && arg.ImmRaw != "" {
 				return fmt.Errorf("unresolved symbolic immediate %q", arg.ImmRaw)
 			}
-			if arch == ArchWASM && arg.Kind == OpMem && arg.Mem.OffRaw != "" {
-				return fmt.Errorf("unresolved wasm memory offset %q", arg.Mem.OffRaw)
+			if arg.Kind == OpMem && arg.Mem.OffRaw != "" {
+				if arch == ArchWASM {
+					return fmt.Errorf("unresolved wasm memory offset %q", arg.Mem.OffRaw)
+				}
+				if !(arch == ArchARM64 && asm.IsSVEVLOffset(arg.Mem.OffRaw)) {
+					return fmt.Errorf("unresolved memory offset %q", arg.Mem.OffRaw)
+				}
 			}
 		}
 	}
@@ -1152,6 +1154,9 @@ func translateFuncLinear(b *strings.Builder, arch Arch, fn Func, sig FuncSig, an
 	setResult := func(off int64, v ssaVal) error {
 		idx, ty, ok := fpResultIndex(off)
 		if !ok {
+			if off < 0 {
+				return fmt.Errorf("%w: unbound negative FP write at offset %d", ErrProbeNeedsContext, off)
+			}
 			return nil
 		}
 		if v.typ != ty {

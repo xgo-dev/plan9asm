@@ -178,9 +178,12 @@ func TestTypeParserEdgeCoverage(t *testing.T) {
 		want bool
 	}{
 		{"arg+8(FP)", true},
+		{"arg(FP)", true},
 		{"arg+8(SP)", false},
 		{"$ret+16(FP)", true},
-		{"$ret(FP)", false},
+		{"$ret(FP)", true},
+		{"(FP)", false},
+		{"0(FP)", false},
 	} {
 		if _, _, ok := ParseFP(tc.in); ok != tc.want && tc.in[0] != '$' {
 			t.Fatalf("parseFP(%q) ok = %v, want %v", tc.in, ok, tc.want)

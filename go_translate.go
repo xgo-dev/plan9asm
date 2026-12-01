@@ -115,14 +115,14 @@ func TranslateGoModule(pkg GoPackage, src []byte, opt GoModuleOptions) (*GoModul
 		if err != nil {
 			return nil, fmt.Errorf("%s: parse %s: %w", pkgPath, asmName, err)
 		}
-		if err := validatePreprocessedResolvedImmediates(file); err != nil {
-			return nil, fmt.Errorf("%s: parse %s: %w", pkgPath, asmName, err)
-		}
 	} else {
 		file, err = pkg.parseAssemblyForTarget(src, opt.GOOS, opt.GOARCH)
 		if err != nil {
 			return nil, fmt.Errorf("%s: parse %s: %w", pkgPath, asmName, err)
 		}
+	}
+	if err := validatePreprocessedResolvedImmediates(file); err != nil {
+		return nil, fmt.Errorf("%s: parse %s: %w", pkgPath, asmName, err)
 	}
 	file.SourceGoVersion = opt.SourceGoVersion
 	if opt.KeepFunc != nil {
@@ -948,6 +948,20 @@ func astTypeMatchesGoType(expr ast.Expr, t types.Type, pkg *types.Package) bool 
 	}
 }
 
+func hasUnresolvedSBOffset(sym string) bool {
+	s := strings.TrimSpace(sym)
+	s = strings.TrimSpace(strings.TrimPrefix(s, "$"))
+	if !strings.HasSuffix(s, "(SB)") {
+		return false
+	}
+	body := strings.TrimSpace(strings.TrimSuffix(s, "(SB)"))
+	if body == "" {
+		return false
+	}
+	_, _, err := asm.ParseDataSymbol(body)
+	return err != nil
+}
+
 func validatePreprocessedResolvedImmediates(file *File) error {
 	if file == nil {
 		return nil
@@ -958,10 +972,31 @@ func validatePreprocessedResolvedImmediates(file *File) error {
 				if arg.Kind == OpImm && arg.ImmRaw != "" {
 					return fmt.Errorf("%s: unresolved symbolic immediate %q", fn.Sym, arg.ImmRaw)
 				}
+				if (arg.Kind == OpFP || arg.Kind == OpFPAddr) && arg.FPOffset < 0 {
+					return fmt.Errorf("%s: %w: unbound negative FP offset %d in %s", fn.Sym, ErrProbeNeedsContext, arg.FPOffset, arg.String())
+				}
+				if arg.Kind == OpMem {
+					if arg.Mem.OffRaw != "" && !(file.Arch == ArchARM64 && asm.IsSVEVLOffset(arg.Mem.OffRaw)) {
+						return fmt.Errorf("%s: unresolved symbolic memory offset %q", fn.Sym, arg.Mem.OffRaw)
+					}
+					if arg.Mem.Sym != "" && hasUnresolvedSBOffset(arg.Mem.Sym) {
+						return fmt.Errorf("%s: unresolved symbolic SB offset %q", fn.Sym, arg.Mem.Sym)
+					}
+				}
 				if arg.Kind == OpSym {
 					s := strings.TrimSpace(arg.Sym)
-					if strings.HasPrefix(s, "$") && !strings.Contains(s, "(") {
-						return fmt.Errorf("%s: unresolved symbolic immediate %q", fn.Sym, s)
+					if strings.HasPrefix(s, "$") {
+						if !strings.Contains(s, "(") {
+							return fmt.Errorf("%s: unresolved symbolic immediate %q", fn.Sym, s)
+						}
+						if mem, ok := asm.ParseMem(strings.TrimSpace(strings.TrimPrefix(s, "$"))); ok && mem.OffRaw != "" {
+							if !(file.Arch == ArchARM64 && asm.IsSVEVLOffset(mem.OffRaw)) {
+								return fmt.Errorf("%s: unresolved symbolic memory offset %q", fn.Sym, mem.OffRaw)
+							}
+						}
+					}
+					if hasUnresolvedSBOffset(s) {
+						return fmt.Errorf("%s: unresolved symbolic SB offset %q", fn.Sym, s)
 					}
 				}
 			}
