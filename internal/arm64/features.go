@@ -381,6 +381,9 @@ func arm64BuildCFG(blocks []arm64Block) (blockSuccs [][]int, blockExits []bool) 
 	labelToIdx := make(map[string]int, len(blocks))
 	for i, blk := range blocks {
 		labelToIdx[blk.name] = i
+		for _, alias := range blk.aliases {
+			labelToIdx[alias] = i
+		}
 	}
 	blockSuccs = make([][]int, len(blocks))
 	blockExits = make([]bool, len(blocks))
@@ -765,6 +768,9 @@ func (c *arm64Ctx) splitBeforeConditionalFeatures() {
 	registerName("entry")
 	for _, blk := range c.blocks {
 		registerName(blk.name)
+		for _, alias := range blk.aliases {
+			registerName(alias)
+		}
 	}
 
 	splitSeq := 0
@@ -784,6 +790,7 @@ func (c *arm64Ctx) splitBeforeConditionalFeatures() {
 	for _, blk := range c.blocks {
 		segStart := 0
 		segName := blk.name
+		segAliases := blk.aliases
 		seenBoundary := false
 		seenFeats := copyFeatureSet(c.outerFeatures)
 
@@ -798,10 +805,12 @@ func (c *arm64Ctx) splitBeforeConditionalFeatures() {
 					out = append(out, arm64Block{
 						startPC: blk.startPC + int64(segStart),
 						name:    segName,
+						aliases: segAliases,
 						instrs:  blk.instrs[segStart:splitIdx],
 					})
 					segStart = splitIdx
 					segName = nextSplitName()
+					segAliases = nil
 					seenBoundary = false
 					seenFeats = copyFeatureSet(c.outerFeatures)
 					for j := splitIdx; j <= i; j++ {
@@ -829,6 +838,7 @@ func (c *arm64Ctx) splitBeforeConditionalFeatures() {
 		out = append(out, arm64Block{
 			startPC: blk.startPC + int64(segStart),
 			name:    segName,
+			aliases: segAliases,
 			instrs:  blk.instrs[segStart:],
 		})
 	}
@@ -966,27 +976,12 @@ func (c *arm64Ctx) planFeatureRegionOutlining() {
 		return
 	}
 
-	c.blockOwnerSym = make(map[int]string, len(c.blocks))
-	outerSym := asm.LLVMGlobal(c.sig.Name)
-
 	// Case 1: Tier 0 already carries +sve (so it already holds all scalable
 	// Z/P allocas). Partition all blocks reachable from entry directly into
 	// Tier-0 native blocks + O(K) returnable feature helpers.
 	if c.outerFeatures["+sve"] {
 		reach := c.reachableFrom([]int{0})
 		outerIncluded, frontierHelper, helpers := c.buildReturnableSubHelpers([]int{0}, reach, c.outerFeatures)
-		for bi, inc := range outerIncluded {
-			if inc && bi != 0 {
-				c.blockOwnerSym[bi] = outerSym
-			}
-		}
-		for _, h := range helpers {
-			for bi, inc := range h.included {
-				if inc && c.blockOwnerSym[bi] == "" {
-					c.blockOwnerSym[bi] = h.sym
-				}
-			}
-		}
 		c.regionPlan = &arm64RegionPlan{
 			outerIncluded:  outerIncluded,
 			frontierHelper: frontierHelper,
@@ -1009,11 +1004,6 @@ func (c *arm64Ctx) planFeatureRegionOutlining() {
 			}
 			outerIncluded[next] = true
 			queue = append(queue, next)
-		}
-	}
-	for bi, inc := range outerIncluded {
-		if inc && bi != 0 {
-			c.blockOwnerSym[bi] = outerSym
 		}
 	}
 
@@ -1043,7 +1033,7 @@ func (c *arm64Ctx) planFeatureRegionOutlining() {
 	// Check whether every frontier entry is self-contained (every block
 	// reachable from entryIdx is already satisfied by features guaranteed on
 	// entering entryIdx). When so (e.g. single-tier GuardCopy, dispatch1,
-	// TwoTierSVE, adr, rawbrk), emit direct tail-call helpers without an
+	// TwoTierSVE, rawbrk), emit direct tail-call helpers without an
 	// intermediate +sve carrier.
 	allSelfContained := true
 	entryFeats := make(map[int]string, len(frontier))
@@ -1088,9 +1078,6 @@ func (c *arm64Ctx) planFeatureRegionOutlining() {
 			for bi, r := range entryReach[ei] {
 				if r {
 					h.included[bi] = true
-					if c.blockOwnerSym[bi] == "" {
-						c.blockOwnerSym[bi] = h.sym
-					}
 				}
 			}
 			frontierHelper[ei] = h
@@ -1131,9 +1118,6 @@ func (c *arm64Ctx) planFeatureRegionOutlining() {
 		for bi, r := range entryReach[ei] {
 			if r {
 				h.included[bi] = true
-				if c.blockOwnerSym[bi] == "" {
-					c.blockOwnerSym[bi] = h.sym
-				}
 			}
 		}
 		frontierHelper[ei] = h
@@ -1153,18 +1137,6 @@ func (c *arm64Ctx) planFeatureRegionOutlining() {
 		for _, ei := range sveEntries {
 			frontierHelper[ei] = carrier
 		}
-		for bi, inc := range carrier.included {
-			if inc && c.blockOwnerSym[bi] == "" {
-				c.blockOwnerSym[bi] = carrier.sym
-			}
-		}
-		for _, ch := range carrier.children {
-			for bi, inc := range ch.included {
-				if inc && c.blockOwnerSym[bi] == "" {
-					c.blockOwnerSym[bi] = ch.sym
-				}
-			}
-		}
 	}
 
 	c.regionPlan = &arm64RegionPlan{
@@ -1172,16 +1144,6 @@ func (c *arm64Ctx) planFeatureRegionOutlining() {
 		frontierHelper: frontierHelper,
 		helpers:        helpers,
 	}
-}
-
-func (c *arm64Ctx) addressOwnerForBlock(bi int) string {
-	if c.regionPlan == nil {
-		if bi == 0 {
-			return ""
-		}
-		return c.curFuncSym
-	}
-	return c.blockOwnerSym[bi]
 }
 
 func (c *arm64Ctx) regionPlanNeedsRetSlot() bool {
@@ -1396,7 +1358,7 @@ func (c *arm64Ctx) emitRegionHelpers(combinedFlows []flagBlock) error {
 	return nil
 }
 
-func (c *arm64Ctx) newRegionHelperCtx(b *strings.Builder, sym, features string, returnable bool) *arm64Ctx {
+func (c *arm64Ctx) newRegionHelperCtx(b *strings.Builder, features string, returnable bool) *arm64Ctx {
 	hc := &arm64Ctx{
 		exclusive:                   c.exclusive,
 		nativeAArch64:               c.nativeAArch64,
@@ -1408,7 +1370,6 @@ func (c *arm64Ctx) newRegionHelperCtx(b *strings.Builder, sym, features string, 
 		annotate:                    c.annotate,
 		blocks:                      c.blocks,
 		blockLabels:                 c.blockLabels,
-		curFuncSym:                  sym,
 		frameSize:                   c.frameSize,
 		usedRegs:                    map[asm.Reg]bool{},
 		regSlot:                     map[asm.Reg]string{},
@@ -1436,7 +1397,6 @@ func (c *arm64Ctx) newRegionHelperCtx(b *strings.Builder, sym, features string, 
 		helperSeq:                   c.helperSeq,
 		cfgSuccs:                    c.cfgSuccs,
 		cfgExits:                    c.cfgExits,
-		blockOwnerSym:               c.blockOwnerSym,
 		returnableHelper:            returnable,
 		outerFeatures:               map[string]bool{},
 	}
@@ -1524,7 +1484,7 @@ func (c *arm64Ctx) emitSingleRegionHelper(h *arm64RegionHelper, combinedFlows []
 	}
 	fmt.Fprintf(&hb, "\ndefine private %s %s(%s) unnamed_addr %s {\nentry:\n", retTy, h.sym, strings.Join(params, ", "), attr)
 
-	hc := c.newRegionHelperCtx(&hb, h.sym, h.features, h.returnable)
+	hc := c.newRegionHelperCtx(&hb, h.features, h.returnable)
 	var exitStubs map[int]bool
 	if h.returnable && len(h.exitBlocks) > 0 {
 		exitStubs = make(map[int]bool, len(h.exitBlocks))
@@ -1685,7 +1645,7 @@ func (c *arm64Ctx) emitSingleRegionHelper(h *arm64RegionHelper, combinedFlows []
 func (c *arm64Ctx) validateDeadBlock(discard *strings.Builder, bi int) error {
 	included := make([]bool, len(c.blocks))
 	included[bi] = true
-	hc := c.newRegionHelperCtx(discard, c.curFuncSym, "", false)
+	hc := c.newRegionHelperCtx(discard, "", false)
 	hc.scanSVEUsedRegs(included)
 	for r, slot := range c.regSlot {
 		hc.regSlot[r] = slot

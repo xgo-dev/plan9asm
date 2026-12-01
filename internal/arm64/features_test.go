@@ -155,6 +155,12 @@ func TestARM64FeatureAnalysisAndCFGEdgeCases(t *testing.T) {
 		}
 		seenBlockNames[blk.name] = true
 		seenLLVMNames[llvmName] = true
+		for _, alias := range blk.aliases {
+			if seenBlockNames[alias] {
+				t.Fatalf("duplicate block alias %q in arm64SplitBlocks: %+v", alias, splitBlocks)
+			}
+			seenBlockNames[alias] = true
+		}
 	}
 	if !seenBlockNames["anon_1"] || !seenBlockNames["anon_2"] {
 		t.Fatalf("user anon_* labels lost in arm64SplitBlocks: %v", seenBlockNames)
@@ -184,11 +190,33 @@ func TestARM64FeatureAnalysisAndCFGEdgeCases(t *testing.T) {
 	if sym := emptyCtx.nextHelperSymbol(); !strings.Contains(sym, "__plan9asm_arm64_") {
 		t.Fatalf("nextHelperSymbol() = %q", sym)
 	}
-	if owner := emptyCtx.addressOwnerForBlock(0); owner != "" {
-		t.Fatalf("addressOwnerForBlock(0) = %q, want empty", owner)
-	}
 	if !arm64IsCallOrTrapInstr(asm.Instr{Op: asm.OpWORD, Args: []asm.Operand{{Kind: asm.OpImm, Imm: 0xd4200000}}}) {
 		t.Fatal("expected WORD $0xd4200000 (BRK #0) to be recognized as call/trap boundary")
+	}
+
+	// Consecutive source labels at the same PC must merge onto one arm64Block
+	// with aliases rather than creating an empty block that could split across
+	// outer/helper regions, and CFG edges to either label must target the same block.
+	fnConsec := asm.Func{
+		Sym: "ConsecLabels",
+		Instrs: []asm.Instr{
+			{Op: "CBZ", Args: []asm.Operand{{Kind: asm.OpReg, Reg: "R0"}, {Kind: asm.OpIdent, Ident: "join"}}},
+			{Op: "B", Args: []asm.Operand{{Kind: asm.OpIdent, Ident: "synonym"}}},
+			{Op: asm.OpLABEL, Args: []asm.Operand{{Kind: asm.OpLabel, Sym: "synonym"}}},
+			{Op: asm.OpLABEL, Args: []asm.Operand{{Kind: asm.OpLabel, Sym: "join"}}},
+			{Op: asm.OpRET},
+		},
+	}
+	consecBlocks := arm64SplitBlocks(fnConsec)
+	if len(consecBlocks) != 3 {
+		t.Fatalf("arm64SplitBlocks(consecutive labels) got %d blocks, want 3: %+v", len(consecBlocks), consecBlocks)
+	}
+	if consecBlocks[2].name != "synonym" || len(consecBlocks[2].aliases) != 1 || consecBlocks[2].aliases[0] != "join" {
+		t.Fatalf("expected merged label block synonym+aliases=[join], got %+v", consecBlocks[2])
+	}
+	consecSuccs, _ := arm64BuildCFG(consecBlocks)
+	if len(consecSuccs[0]) != 2 || consecSuccs[0][0] != 2 || len(consecSuccs[1]) != 1 || consecSuccs[1][0] != 2 {
+		t.Fatalf("expected both join and synonym branches to target block 2, got succs=%v", consecSuccs)
 	}
 
 	// BRK / raw BRK must both mark exit (blocking AlwaysExecutedFeatures across

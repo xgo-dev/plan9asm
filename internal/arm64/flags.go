@@ -386,6 +386,9 @@ func (c *arm64Ctx) validateFlagInputs(flows []flagBlock) error {
 	byName := make(map[string]int, len(c.blocks))
 	for i, b := range c.blocks {
 		byName[b.name] = i
+		for _, alias := range b.aliases {
+			byName[alias] = i
+		}
 	}
 	type state struct {
 		index   int

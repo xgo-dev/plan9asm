@@ -96,6 +96,17 @@ func (t *BlockLabelTable) Block(idx int) string {
 	return fmt.Sprintf("p9bb_%d", idx)
 }
 
+// AddAlias binds an additional source label (for consecutive labels at the same
+// source PC) to the canonical LLVM basic-block label of block idx.
+func (t *BlockLabelTable) AddAlias(alias string, idx int) {
+	if t == nil || alias == "" || idx < 0 || idx >= len(t.byIdx) {
+		return
+	}
+	if _, exists := t.byName[alias]; !exists {
+		t.byName[alias] = t.byIdx[idx]
+	}
+}
+
 // Target returns the LLVM basic-block label for a Plan 9 / synthetic block name.
 func (t *BlockLabelTable) Target(name string) string {
 	if t != nil {

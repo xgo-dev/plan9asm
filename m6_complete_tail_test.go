@@ -113,11 +113,13 @@ TEXT ·arm64M6Exec(SB),NOSPLIT,$0-16
 	MOVD R4, 248(R0)
 	RET
 
+GLOBL gm6<>(SB), NOPTR, $64
+
 TEXT ·arm64M6AllForms(SB),NOSPLIT,$0-16
 	MOVD out+0(FP), R0
 	MOVD data+8(FP), R1
 
-	ADRP target, R2
+	ADRP gm6<>(SB), R2
 	MOVP 0(R1), (R2, R3)
 	MOVP (R2, R3), 0(R0)
 	MOVPD 0(R1), R2, R3
@@ -597,6 +599,7 @@ func TestM6_ARM32DWordAndErrorPaths(t *testing.T) {
 	// Error paths across M6 arm64 & x86/386 lowerers
 	badARM64 := []string{
 		"ADRP target",
+		"ADRP target, R2",
 		"MOVP (R1)",
 		"VLDNP 0(R1)",
 		"LDTR R1, R2",

@@ -101,6 +101,11 @@ func (c *arm64Ctx) initBlockLabels() {
 		names[i] = blk.name
 	}
 	c.blockLabels = asm.NewBlockLabelTable(names)
+	for i, blk := range c.blocks {
+		for _, alias := range blk.aliases {
+			c.blockLabels.AddAlias(alias, i)
+		}
+	}
 }
 
 func (c *arm64Ctx) blockLabel(bi int) string {

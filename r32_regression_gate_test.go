@@ -635,19 +635,25 @@ int main(void) {
 	}
 }
 
-// TestR32ARM64ADROutlinedHelpers verifies that ADR / ADRP targeting labels
-// moved into outlined SVE helpers (both named labels and PC-relative offsets,
-// intra-helper and cross-function) emit valid blockaddress constants pointing
-// to the function that actually defines the target basic block.
+// TestR32ARM64ADROutlinedHelpers verifies that:
+//   - Local-label and PC-relative ADR / ADRP (named labels, n(PC), cross-helper)
+//     are explicitly rejected with ErrProbeNeedsContext rather than lowered via
+//     LLVM blockaddress (whose equality/alignment/dead-block bits are undefined);
+//   - Global (SB) symbol ADR / ADRP across outer and outlined SVE helpers emit
+//     real symbol pointers with zero blockaddress constants and pass llc at -O0/-O2.
 func TestR32ARM64ADROutlinedHelpers(t *testing.T) {
 	const triple = "aarch64-unknown-linux-gnu"
 	const goSrc = `package r32adr
 
-func ADRNamed(a uint64) uint64
-func ADROffset(a uint64) uint64
-func ADRCross(a uint64) uint64
+func F(a uint64) uint64
 `
-	const asmSrc = `TEXT ·ADRNamed(SB),4,$0-16
+	rejected := []struct {
+		name string
+		asm  string
+	}{
+		{
+			name: "named_label_in_sve_helper",
+			asm: `TEXT ·F(SB),4,$0-16
 	MOVD a+0(FP), R0
 	CBZ R0, base
 	MOVD $8, R3
@@ -662,8 +668,11 @@ base:
 	MOVD $37, R1
 	MOVD R1, ret+8(FP)
 	RET
-
-TEXT ·ADROffset(SB),4,$0-16
+`,
+		},
+		{
+			name: "pc_offset_in_sve_helper",
+			asm: `TEXT ·F(SB),4,$0-16
 	MOVD a+0(FP), R0
 	CBZ R0, base
 	MOVD $8, R3
@@ -678,8 +687,11 @@ base:
 	MOVD $37, R1
 	MOVD R1, ret+8(FP)
 	RET
-
-TEXT ·ADRCross(SB),4,$0-16
+`,
+		},
+		{
+			name: "cross_helper_local_label",
+			asm: `TEXT ·F(SB),4,$0-16
 	MOVD a+0(FP), R0
 	CBZ R0, base
 	B inner_lbl
@@ -695,56 +707,106 @@ inner_lbl:
 	ADR base, R1
 	MOVD R1, ret+8(FP)
 	RET
+`,
+		},
+	}
+	for _, tc := range rejected {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := translateR31GoModuleErr(t, "r32adr", goSrc, tc.asm, "arm64", triple)
+			if !errors.Is(err, ErrProbeNeedsContext) {
+				t.Fatalf("%s: TranslateGoModule err = %v, want ErrProbeNeedsContext", tc.name, err)
+			}
+		})
+	}
+
+	const symGoSrc = `package r32adrsym
+
+func ADRSym(a uint64) uint64
+func ADRPSym(a uint64) uint64
 `
-	ir := translateR31GoModule(t, "r32adr", goSrc, asmSrc, "arm64", triple)
+	const symAsmSrc = `DATA ·tbl+0(SB)/8, $0x1122334455667788
+GLOBL ·tbl(SB), 24, $8
+
+TEXT ·ADRSym(SB),4,$0-16
+	MOVD a+0(FP), R0
+	CBZ R0, base
+	MOVD $8, R3
+	PWHILELO R3, ZR, P0.B
+	PCNTP P0.B, P0, R2
+	ADR ·tbl(SB), R1
+	MOVD R1, ret+8(FP)
+	RET
+base:
+	ADR ·tbl(SB), R1
+	MOVD R1, ret+8(FP)
+	RET
+
+TEXT ·ADRPSym(SB),4,$0-16
+	MOVD a+0(FP), R0
+	CBZ R0, base
+	MOVD $8, R3
+	PWHILELO R3, ZR, P0.B
+	PCNTP P0.B, P0, R2
+	ADRP ·tbl(SB), R1
+	MOVD R1, ret+8(FP)
+	RET
+base:
+	ADRP ·tbl(SB), R1
+	MOVD R1, ret+8(FP)
+	RET
+`
+	ir := translateR31GoModule(t, "r32adrsym", symGoSrc, symAsmSrc, "arm64", triple)
+	if strings.Contains(ir, "blockaddress(") {
+		t.Fatalf("unexpected blockaddress in ARM64 global-symbol ADR/ADRP IR:\n%s", ir)
+	}
 	optIR := runOptO2(t, ir)
 	verifyLLVMWithTargetLLC(t, ir, triple)
 	verifyLLVMWithTargetLLC(t, optIR, triple)
 }
 
-// TestCrossArchARM64ADROutlinedHelpers executes ADRNamed and ADROffset under
-// QEMU at -O0 and -O2 across cortex-a53 (scalar returns 37), a64fx, and max
-// (SVE path returns a non-zero code address).
+// TestCrossArchARM64ADROutlinedHelpers executes global (SB) symbol ADR/ADRP
+// across outer and outlined SVE helpers under QEMU at -O0 and -O2 across
+// cortex-a53, a64fx, and max, verifying address equality, alignment, exact 4KB
+// page masking, and dereferencing the underlying DATA value.
 func TestCrossArchARM64ADROutlinedHelpers(t *testing.T) {
 	const triple = "aarch64-unknown-linux-gnu"
-	const goSrc = `package r32adr
+	const goSrc = `package r32adrsym
 
-func ADRNamed(a uint64) uint64
-func ADROffset(a uint64) uint64
+func ADRSym(a uint64) uint64
+func ADRPSym(a uint64) uint64
 `
-	const asmSrc = `TEXT ·ADRNamed(SB),4,$0-16
+	const asmSrc = `DATA ·tbl+0(SB)/8, $0x1122334455667788
+GLOBL ·tbl(SB), 24, $8
+
+TEXT ·ADRSym(SB),4,$0-16
 	MOVD a+0(FP), R0
 	CBZ R0, base
 	MOVD $8, R3
 	PWHILELO R3, ZR, P0.B
 	PCNTP P0.B, P0, R2
-	ADR inner, R1
-	B inner
-inner:
+	ADR ·tbl(SB), R1
 	MOVD R1, ret+8(FP)
 	RET
 base:
-	MOVD $37, R1
+	ADR ·tbl(SB), R1
 	MOVD R1, ret+8(FP)
 	RET
 
-TEXT ·ADROffset(SB),4,$0-16
+TEXT ·ADRPSym(SB),4,$0-16
 	MOVD a+0(FP), R0
 	CBZ R0, base
 	MOVD $8, R3
 	PWHILELO R3, ZR, P0.B
 	PCNTP P0.B, P0, R2
-	ADR 2(PC), R1
-	B inner
-inner:
+	ADRP ·tbl(SB), R1
 	MOVD R1, ret+8(FP)
 	RET
 base:
-	MOVD $37, R1
+	ADRP ·tbl(SB), R1
 	MOVD R1, ret+8(FP)
 	RET
 `
-	ir := translateR31GoModule(t, "r32adr", goSrc, asmSrc, "arm64", triple)
+	ir := translateR31GoModule(t, "r32adrsym", goSrc, asmSrc, "arm64", triple)
 	llc, clang := requireLlcAndClang(t)
 	runner := os.Getenv("PLAN9ASM_TEST_ARM64_QEMU")
 	if runner == "" && (runtime.GOOS != "linux" || runtime.GOARCH != "arm64") {
@@ -761,14 +823,19 @@ base:
 	}
 	harness := fmt.Sprintf(`
 #include <stdint.h>
-extern uint64_t ADRNamed(uint64_t);
-extern uint64_t ADROffset(uint64_t);
+extern uint64_t ADRSym(uint64_t);
+extern uint64_t ADRPSym(uint64_t);
 int main(void) {
-	if (ADRNamed(0) != 37) return 1;
-	if (ADROffset(0) != 37) return 2;
+	uint64_t a0 = ADRSym(0);
+	uint64_t p0 = ADRPSym(0);
+	if (a0 == 0 || p0 == 0) return 1;
+	if ((a0 & ~4095ULL) != p0) return 2;
+	if (*(const uint64_t *)a0 != 0x1122334455667788ULL) return 3;
 	if (%d) {
-		if (ADRNamed(1) == 0 || ADRNamed(1) == 37) return 3;
-		if (ADROffset(1) == 0 || ADROffset(1) == 37) return 4;
+		uint64_t a1 = ADRSym(1);
+		uint64_t p1 = ADRPSym(1);
+		if (a1 != a0) return 4;
+		if (p1 != p0) return 5;
 	}
 	return 0;
 }

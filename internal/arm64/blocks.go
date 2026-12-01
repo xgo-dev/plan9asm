@@ -9,7 +9,8 @@ import (
 
 type arm64Block struct {
 	startPC int64
-	name    string // source label (or "entry")
+	name    string   // source label (or "entry")
+	aliases []string // additional consecutive source labels at startPC
 	instrs  []asm.Instr
 }
 
@@ -73,13 +74,8 @@ func arm64SplitBlocks(fn asm.Func) []arm64Block {
 		if ins.Op == asm.OpLABEL {
 			continue
 		}
-		if len(ins.Args) > 0 {
-			var last asm.Operand
-			if isTerminator(ins) {
-				last = ins.Args[len(ins.Args)-1]
-			} else if ins.Op == "ADR" || ins.Op == "ADRP" {
-				last = ins.Args[0]
-			}
+		if len(ins.Args) > 0 && isTerminator(ins) {
+			last := ins.Args[len(ins.Args)-1]
 			if last.Kind == asm.OpMem && last.Mem.Base == asm.PC {
 				if splitAt == nil {
 					splitAt = make(map[int64]bool)
@@ -94,11 +90,21 @@ func arm64SplitBlocks(fn asm.Func) []arm64Block {
 		if ins.Op == asm.OpLABEL && len(ins.Args) == 1 && ins.Args[0].Kind == asm.OpLabel {
 			lbl := ins.Args[0].Sym
 			// Labels start a new basic block. If we previously created an empty
-			// synthetic fallthrough block, reuse it by renaming.
-			if len(blocks[cur].instrs) == 0 && curIsAnon {
-				blocks[cur].name = lbl
-				curIsAnon = false
-				continue
+			// synthetic fallthrough block, reuse it by renaming; if another
+			// label already starts the current empty non-entry block at the
+			// same source PC, attach this label as an alias on that block.
+			if len(blocks[cur].instrs) == 0 {
+				if curIsAnon {
+					blocks[cur].name = lbl
+					curIsAnon = false
+					continue
+				}
+				if cur > 0 {
+					if lbl != blocks[cur].name {
+						blocks[cur].aliases = append(blocks[cur].aliases, lbl)
+					}
+					continue
+				}
 			}
 			blocks = append(blocks, arm64Block{name: lbl, startPC: pc})
 			cur = len(blocks) - 1

@@ -17,7 +17,7 @@ import (
 	"github.com/xgo-dev/plan9asm/internal/arm64"
 )
 
-func translateR31GoModule(t *testing.T, pkgName, goSrc, asmSrc, goarch, triple string) string {
+func translateR31GoModuleErr(t *testing.T, pkgName, goSrc, asmSrc, goarch, triple string) (string, error) {
 	t.Helper()
 	fs := token.NewFileSet()
 	decl, err := parser.ParseFile(fs, pkgName+".go", goSrc, 0)
@@ -37,10 +37,19 @@ func translateR31GoModule(t *testing.T, pkgName, goSrc, asmSrc, goarch, triple s
 		ResolveSym:   func(sym string) string { return strings.TrimPrefix(sym, "·") },
 	})
 	if err != nil {
-		t.Fatalf("TranslateGoModule(%s): %v", pkgName, err)
+		return "", err
 	}
 	ir := tr.Module.String()
 	tr.Module.Dispose()
+	return ir, nil
+}
+
+func translateR31GoModule(t *testing.T, pkgName, goSrc, asmSrc, goarch, triple string) string {
+	t.Helper()
+	ir, err := translateR31GoModuleErr(t, pkgName, goSrc, asmSrc, goarch, triple)
+	if err != nil {
+		t.Fatalf("TranslateGoModule(%s): %v", pkgName, err)
+	}
 	return ir
 }
 

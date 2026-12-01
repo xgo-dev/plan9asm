@@ -220,31 +220,17 @@ func (c *arm64Ctx) lowerAddress(op asm.Op, ins asm.Instr) error {
 		return fmt.Errorf("invalid arm64 address operands: %s", ins.Raw)
 	}
 	src := ins.Args[0]
-	var addr string
-	if src.Kind == asm.OpSym && strings.HasSuffix(src.Sym, "(SB)") {
-		ptr, err := c.ptrFromSB(src.Sym)
-		if err != nil {
-			return err
-		}
-		addr = ptr
-	} else {
-		if !c.nativeAArch64 {
-			return fmt.Errorf("%w: %s code address needs an AArch64 target", asm.ErrProbeNeedsContext, op)
-		}
-		target, _ := arm64BranchTarget(src)
-		for i, b := range c.blocks {
-			if (target != "" && target == b.name) || (src.Kind == asm.OpMem && src.Mem.Base == asm.PC && b.startPC == c.pc+src.Mem.Off && len(b.instrs) > 0) {
-				owner := c.addressOwnerForBlock(i)
-				if owner == "" {
-					continue
-				}
-				addr = fmt.Sprintf("blockaddress(%s, %%%s)", owner, c.blockLabel(i))
-				break
-			}
-		}
-		if addr == "" {
-			return fmt.Errorf("%w: %s needs a local code label or symbol", asm.ErrProbeNeedsContext, op)
-		}
+	if src.Kind != asm.OpSym || !strings.HasSuffix(src.Sym, "(SB)") {
+		// Local code labels and PC-relative offsets cannot be lowered soundly
+		// via LLVM blockaddress: LLVM LangRef leaves label-address equality and
+		// bit/alignment inspection undefined, opt -O2 may merge distinct blocks,
+		// and dead blocks collapse to sentinel 1. Reject explicitly so callers
+		// that require native code layout fall back instead of miscomputing.
+		return fmt.Errorf("%w: arm64 %s with local code label or PC-relative target requires native code layout", asm.ErrProbeNeedsContext, op)
+	}
+	addr, err := c.ptrFromSB(src.Sym)
+	if err != nil {
+		return err
 	}
 	value := c.newTmp()
 	fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %s to i64\n", value, addr)

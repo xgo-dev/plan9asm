@@ -25,7 +25,6 @@ type arm64Ctx struct {
 
 	blocks      []arm64Block
 	blockLabels *asm.BlockLabelTable
-	curFuncSym  string
 
 	usedRegs map[asm.Reg]bool
 	regSlot  map[asm.Reg]string // reg -> alloca name
@@ -68,7 +67,6 @@ type arm64Ctx struct {
 	helperDefs                  strings.Builder
 	cfgSuccs                    [][]int
 	cfgExits                    []bool
-	blockOwnerSym               map[int]string
 	retSlot                     string
 	returnableHelper            bool
 	regionPlan                  *arm64RegionPlan
@@ -82,7 +80,6 @@ func newARM64Ctx(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve func(
 		sigs:           sigs,
 		annotate:       annotate,
 		blocks:         arm64SplitBlocks(fn),
-		curFuncSym:     asm.LLVMGlobal(sig.Name),
 		frameSize:      fn.FrameSize,
 		usedRegs:       map[asm.Reg]bool{},
 		regSlot:        map[asm.Reg]string{},

@@ -1,11 +1,11 @@
 package plan9asm
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -13,19 +13,125 @@ import (
 	"github.com/xgo-dev/plan9asm/internal/arm64"
 )
 
-// TestR33ARM64ADRCanonicalEquality verifies that every ADR / ADRP referencing
-// the same source label emits the exact same canonical blockaddress constant
-// regardless of whether ADR executes in the outer function, the +sve carrier,
-// or an outlined feature helper.
+// TestR33ARM64ADRCanonicalEquality verifies that:
+//   - Every local-label / PC-relative ARM64 ADR or ADRP form (consecutive label
+//     aliases, distinct label equality, unreachable literal-pool labels with or
+//     without SVE, page checks, and cross-helper label addresses) is explicitly
+//     rejected with ErrProbeNeedsContext instead of silently miscomputing via
+//     LLVM blockaddress;
+//   - Consecutive source labels (synonym: followed by join:) merge onto one
+//     LLVM basic block in both pure-scalar and conditional-SVE functions;
+//   - Global (SB) symbol ADR / ADRP across outer, +sve carrier, and +sve2
+//     helpers emit zero blockaddress constants and pass opt -O2 + llc.
 func TestR33ARM64ADRCanonicalEquality(t *testing.T) {
 	const triple = "aarch64-unknown-linux-gnu"
 	const goSrc = `package r33adr
 
-func AddrCheck(a uint64) uint64
-func AddrJoin(a uint64) uint64
-func AddrMultiTier(a uint64) uint64
+func F(a uint64) uint64
 `
-	const asmSrc = `TEXT ·AddrCheck(SB),4,$0-16
+	rejected := []struct {
+		name string
+		asm  string
+	}{
+		{
+			name: "aliases_with_sve",
+			asm: `TEXT ·F(SB),4,$0-16
+	MOVD a+0(FP), R0
+	MOVD $8, R3
+	ADR synonym, R5
+	CBZ R0, join
+	PWHILELO R3, ZR, P0.B
+	PCNTP P0.B, P0, R2
+synonym:
+join:
+	ADR join, R6
+	CMP R5, R6
+	CSET EQ, R1
+	MOVD R1, ret+8(FP)
+	RET
+`,
+		},
+		{
+			name: "aliases_plain_scalar",
+			asm: `TEXT ·F(SB),4,$0-16
+	MOVD a+0(FP), R0
+	ADR synonym, R5
+	CBZ R0, join
+	ADD $1, R2, R2
+synonym:
+join:
+	ADR join, R6
+	CMP R5, R6
+	CSET EQ, R1
+	MOVD R1, ret+8(FP)
+	RET
+`,
+		},
+		{
+			name: "different_labels_scalar",
+			asm: `TEXT ·F(SB),4,$0-16
+	MOVD a+0(FP), R0
+	ADR left, R5
+	ADR right, R6
+	CMP R5, R6
+	CSET EQ, R1
+	CBZ R0, left
+right:
+	ADD $1, R0, R0
+	B done
+left:
+	SUB $1, R0, R0
+done:
+	MOVD R1, ret+8(FP)
+	RET
+`,
+		},
+		{
+			name: "dead_aligned_scalar",
+			asm: `TEXT ·F(SB),4,$0-16
+	MOVD a+0(FP), R0
+	ADR datum, R5
+	AND $3, R5, R1
+	MOVD R1, ret+8(FP)
+	RET
+datum:
+	WORD $0xd503201f
+	RET
+`,
+		},
+		{
+			name: "dead_page_adrp_scalar",
+			asm: `TEXT ·F(SB),4,$0-16
+	MOVD a+0(FP), R0
+	ADRP datum, R5
+	CMP $0, R5
+	CSET NE, R1
+	MOVD R1, ret+8(FP)
+	RET
+datum:
+	WORD $0xd503201f
+	RET
+`,
+		},
+		{
+			name: "dead_aligned_with_sve",
+			asm: `TEXT ·F(SB),4,$0-16
+	MOVD a+0(FP), R0
+	ADR datum, R5
+	CBZ R0, join
+	PWHILELO R0, ZR, P0.B
+join:
+	AND $3, R5, R1
+	MOVD R1, ret+8(FP)
+	RET
+datum:
+	WORD $0xd503201f
+	RET
+`,
+		},
+		{
+			name: "addrcheck_across_sve",
+			asm: `TEXT ·F(SB),4,$0-16
 	MOVD a+0(FP), R0
 	MOVD $8, R3
 	ADR join, R5
@@ -38,46 +144,101 @@ join:
 	CSET EQ, R1
 	MOVD R1, ret+8(FP)
 	RET
-
-TEXT ·AddrJoin(SB),4,$0-16
+`,
+		},
+		{
+			name: "page_adrp_across_sve",
+			asm: `TEXT ·F(SB),4,$0-16
 	MOVD a+0(FP), R0
 	MOVD $8, R3
+	ADRP join, R5
 	CBZ R0, join
 	PWHILELO R3, ZR, P0.B
 	PCNTP P0.B, P0, R2
 join:
-	ADR join, R1
+	ADRP join, R6
+	CMP R5, R6
+	CSET EQ, R1
+	MOVD R1, ret+8(FP)
+	RET
+`,
+		},
+	}
+	for _, tc := range rejected {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			_, err := translateR31GoModuleErr(t, "r33adr", goSrc, tc.asm, "arm64", triple)
+			if !errors.Is(err, ErrProbeNeedsContext) {
+				t.Fatalf("%s: TranslateGoModule err = %v, want ErrProbeNeedsContext", tc.name, err)
+			}
+		})
+	}
+
+	const okGoSrc = `package r33ok
+
+func AliasPlain(a uint64) uint64
+func AliasSVE(a uint64) uint64
+func SymMultiTier(a uint64) uint64
+`
+	const okAsmSrc = `DATA ·symtbl+0(SB)/8, $0x0123456789abcdef
+GLOBL ·symtbl(SB), 24, $8
+
+TEXT ·AliasPlain(SB),4,$0-16
+	MOVD a+0(FP), R0
+	MOVD $10, R1
+	CBZ R0, join
+	MOVD $20, R1
+	B synonym
+synonym:
+join:
+	ADD $5, R1, R1
 	MOVD R1, ret+8(FP)
 	RET
 
-TEXT ·AddrMultiTier(SB),4,$0-16
+TEXT ·AliasSVE(SB),4,$0-16
 	MOVD a+0(FP), R0
 	MOVD $8, R3
+	MOVD $10, R1
+	CBZ R0, join
+	TBZ $1, R0, alt
+	PWHILELO R3, ZR, P0.B
+	PCNTP P0.B, P0, R2
+	ADD $20, R2, R1
+	B synonym
+alt:
+	MOVD $20, R1
+synonym:
+join:
+	ADD $5, R1, R1
+	MOVD R1, ret+8(FP)
+	RET
+
+TEXT ·SymMultiTier(SB),4,$0-16
+	MOVD a+0(FP), R0
+	MOVD $8, R3
+	ADR ·symtbl(SB), R5
 	CBZ R0, join
 	PWHILELO R3, ZR, P0.B
 	PCNTP P0.B, P0, R2
 	TBZ $1, R0, join
 	ZBCAX Z0.D, Z0.D, Z1.D, Z1.D
 join:
-	ADR join, R1
+	ADR ·symtbl(SB), R6
+	CMP R5, R6
+	CSET EQ, R1
 	MOVD R1, ret+8(FP)
 	RET
 `
-	ir := translateR31GoModule(t, "r33adr", goSrc, asmSrc, "arm64", triple)
-
-	baRe := regexp.MustCompile(`blockaddress\([^)]+\)`)
-	for _, fn := range []string{"AddrCheck", "AddrJoin", "AddrMultiTier"} {
-		outerBody := extractLLVMFuncBody(t, ir, fn)
-		helpersBody := extractLLVMOutlinedHelperBodies(t, ir, outerBody)
-		matches := baRe.FindAllString(outerBody+"\n"+helpersBody, -1)
-		if len(matches) < 2 {
-			t.Fatalf("@%s expected >=2 blockaddress references across outer+helpers, got %v", fn, matches)
+	ir := translateR31GoModule(t, "r33ok", okGoSrc, okAsmSrc, "arm64", triple)
+	if strings.Contains(ir, "blockaddress(") {
+		t.Fatalf("unexpected blockaddress in ARM64 IR:\n%s", ir)
+	}
+	for _, fn := range []string{"AliasPlain", "AliasSVE"} {
+		body := extractLLVMFuncBody(t, ir, fn)
+		if strings.Contains(body, "_join:") {
+			t.Fatalf("@%s did not merge consecutive labels synonym:/join: into a single LLVM block:\n%s", fn, body)
 		}
-		first := matches[0]
-		for _, m := range matches[1:] {
-			if m != first {
-				t.Fatalf("@%s emitted inconsistent blockaddress constants for the same source label: %q vs %q", fn, first, m)
-			}
+		if !strings.Contains(body, "_synonym:") {
+			t.Fatalf("@%s missing merged synonym block label:\n%s", fn, body)
 		}
 	}
 	verifyLLVMWithTargetLLC(t, ir, triple)
@@ -86,45 +247,42 @@ join:
 
 // TestCrossArchARM64ADRCanonicalEquality verifies under QEMU at -O0 and -O2
 // across cortex-a53, a64fx, and max that:
-//   - AddrCheck returns 1 on BOTH scalar (a=0) and SVE (a=1) paths;
-//   - AddrJoin(0) == AddrJoin(1) (identical non-zero address across paths);
-//   - AddrMultiTier(0) == AddrMultiTier(1) == AddrMultiTier(3) across outer,
-//     +sve carrier, and +sve2 helper.
+//   - Global (SB) symbol ADR / ADRP produces identical, aligned, non-zero
+//     addresses and matching 4KB pages across outer, +sve carrier, and +sve2
+//     helpers;
+//   - Consecutive source labels (synonym: / join:) merged onto a single block
+//     execute identically across scalar and SVE paths;
+//   - EarlyReturn (early.s) returns 36 (scalar), 37 (SVE1), and 38 (SVE2).
 func TestCrossArchARM64ADRCanonicalEquality(t *testing.T) {
 	const triple = "aarch64-unknown-linux-gnu"
-	const goSrc = `package r33adr
+	const goSrc = `package r33ok
 
-func AddrCheck(a uint64) uint64
-func AddrJoin(a uint64) uint64
-func AddrMultiTier(a uint64) uint64
+func SymAddrCheck(a uint64) uint64
+func SymAddrVal(a uint64) uint64
+func SymPageVal(a uint64) uint64
+func AliasSVE(a uint64) uint64
 func EarlyReturn(a uint64) uint64
 `
-	const asmSrc = `TEXT ·AddrCheck(SB),4,$0-16
+	const asmSrc = `DATA ·symtbl+0(SB)/8, $0x0123456789abcdef
+GLOBL ·symtbl(SB), 24, $8
+
+TEXT ·SymAddrCheck(SB),4,$0-16
 	MOVD a+0(FP), R0
 	MOVD $8, R3
-	ADR join, R5
+	ADR ·symtbl(SB), R5
 	CBZ R0, join
 	PWHILELO R3, ZR, P0.B
 	PCNTP P0.B, P0, R2
+	TBZ $1, R0, join
+	ZBCAX Z0.D, Z0.D, Z1.D, Z1.D
 join:
-	ADR join, R6
+	ADR ·symtbl(SB), R6
 	CMP R5, R6
 	CSET EQ, R1
 	MOVD R1, ret+8(FP)
 	RET
 
-TEXT ·AddrJoin(SB),4,$0-16
-	MOVD a+0(FP), R0
-	MOVD $8, R3
-	CBZ R0, join
-	PWHILELO R3, ZR, P0.B
-	PCNTP P0.B, P0, R2
-join:
-	ADR join, R1
-	MOVD R1, ret+8(FP)
-	RET
-
-TEXT ·AddrMultiTier(SB),4,$0-16
+TEXT ·SymAddrVal(SB),4,$0-16
 	MOVD a+0(FP), R0
 	MOVD $8, R3
 	CBZ R0, join
@@ -133,7 +291,38 @@ TEXT ·AddrMultiTier(SB),4,$0-16
 	TBZ $1, R0, join
 	ZBCAX Z0.D, Z0.D, Z1.D, Z1.D
 join:
-	ADR join, R1
+	ADR ·symtbl(SB), R1
+	MOVD R1, ret+8(FP)
+	RET
+
+TEXT ·SymPageVal(SB),4,$0-16
+	MOVD a+0(FP), R0
+	MOVD $8, R3
+	CBZ R0, join
+	PWHILELO R3, ZR, P0.B
+	PCNTP P0.B, P0, R2
+	TBZ $1, R0, join
+	ZBCAX Z0.D, Z0.D, Z1.D, Z1.D
+join:
+	ADRP ·symtbl(SB), R1
+	MOVD R1, ret+8(FP)
+	RET
+
+TEXT ·AliasSVE(SB),4,$0-16
+	MOVD a+0(FP), R0
+	MOVD $8, R3
+	MOVD $10, R1
+	CBZ R0, join
+	TBZ $1, R0, alt
+	PWHILELO R3, ZR, P0.B
+	PCNTP P0.B, P0, R2
+	ADD $20, R2, R1
+	B synonym
+alt:
+	MOVD $20, R1
+synonym:
+join:
+	ADD $5, R1, R1
 	MOVD R1, ret+8(FP)
 	RET
 
@@ -157,7 +346,7 @@ base:
 	MOVD R1, ret+8(FP)
 	RET
 `
-	ir := translateR31GoModule(t, "r33adr", goSrc, asmSrc, "arm64", triple)
+	ir := translateR31GoModule(t, "r33ok", goSrc, asmSrc, "arm64", triple)
 	llc, clang := requireLlcAndClang(t)
 	runner := os.Getenv("PLAN9ASM_TEST_ARM64_QEMU")
 	if runner == "" && (runtime.GOOS != "linux" || runtime.GOARCH != "arm64") {
@@ -179,28 +368,35 @@ base:
 
 	harness := fmt.Sprintf(`
 #include <stdint.h>
-extern uint64_t AddrCheck(uint64_t);
-extern uint64_t AddrJoin(uint64_t);
-extern uint64_t AddrMultiTier(uint64_t);
+extern uint64_t SymAddrCheck(uint64_t);
+extern uint64_t SymAddrVal(uint64_t);
+extern uint64_t SymPageVal(uint64_t);
+extern uint64_t AliasSVE(uint64_t);
 extern uint64_t EarlyReturn(uint64_t);
 
 int main(void) {
-	if (AddrCheck(0) != 1) return 1;
-	uint64_t j0 = AddrJoin(0);
-	if (j0 == 0) return 2;
-	uint64_t m0 = AddrMultiTier(0);
-	if (m0 == 0) return 3;
-	if (EarlyReturn(0) != 36) return 4;
+	if (SymAddrCheck(0) != 1) return 1;
+	uint64_t a0 = SymAddrVal(0);
+	uint64_t p0 = SymPageVal(0);
+	if (a0 == 0 || p0 == 0) return 2;
+	if ((a0 & ~4095ULL) != p0) return 3;
+	if (*(const uint64_t *)a0 != 0x0123456789abcdefULL) return 4;
+	if (AliasSVE(0) != 15) return 5;
+	if (AliasSVE(1) != 25) return 6;
+	if (EarlyReturn(0) != 36) return 7;
 
 	if (%d) {
-		if (AddrCheck(1) != 1) return 10;
-		if (AddrJoin(1) != j0) return 11;
-		if (AddrMultiTier(1) != m0) return 12;
-		if (EarlyReturn(1) != 37) return 13;
+		if (SymAddrCheck(1) != 1) return 10;
+		if (SymAddrVal(1) != a0) return 11;
+		if (SymPageVal(1) != p0) return 12;
+		if (AliasSVE(3) != 33) return 13;
+		if (EarlyReturn(1) != 37) return 14;
 	}
 	if (%d) {
-		if (AddrMultiTier(3) != m0) return 20;
-		if (EarlyReturn(3) != 38) return 21;
+		if (SymAddrCheck(3) != 1) return 20;
+		if (SymAddrVal(3) != a0) return 21;
+		if (SymPageVal(3) != p0) return 22;
+		if (EarlyReturn(3) != 38) return 23;
 	}
 	return 0;
 }

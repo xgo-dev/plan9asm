@@ -69,4 +69,17 @@ func TestBlockLabelTableAndUniqueEntryName(t *testing.T) {
 	if got := tbl.Target("missing"); got != "p9bb_u_missing" {
 		t.Fatalf("missing Target = %q, want p9bb_u_missing", got)
 	}
+	tbl.AddAlias("join", 1)
+	if tbl.Target("join") != tbl.Block(1) {
+		t.Fatalf("AddAlias(join, 1): got %q, want %q", tbl.Target("join"), tbl.Block(1))
+	}
+	// Duplicate or out-of-bounds aliases are ignored safely.
+	tbl.AddAlias("join", 2)
+	tbl.AddAlias("", 1)
+	tbl.AddAlias("oob", 99)
+	var nilTbl *BlockLabelTable
+	nilTbl.AddAlias("x", 0)
+	if tbl.Target("join") != tbl.Block(1) {
+		t.Fatalf("duplicate AddAlias overwrote join: got %q, want %q", tbl.Target("join"), tbl.Block(1))
+	}
 }
