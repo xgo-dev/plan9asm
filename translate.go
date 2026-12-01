@@ -322,10 +322,15 @@ func emitExternSBGlobals(b *strings.Builder, file *File, resolve func(string) st
 		for _, ins := range fn.Instrs {
 			opName := strings.ToUpper(string(ins.Op))
 			for _, arg := range ins.Args {
-				if arg.Kind != OpSym {
+				var s string
+				switch {
+				case arg.Kind == OpSym:
+					s = strings.TrimSpace(arg.Sym)
+				case arg.Kind == OpMem && arg.Mem.Sym != "":
+					s = strings.TrimSpace(arg.Mem.Sym)
+				default:
 					continue
 				}
-				s := strings.TrimSpace(arg.Sym)
 				base, off, ok := asm.ParseSBRef(s)
 				if !ok || base == "" {
 					continue

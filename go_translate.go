@@ -747,11 +747,16 @@ func collectValidatedImportedGlobals(pkg GoPackage, file *File, resolve func(str
 				continue
 			}
 			for _, arg := range ins.Args {
-				if arg.Kind != OpSym {
+				var s string
+				switch arg.Kind {
+				case OpSym:
+					s = strings.TrimSpace(arg.Sym)
+				case OpMem:
+					s = strings.TrimSpace(arg.Mem.Sym)
+				default:
 					continue
 				}
-				s := strings.TrimSpace(arg.Sym)
-				if strings.HasPrefix(s, "$") || !strings.HasSuffix(s, "(SB)") {
+				if s == "" || strings.HasPrefix(s, "$") || !strings.HasSuffix(s, "(SB)") {
 					continue
 				}
 				base, _, ok := asm.ParseSBRef(s)

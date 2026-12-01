@@ -362,11 +362,9 @@ func ParseImm(s string) (int64, bool) {
 	if v == "" {
 		return 0, false
 	}
-	// Plan 9 character literal immediates such as $'a', $'\n', $'\x7f', $','.
-	if len(v) >= 3 && v[0] == '\'' && v[len(v)-1] == '\'' {
-		if r, _, tail, err := strconv.UnquoteChar(v[1:len(v)-1], '\''); err == nil && tail == "" {
-			return int64(r), true
-		}
+	// Plan 9 character literal immediates such as $'a', $'\n', $'\x7f', $',', $'·'.
+	if r, ok := evalAsmCharLiteral(v); ok {
+		return int64(r), true
 	}
 	// Plan9 constants are typically decimal or hex. Accept 0x too.
 	n, err := strconv.ParseInt(v, 0, 64)
@@ -412,20 +410,6 @@ func IsSymbolicImmPlaceholder(s string) bool {
 	}
 	inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(expr, "("), ")"))
 	return strings.ContainsAny(inner, "+-*/%<>&|^ \t")
-}
-
-func ParseImmExpr(v string) (uint64, bool) {
-	// Plan9 asm frequently uses C-style unary "~" for bitwise-not in immediates.
-	// Go expressions use "^", so normalize before parsing.
-	exprText := strings.ReplaceAll(strings.TrimSpace(v), "~", "^")
-	if exprText == "" {
-		return 0, false
-	}
-	expr, err := parser.ParseExpr(exprText)
-	if err != nil {
-		return 0, false
-	}
-	return evalImmExpr(expr)
 }
 
 func ParseImmFloatExpr(v string) (float64, bool) {
@@ -503,94 +487,6 @@ func evalFloatExpr(e ast.Expr) (float64, bool) {
 	}
 }
 
-func evalImmExpr(e ast.Expr) (uint64, bool) {
-	switch x := e.(type) {
-	case *ast.ParenExpr:
-		return evalImmExpr(x.X)
-	case *ast.BasicLit:
-		if x.Kind == token.CHAR && len(x.Value) >= 3 && x.Value[0] == '\'' && x.Value[len(x.Value)-1] == '\'' {
-			if r, _, tail, err := strconv.UnquoteChar(x.Value[1:len(x.Value)-1], '\''); err == nil && tail == "" {
-				return uint64(r), true
-			}
-		}
-		if x.Kind != token.INT {
-			return 0, false
-		}
-		if u, err := strconv.ParseUint(x.Value, 0, 64); err == nil {
-			return u, true
-		}
-		n, err := strconv.ParseInt(x.Value, 0, 64)
-		if err != nil {
-			return 0, false
-		}
-		return uint64(n), true
-	case *ast.UnaryExpr:
-		v, ok := evalImmExpr(x.X)
-		if !ok {
-			return 0, false
-		}
-		switch x.Op {
-		case token.ADD:
-			return v, true
-		case token.SUB:
-			return uint64(0) - v, true
-		case token.XOR:
-			return ^v, true
-		default:
-			return 0, false
-		}
-	case *ast.BinaryExpr:
-		lv, ok := evalImmExpr(x.X)
-		if !ok {
-			return 0, false
-		}
-		rv, ok := evalImmExpr(x.Y)
-		if !ok {
-			return 0, false
-		}
-		switch x.Op {
-		case token.ADD:
-			return lv + rv, true
-		case token.SUB:
-			return lv - rv, true
-		case token.MUL:
-			return lv * rv, true
-		case token.QUO:
-			if rv == 0 {
-				return 0, false
-			}
-			return lv / rv, true
-		case token.REM:
-			if rv == 0 {
-				return 0, false
-			}
-			return lv % rv, true
-		case token.SHL:
-			if rv >= 64 {
-				return 0, true
-			}
-			return lv << rv, true
-		case token.SHR:
-			if rv >= 64 {
-				return 0, true
-			}
-			return lv >> rv, true
-		case token.AND:
-			return lv & rv, true
-		case token.OR:
-			return lv | rv, true
-		case token.XOR:
-			return lv ^ rv, true
-		case token.AND_NOT:
-			return lv &^ rv, true
-		default:
-			return 0, false
-		}
-	default:
-		return 0, false
-	}
-}
-
 func ParseFP(s string) (name string, off int64, ok bool) {
 	// Supports name+off(FP) and name+(expr)(FP), e.g. a_Hi+(8+8)(FP).
 	s = strings.TrimSpace(s)
@@ -600,8 +496,21 @@ func ParseFP(s string) (name string, off int64, ok bool) {
 	base := strings.TrimSuffix(s, "(FP)")
 	plus := -1
 	depth := 0
+	inChar := false
 	for i := 0; i < len(base); i++ {
+		if inChar {
+			if base[i] == '\\' && i+1 < len(base) {
+				i++
+				continue
+			}
+			if base[i] == '\'' {
+				inChar = false
+			}
+			continue
+		}
 		switch base[i] {
+		case '\'':
+			inChar = true
 		case '(':
 			depth++
 		case ')':
@@ -1009,6 +918,32 @@ func ParseSym(s string) (string, bool) {
 	return s, true
 }
 
+// indexSBRegister finds the byte offset of an ASCII "(SB)" (case-insensitive)
+// outside single-quoted character literals without altering UTF-8 byte lengths.
+func indexSBRegister(s string) int {
+	inChar := false
+	for i := 0; i < len(s); i++ {
+		if inChar {
+			if s[i] == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if s[i] == '\'' {
+				inChar = false
+			}
+			continue
+		}
+		if s[i] == '\'' {
+			inChar = true
+			continue
+		}
+		if i+4 <= len(s) && s[i] == '(' && (s[i+1] == 'S' || s[i+1] == 's') && (s[i+2] == 'B' || s[i+2] == 'b') && s[i+3] == ')' {
+			return i
+		}
+	}
+	return -1
+}
+
 func ParseMem(s string) (MemRef, bool) {
 	// Very small subset:
 	//   off(base)
@@ -1072,12 +1007,16 @@ func ParseMem(s string) (MemRef, bool) {
 
 	// Go's x86 assembler permits a static-base symbol (including constant-
 	// expression offsets such as sym+(4+4)(SB)) followed by a scaled register
-	// index, e.g. masks<>+(4+4)(SB)(BX*8). Match (SB) before scanning for the
-	// first '(' so parenthesized offset expressions do not split early.
-	if sbIdx := strings.Index(strings.ToUpper(s), "(SB)"); sbIdx > 0 {
+	// index, e.g. masks<>+(4+4)(SB)(BX*8). Scan ASCII "(SB)" directly on the
+	// original UTF-8 bytes so runes whose Unicode case-folding changes byte
+	// length (e.g. U+017F 'ſ' -> 'S') never shift slice indices.
+	if sbIdx := indexSBRegister(s); sbIdx > 0 {
 		sbOffPart := strings.TrimSpace(s[:sbIdx])
 		sbRest := strings.TrimSpace(s[sbIdx+4:])
-		if sbOffPart != "" && sbRest != "" {
+		if sbRest == "" {
+			return MemRef{}, false
+		}
+		if sbOffPart != "" {
 			if !strings.HasPrefix(sbRest, "(") || !strings.HasSuffix(sbRest, ")") {
 				return MemRef{}, false
 			}
@@ -1090,37 +1029,92 @@ func ParseMem(s string) (MemRef, bool) {
 		}
 	}
 
+	indexOpenParen := func(str string) int {
+		inC := false
+		for k := 0; k < len(str); k++ {
+			if inC {
+				if str[k] == '\\' && k+1 < len(str) {
+					k++
+					continue
+				}
+				if str[k] == '\'' {
+					inC = false
+				}
+				continue
+			}
+			if str[k] == '\'' {
+				inC = true
+				continue
+			}
+			if str[k] == '(' {
+				return k
+			}
+		}
+		return -1
+	}
 	offPart := ""
-	i := strings.IndexByte(s, '(')
+	i := indexOpenParen(s)
 	if i < 0 {
 		return MemRef{}, false
+	}
+	findBalancedParen := func(str string) int {
+		depth := 0
+		inC := false
+		for k := 0; k < len(str); k++ {
+			if inC {
+				if str[k] == '\\' && k+1 < len(str) {
+					k++
+					continue
+				}
+				if str[k] == '\'' {
+					inC = false
+				}
+				continue
+			}
+			switch str[k] {
+			case '\'':
+				inC = true
+			case '(':
+				depth++
+			case ')':
+				depth--
+				if depth == 0 {
+					return k
+				}
+			}
+		}
+		return -1
 	}
 	offPart = strings.TrimSpace(s[:i])
 	rest := s[i:]
 	if !strings.HasPrefix(rest, "(") {
 		return MemRef{}, false
 	}
-	depth := 0
-	j := -1
-	for k := 0; k < len(rest); k++ {
-		switch rest[k] {
-		case '(':
-			depth++
-		case ')':
-			depth--
-			if depth == 0 {
-				j = k
-			}
-		}
-		if j >= 0 {
-			break
-		}
-	}
+	j := findBalancedParen(rest)
 	if j < 0 {
 		return MemRef{}, false
 	}
 	baseStr := strings.TrimSpace(rest[1:j])
 	rest = strings.TrimSpace(rest[j+1:])
+	// Handle displacement expressions that contain parenthesized subexpressions
+	// before the base register, e.g. 4+(4+4)(AX), (4+4)+2(AX), or local+(4+4)(SP).
+	for {
+		if _, ok := ParseReg(baseStr); ok {
+			break
+		}
+		nextOpen := indexOpenParen(rest)
+		if nextOpen < 0 || (offPart == "" && nextOpen == 0) {
+			break
+		}
+		afterOpen := rest[nextOpen:]
+		j2 := findBalancedParen(afterOpen)
+		if j2 < 0 {
+			break
+		}
+		offPart = strings.TrimSpace(offPart + "(" + baseStr + ")" + rest[:nextOpen])
+		baseStr = strings.TrimSpace(afterOpen[1:j2])
+		rest = strings.TrimSpace(afterOpen[j2+1:])
+	}
 	isZVector := func(r Reg) bool {
 		return strings.HasPrefix(string(r), "Z") && strings.Contains(string(r), ".")
 	}

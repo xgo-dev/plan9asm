@@ -289,12 +289,12 @@ func parseTEXTFrame(parts []string) (frameSize, argSize int64, err error) {
 
 func ParseDATAStmt(arch Arch, rest string) (DataStmt, error) {
 	// DATA sym+off(SB)/width, $value
-	lhs, rhs, ok := strings.Cut(rest, ",")
-	if !ok {
+	comma := indexTopLevelComma(rest)
+	if comma < 0 {
 		return DataStmt{}, fmt.Errorf("invalid DATA: %q", "DATA "+rest)
 	}
-	lhs = strings.TrimSpace(lhs)
-	rhs = strings.TrimSpace(rhs)
+	lhs := strings.TrimSpace(rest[:comma])
+	rhs := strings.TrimSpace(rest[comma+1:])
 	if lhs == "" || rhs == "" {
 		return DataStmt{}, fmt.Errorf("invalid DATA: %q", "DATA "+rest)
 	}
@@ -418,60 +418,162 @@ func parseGLOBLStmt(rest string) (GloblStmt, error) {
 	return GloblStmt{}, fmt.Errorf("GLOBL invalid size %q: %q", sizePart, "GLOBL "+rest)
 }
 
+// splitSymOffset separates a Plan 9 symbol prefix from a trailing constant
+// offset expression (+expr / -expr) while respecting single-quoted character
+// literals, parentheses, angle-bracket suffixes (<>, <ABI0>), and package
+// paths before a top-level middle dot (·).
+func splitSymOffset(s string) (base string, off int64, hasOff bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", 0, false
+	}
+	const midDot = "·"
+	lastDot := -1
+	inChar := false
+	paren := 0
+	for i := 0; i < len(s); i++ {
+		if inChar {
+			if s[i] == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if s[i] == '\'' {
+				inChar = false
+			}
+			continue
+		}
+		switch s[i] {
+		case '\'':
+			inChar = true
+		case '(':
+			paren++
+		case ')':
+			if paren > 0 {
+				paren--
+			}
+		default:
+			if paren == 0 && strings.HasPrefix(s[i:], midDot) {
+				lastDot = i + len(midDot)
+				i += len(midDot) - 1
+			}
+		}
+	}
+
+	nameAt := 0
+	if lastDot >= 0 {
+		nameAt = lastDot
+	}
+	inChar = false
+	paren = 0
+	angle := 0
+	for i := nameAt; i < len(s); i++ {
+		if inChar {
+			if s[i] == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if s[i] == '\'' {
+				inChar = false
+			}
+			continue
+		}
+		switch s[i] {
+		case '\'':
+			inChar = true
+		case '(':
+			paren++
+		case ')':
+			if paren > 0 {
+				paren--
+			}
+		case '<':
+			if paren == 0 {
+				angle++
+			}
+		case '>':
+			if paren == 0 && angle > 0 {
+				angle--
+			}
+		case '+', '-':
+			if paren != 0 || angle != 0 {
+				continue
+			}
+			candBase := strings.TrimSpace(s[:i])
+			if candBase == "" || candBase == "$" {
+				continue
+			}
+			if delta, ok := ParseImmExpr(s[i:]); ok {
+				return candBase, int64(delta), true
+			}
+		}
+	}
+	return s, 0, false
+}
+
 // ParseDataSymbol separates a package-qualified symbol and its assembler addend.
 func ParseDataSymbol(s string) (string, int64, error) {
 	s = strings.TrimSpace(s)
-	// Operators in a package path precede the assembler symbol separator.
-	nameAt := strings.LastIndex(s, "·")
-	if nameAt >= 0 {
-		nameAt += len("·")
-	} else {
-		nameAt = strings.LastIndexByte(s, '/') + 1
+	if base, off, ok := splitSymOffset(s); ok {
+		return base, off, nil
+	}
+	// Detect unresolved symbolic offsets after the symbol name (e.g.
+	// sym+UNKNOWN or pkg/a-b·sym+UNKNOWN) without mistaking '/' inside an
+	// offset expression or '-' inside a package path for the split point.
+	const midDot = "·"
+	nameAt := 0
+	inChar := false
+	paren := 0
+	for i := 0; i < len(s); i++ {
+		if inChar {
+			if s[i] == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if s[i] == '\'' {
+				inChar = false
+			}
+			continue
+		}
+		switch s[i] {
+		case '\'':
+			inChar = true
+		case '(':
+			paren++
+		case ')':
+			if paren > 0 {
+				paren--
+			}
+		default:
+			if paren == 0 && strings.HasPrefix(s[i:], midDot) {
+				nameAt = i + len(midDot)
+				i += len(midDot) - 1
+			}
+		}
+	}
+	if nameAt == 0 {
+		for i := 0; i < len(s); i++ {
+			ch := s[i]
+			if ch == '+' || ch == '-' || ch == '\'' || ch == '(' || ch == '<' {
+				break
+			}
+			if ch == '/' {
+				nameAt = i + 1
+			}
+		}
 	}
 	if i := strings.IndexAny(s[nameAt:], "+-"); i >= 0 {
-		i += nameAt
-		base := strings.TrimSpace(s[:i])
-		if delta, ok := ParseImmExpr(s[i:]); base != "" && ok {
-			return base, int64(delta), nil
-		}
+		base := strings.TrimSpace(s[:nameAt+i])
 		return base, 0, fmt.Errorf("unresolved DATA address %q: %w", s, ErrProbeNeedsContext)
 	}
 	return s, 0, nil
 }
 
 func SplitSymPlusOff(s string) (sym string, off int64) {
-	// Parse symbol + constant-expression addend forms such as:
-	//   name+0
-	//   name-8
-	//   ·symtbl+4*2
-	//   ·symtbl+(4+4)
-	//   pkg/with-dash·sym-(2*4)
-	// If no constant-expression addend parses after the symbol prefix, treat
-	// the entire string as a symbol name.
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return "", 0
+	base, off, ok := splitSymOffset(s)
+	if ok {
+		return base, off
 	}
-	// Operators inside a package path precede the assembler symbol separator.
-	nameAt := strings.LastIndex(s, "·")
-	if nameAt >= 0 {
-		nameAt += len("·")
-	} else {
-		nameAt = strings.LastIndexByte(s, '/') + 1
-	}
-	for idx := nameAt; idx < len(s); idx++ {
-		if s[idx] != '+' && s[idx] != '-' {
-			continue
-		}
-		base := strings.TrimSpace(s[:idx])
-		if base == "" || base == "$" {
-			continue
-		}
-		if delta, ok := ParseImmExpr(s[idx:]); ok {
-			return base, int64(delta)
-		}
-	}
-	return s, 0
+	return strings.TrimSpace(s), 0
 }
 
 func parseInt(s string) (int64, error) {
@@ -744,11 +846,87 @@ func SplitOpcode(stmt string) (op, rest string) {
 	return strings.TrimSpace(stmt[:opEnd]), strings.TrimSpace(stmt[opEnd:])
 }
 
-func SplitSemicolons(line string) []string {
-	parts := strings.Split(line, ";")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		out = append(out, strings.TrimSpace(p))
+func indexTopLevelComma(s string) int {
+	par := 0
+	inSingle := false
+	inDouble := false
+	for i := 0; i < len(s); i++ {
+		if inSingle {
+			if s[i] == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if s[i] == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		if inDouble {
+			if s[i] == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if s[i] == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		switch s[i] {
+		case '\'':
+			inSingle = true
+		case '"':
+			inDouble = true
+		case '(':
+			par++
+		case ')':
+			if par > 0 {
+				par--
+			}
+		case ',':
+			if par == 0 {
+				return i
+			}
+		}
 	}
+	return -1
+}
+
+func SplitSemicolons(line string) []string {
+	var out []string
+	start := 0
+	inSingle := false
+	inDouble := false
+	for i := 0; i < len(line); i++ {
+		if inSingle {
+			if line[i] == '\\' && i+1 < len(line) {
+				i++
+				continue
+			}
+			if line[i] == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		if inDouble {
+			if line[i] == '\\' && i+1 < len(line) {
+				i++
+				continue
+			}
+			if line[i] == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		switch line[i] {
+		case '\'':
+			inSingle = true
+		case '"':
+			inDouble = true
+		case ';':
+			out = append(out, strings.TrimSpace(line[start:i]))
+			start = i + 1
+		}
+	}
+	out = append(out, strings.TrimSpace(line[start:]))
 	return out
 }

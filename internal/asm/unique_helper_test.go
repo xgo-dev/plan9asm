@@ -1,6 +1,7 @@
 package asm
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -101,6 +102,19 @@ func TestSplitSymPlusOffAndSBExprOffsets(t *testing.T) {
 		{"$·symtbl+(1<<12)", "$·symtbl", 4096},
 		{"$·symtbl+(4 + 4)", "$·symtbl", 8},
 		{"$sym<>+(4+4)", "$sym<>", 8},
+		{"$symtbl<>+(16/2)", "$symtbl<>", 8},
+		{"$symtbl<>+16/2", "$symtbl<>", 8},
+		{"$symtbl+(16/2)", "$symtbl", 8},
+		{"$symtbl<>+'/'", "$symtbl<>", 47},
+		{"$·symtbl+'·'", "$·symtbl", 46},
+		{"$·symtbl+'~'", "$·symtbl", 126},
+		{"$·symtbl+','", "$·symtbl", 44},
+		{"$·symtbl+';'", "$·symtbl", 59},
+		{"$·symtbl+'('", "$·symtbl", 40},
+		{`$·symtbl+'\''`, "$·symtbl", 39},
+		{"$·symtbl+(64>>1*2)", "$·symtbl", 16},
+		{"$·symtbl+(64>>1>>2)", "$·symtbl", 64},
+		{"$·symtbl+((64>>1)*2)", "$·symtbl", 64},
 		{"github.com/foo-bar/pkg·symtbl+(4+4)", "github.com/foo-bar/pkg·symtbl", 8},
 		{"github.com/foo-bar/pkg·symtbl", "github.com/foo-bar/pkg·symtbl", 0},
 		{"foo-bar+4*2", "foo-bar", 8},
@@ -123,10 +137,174 @@ func TestSplitSymPlusOffAndSBExprOffsets(t *testing.T) {
 	if !ok || mem.Sym != "masks<>+(4+4)(SB)" || mem.Index != "BX" || mem.Scale != 8 {
 		t.Fatalf("ParseMem(indexed SB expr) = (%+v, %v)", mem, ok)
 	}
+	for _, tc := range []struct {
+		in      string
+		wantSym string
+		wantIdx Reg
+		wantSc  int64
+	}{
+		{"·ſmask+8(SB)(BX*8)", "·ſmask+8(SB)", BX, 8},
+		{"·ſmask+(4+4)(SB)(BX*8)", "·ſmask+(4+4)(SB)", BX, 8},
+		{"mask<>+(16/2)(SB)(BX*8)", "mask<>+(16/2)(SB)", BX, 8},
+		{"·mask+(64>>1*2)(SB)(BX*8)", "·mask+(64>>1*2)(SB)", BX, 8},
+		{"·mask+'('(SB)(BX*8)", "·mask+'('(SB)", BX, 8},
+		{`·mask+'\''(SB)(BX*8)`, `·mask+'\''(SB)`, BX, 8},
+	} {
+		got, ok := ParseMem(tc.in)
+		if !ok || got.Sym != tc.wantSym || got.Index != tc.wantIdx || got.Scale != tc.wantSc {
+			t.Fatalf("ParseMem(%q) = (%+v, %v), want Sym=%q Index=%q Scale=%d", tc.in, got, ok, tc.wantSym, tc.wantIdx, tc.wantSc)
+		}
+	}
+	if _, ok := ParseMem("·ſmask+(4+4)(SB)"); ok {
+		t.Fatal("ParseMem unexpectedly accepted non-indexed SB operand")
+	}
 	if _, ok := ParseMem("masks<>(SB)(BAD)"); ok {
 		t.Fatal("ParseMem unexpectedly accepted invalid indexed SB suffix")
 	}
 	if _, ok := ParseMem("masks<>(SB)extra"); ok {
 		t.Fatal("ParseMem unexpectedly accepted non-parenthesized SB suffix")
+	}
+	for _, tc := range []struct {
+		in       string
+		wantBase Reg
+		wantOff  int64
+	}{
+		{"4+(4+4)(AX)", AX, 12},
+		{"(4+4)+2(AX)", AX, 10},
+		{"local+(4+4)(SP)", SP, 8},
+		{"'('(AX)", AX, 40},
+		{`'\''(AX)`, AX, 39},
+		{`(4+'\'')(AX)`, AX, 43},
+	} {
+		got, ok := ParseMem(tc.in)
+		if !ok || got.Base != tc.wantBase || got.Off != tc.wantOff {
+			t.Fatalf("ParseMem(%q) = (%+v, %v), want Base=%q Off=%d", tc.in, got, ok, tc.wantBase, tc.wantOff)
+		}
+	}
+	if name, off, ok := ParseFP("a+(64>>1*2-8)(FP)"); !ok || name != "a" || off != 8 {
+		t.Fatalf("ParseFP(rsh expr) = (%q, %d, %v), want (a, 8, true)", name, off, ok)
+	}
+	if name, off, ok := ParseFP(`a+'\''(FP)`); !ok || name != "a" || off != '\'' {
+		t.Fatalf("ParseFP(escaped quote) = (%q, %d, %v), want (a, 39, true)", name, off, ok)
+	}
+	if name, off, ok := ParseFP("a+'+'(FP)"); !ok || name != "a" || off != '+' {
+		t.Fatalf("ParseFP(char '+') = (%q, %d, %v), want (a, 43, true)", name, off, ok)
+	}
+}
+
+func TestCmdAsmImmExprPrecedenceAndLiterals(t *testing.T) {
+	for _, tc := range []struct {
+		expr string
+		want uint64
+	}{
+		{"64>>1*2", 16},
+		{"64>>1>>2", 64},
+		{"((64>>1)*2)", 64},
+		{"64>>1<<2", 4},
+		{"64>>1+2", 34},
+		{"1<<2+3", 7},
+		{"(1<<2)*3", 12},
+		{"-(8/2)", ^uint64(3)},
+		{"~0", ^uint64(0)},
+		{"~'~'", ^uint64('~')},
+		{"'~'", 126},
+		{"'/'", 47},
+		{"'·'", 46},
+		{"'∕'", 47},
+		{`'\u00b7'`, 0x00b7},
+		{"','", 44},
+		{"';'", 59},
+		{"'('", 40},
+		{"7&^3", 4},
+		{"1<<65", 0},
+		{"8>>65", 0},
+	} {
+		got, ok := ParseImmExpr(tc.expr)
+		if !ok || got != tc.want {
+			t.Fatalf("ParseImmExpr(%q) = (%d, %v), want (%d, true)", tc.expr, got, ok, tc.want)
+		}
+	}
+
+	for _, bad := range []string{
+		"",
+		"1<<2*3",
+		"1<<4>>1",
+		"-8/2",
+		"(-8)/2",
+		"(-8)%2",
+		"(-8)>>1",
+		"1<<(-1)",
+		"8>>(-1)",
+		"8/0",
+		"8%0",
+		"(1+2",
+		"'ab'",
+		"0xffffffffffffffff1",
+		"1 + 'unterminated",
+	} {
+		if got, ok := ParseImmExpr(bad); ok {
+			t.Fatalf("ParseImmExpr(%q) = (%d, true), want failure", bad, got)
+		}
+	}
+
+	for _, tc := range []struct {
+		raw  string
+		want int64
+	}{
+		{"$'~'", 126},
+		{"$'·'", 46},
+		{"$'∕'", 47},
+		{"$(64>>1*2)", 16},
+		{"$(64>>1>>2)", 64},
+	} {
+		got, ok := ParseImm(tc.raw)
+		if !ok || got != tc.want {
+			t.Fatalf("ParseImm(%q) = (%d, %v), want (%d, true)", tc.raw, got, ok, tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		in   string
+		base string
+		off  int64
+	}{
+		{"symtbl<>+(16/2)", "symtbl<>", 8},
+		{"symtbl<>+16/2", "symtbl<>", 8},
+		{"symtbl+(16/2)", "symtbl", 8},
+		{"symtbl<>+'/'", "symtbl<>", 47},
+		{"·symtbl+'·'", "·symtbl", 46},
+		{"·symtbl+'~'", "·symtbl", 126},
+	} {
+		base, off, err := ParseDataSymbol(tc.in)
+		if err != nil || base != tc.base || off != tc.off {
+			t.Fatalf("ParseDataSymbol(%q) = (%q, %d, %v), want (%q, %d, nil)", tc.in, base, off, err, tc.base, tc.off)
+		}
+	}
+	for _, bad := range []string{
+		"symtbl<>+UNKNOWN/2",
+		"github.com/foo-bar/pkg·sym+UNKNOWN",
+		`github.com/foo-bar/pkg·sym+(UNKNOWN+'\'')`,
+	} {
+		if _, _, err := ParseDataSymbol(bad); !errors.Is(err, ErrProbeNeedsContext) {
+			t.Fatalf("ParseDataSymbol(%q) err = %v, want ErrProbeNeedsContext", bad, err)
+		}
+	}
+
+	ds, err := ParseDATAStmt(ArchARM64, "·symtbl+','(SB)/8, $1")
+	if err != nil || ds.Sym != "·symtbl" || ds.Off != 44 || ds.Width != 8 || ds.Value != 1 {
+		t.Fatalf("ParseDATAStmt(comma char) = (%+v, %v)", ds, err)
+	}
+	if _, err := ParseDATAStmt(ArchARM64, `·symtbl+'\''(SB)/8, $1`); err != nil {
+		t.Fatalf("ParseDATAStmt(escaped char) err = %v", err)
+	}
+	if _, err := ParseDATAStmt(ArchARM64, `·symtbl+0(SB)/8, $"a\"b,c"`); err != nil {
+		t.Fatalf("ParseDATAStmt(escaped string comma) err = %v", err)
+	}
+	if _, err := ParseDATAStmt(ArchARM64, "·symtbl+0(SB)/8"); err == nil {
+		t.Fatal("ParseDATAStmt(missing comma) unexpectedly succeeded")
+	}
+	stmts := SplitSemicolons(`MOVD $·symtbl+';'(SB), R5; MOVD $·symtbl+'\''(SB), R6; DATA ·s+0(SB)/8, $"a\"b;c"; RET`)
+	if len(stmts) != 4 || stmts[0] != `MOVD $·symtbl+';'(SB), R5` || stmts[1] != `MOVD $·symtbl+'\''(SB), R6` || stmts[2] != `DATA ·s+0(SB)/8, $"a\"b;c"` || stmts[3] != "RET" {
+		t.Fatalf("SplitSemicolons(quoted) = %#v", stmts)
 	}
 }
