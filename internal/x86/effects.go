@@ -3597,7 +3597,7 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 		fpMerging := false
 		if nativeFP && len(ins.Args) >= 3 {
 			mask := ins.Args[len(ins.Args)-2]
-			fpMerging = mask.Kind == asm.OpReg && isAMD64KReg(mask.Reg) && !strings.Contains(string(ins.Op), ".Z")
+			fpMerging = mask.Kind == asm.OpReg && isAMD64KReg(mask.Reg) && !strings.Contains(strings.ToUpper(string(ins.Op)), ".Z")
 		}
 		if op == "SYSCALL" && bsdSyscall {
 			impWrites = append(impWrites, regMaskEffect{reg: asm.DX, mask: wordMask})
@@ -3608,7 +3608,8 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 		hardImplicit := nativeFP || spec.Family == asm.FamilyString ||
 			op == "DIVB" || op == "IDIVB" || op == "DIVW" || op == "IDIVW" ||
 			op == "DIVL" || op == "IDIVL" || op == "DIVQ" || op == "IDIVQ" ||
-			op == "SYSCALL" || op == "XLAT" || op == "LDMXCSR" || op == "VLDMXCSR"
+			op == "SYSCALL" || op == "XLAT" || op == "LDMXCSR" || op == "VLDMXCSR" ||
+			op == "MASKMOVQ" || op == "MASKMOVOU" || op == "VMASKMOVDQU"
 		for _, ir := range impReads {
 			if hardImplicit {
 				if err := checkGPRead(st, ir.reg, ir.mask, ins.Raw); err != nil {
@@ -3646,7 +3647,8 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 		// per-byte initialization, per-bit definedness, and per-byte SP taint masks.
 		n := len(ins.Args)
 		readEnd := n - 1
-		if fpMerging || spec.Effect == asm.EffectReadOnly || spec.Effect == asm.EffectReadWrite ||
+		if fpMerging || (nativeFP && fpOp.Effect == asm.EffectReadWrite) ||
+			spec.Effect == asm.EffectReadOnly || spec.Effect == asm.EffectReadWrite ||
 			spec.Effect == asm.EffectPreserveUpper || (spec.Effect == asm.EffectImplicit && !spec.ThreeOp) {
 			readEnd = n
 		}
@@ -3707,7 +3709,7 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 				if fpEncoding.immediate {
 					sourceIndex = 1
 				}
-				if i == sourceIndex && (fpOp.SubOp == 1 || isX86MemOp(a) && strings.Contains(string(ins.Op), ".BCST")) {
+				if i == sourceIndex && (fpOp.SubOp == 1 || isX86MemOp(a) && strings.Contains(strings.ToUpper(string(ins.Op)), ".BCST")) {
 					argReadBytes = int64(fpOp.LaneBits / 8)
 				} else if a.Kind == asm.OpReg && isAMD64KReg(a.Reg) {
 					argReadBytes = 1
@@ -3777,7 +3779,7 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 			}
 		}
 
-		if goarch == "386" && (op == "SLDTL" || op == "SMSWL" || spec.LLVMOp == "native_state_read" && op == "MOVW") &&
+		if goarch == "386" && (op == "SLDTL" || op == "SMSWL" || op == "STRL" || spec.LLVMOp == "native_state_read" && op == "MOVW") &&
 			n == 1 && ins.Args[0].Kind == asm.OpReg {
 			// Legacy processors may leave the high word undefined.
 			dstValBitDef &= 0xffff
@@ -4376,6 +4378,12 @@ func implicitRegByteEffects(op asm.Op, spec asm.OpSpec, repeated bool, wordMask 
 			[]regMaskEffect{part(asm.AX, 0x0f, true), part(asm.DX, 0x0f, true)}
 	case "CMPXCHG16B":
 		return []regMaskEffect{full(asm.AX), full(asm.DX), full(asm.BX), full(asm.CX)}, []regMaskEffect{full(asm.AX), full(asm.DX)}
+	case "MASKMOVQ", "MASKMOVOU", "VMASKMOVDQU":
+		return []regMaskEffect{full(asm.DI)}, nil
+	case "JCXZ", "JECXZ", "JRCXZ":
+		return []regMaskEffect{full(asm.CX)}, nil
+	case "LOOP", "LOOPEQ", "LOOPNE":
+		return []regMaskEffect{full(asm.CX)}, []regMaskEffect{full(asm.CX)}
 	}
 
 	if spec.Implicit != asm.ImplicitNone {

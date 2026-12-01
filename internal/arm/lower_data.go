@@ -19,7 +19,7 @@ func (c *armCtx) lowerDataWithFlags(op, cond string, postInc, setFlags bool, ins
 			return true, false, fmt.Errorf("arm MOVW expects 2 operands: %q", ins.Raw)
 		}
 		src, dst := ins.Args[0], ins.Args[1]
-		if cond != "" && (armMoveReadsMemory(src) || dst.Kind == asm.OpMem || dst.Kind == asm.OpFP || dst.Kind == asm.OpSym || dst.Kind == asm.OpIdent) {
+		if cond != "" && (armMoveReadsMemory(src) || src.Kind == asm.OpIdent || dst.Kind == asm.OpMem || dst.Kind == asm.OpFP || dst.Kind == asm.OpSym || dst.Kind == asm.OpIdent) {
 			err := c.emitConditionalEffect(cond, func() error {
 				_, _, err := c.lowerDataWithFlags(op, "", postInc, setFlags, ins)
 				return err

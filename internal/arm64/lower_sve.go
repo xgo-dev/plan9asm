@@ -2,6 +2,7 @@ package arm64
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -405,7 +406,7 @@ func (c *arm64Ctx) sveEvalRegName(name string) (string, error) {
 	}
 	v, err := c.loadReg(asm.Reg(name))
 	if err != nil {
-		return "0", nil
+		return "", err
 	}
 	if shift > 0 {
 		sh := c.newTmp()
@@ -534,7 +535,10 @@ func (c *arm64Ctx) sveEvalMemPtr(op asm.Operand, baseScaleBytes int64) (sveMemEv
 				off = k
 			}
 		}
-		base, _ := c.sveEvalRegName(regName)
+		base, err := c.sveEvalRegName(regName)
+		if err != nil {
+			return sveMemEval{}, err
+		}
 		addr := base
 		if hasVL && vlMult != 0 {
 			scaled := c.sveScaledVLBytes(vlMult, baseScaleBytes)
@@ -558,7 +562,11 @@ func (c *arm64Ctx) sveEvalMemPtr(op asm.Operand, baseScaleBytes int64) (sveMemEv
 			isVecBase := true
 			if mem.Index != "" {
 				isVecBase = false
-				bVal, _ = c.sveEvalRegName(string(mem.Index))
+				var err error
+				bVal, err = c.sveEvalRegName(string(mem.Index))
+				if err != nil {
+					return sveMemEval{}, err
+				}
 			}
 			if mem.Off != 0 {
 				ad := c.newTmp()
@@ -590,7 +598,11 @@ func (c *arm64Ctx) sveEvalMemPtr(op asm.Operand, baseScaleBytes int64) (sveMemEv
 		if zi, zlb, zext, zshift, ok := arm64ParseZRegMod(string(mem.Index)); ok {
 			bVal := "0"
 			if mem.Base != "" {
-				bVal, _ = c.sveEvalRegName(string(mem.Base))
+				var err error
+				bVal, err = c.sveEvalRegName(string(mem.Base))
+				if err != nil {
+					return sveMemEval{}, err
+				}
 			}
 			if mem.Off != 0 {
 				ad := c.newTmp()
@@ -623,7 +635,11 @@ func (c *arm64Ctx) sveEvalMemPtr(op asm.Operand, baseScaleBytes int64) (sveMemEv
 		if mult, ok := sveParseVLMult(baseStr); ok {
 			baseVal := "0"
 			if idxStr != "" {
-				baseVal, _ = c.sveEvalRegName(idxStr)
+				var err error
+				baseVal, err = c.sveEvalRegName(idxStr)
+				if err != nil {
+					return sveMemEval{}, err
+				}
 			}
 			addr = baseVal
 			if mult != 0 {
@@ -634,10 +650,17 @@ func (c *arm64Ctx) sveEvalMemPtr(op asm.Operand, baseScaleBytes int64) (sveMemEv
 			}
 		} else {
 			if baseStr != "" {
-				addr, _ = c.sveEvalRegName(baseStr)
+				var err error
+				addr, err = c.sveEvalRegName(baseStr)
+				if err != nil {
+					return sveMemEval{}, err
+				}
 			}
 			if idxStr != "" {
-				iv, _ := c.sveEvalRegName(idxStr)
+				iv, err := c.sveEvalRegName(idxStr)
+				if err != nil {
+					return sveMemEval{}, err
+				}
 				switch mem.IndexExt {
 				case asm.ExtendUXTW:
 					t32, z64 := c.newTmp(), c.newTmp()
@@ -781,8 +804,16 @@ func (c *arm64Ctx) lowerARM64SVEPred(op asm.Op, ins asm.Instr) error {
 				return c.lowerSVECountTrue(ins, index, suffix)
 			}
 		}
-		if len(ins.Args) < 1 {
-			return fmt.Errorf("arm64 PPTRUE expects Pd: %q", ins.Raw)
+		if len(ins.Args) < 1 || len(ins.Args) > 2 {
+			return fmt.Errorf("arm64 PPTRUE expects [pattern,] Pd: %q", ins.Raw)
+		}
+		pat := int32(31) // ALL
+		if len(ins.Args) == 2 {
+			var ok bool
+			pat, ok = sveParsePTruePattern(ins.Args[0])
+			if !ok {
+				return fmt.Errorf("arm64 PPTRUE unsupported pattern %q: %q", arm64OpText(ins.Args[0]), ins.Raw)
+			}
 		}
 		pi, lb, _, ok := arm64ParsePReg(arm64OpText(ins.Args[len(ins.Args)-1]))
 		if !ok {
@@ -792,7 +823,14 @@ func (c *arm64Ctx) lowerARM64SVEPred(op asm.Op, ins asm.Instr) error {
 			lb = 8
 		}
 		baseLanes := 128 / lb
-		p := c.sveAllTruePred(baseLanes)
+		var p string
+		if pat == 31 {
+			p = c.sveAllTruePred(baseLanes)
+		} else {
+			t := c.newTmp()
+			fmt.Fprintf(c.b, "  %%%s = call <vscale x %d x i1> @llvm.aarch64.sve.ptrue.nxv%di1(i32 %d)\n", t, baseLanes, baseLanes, pat)
+			p = "%" + t
+		}
 		c.storePIdx(pi, c.sveI1VecToPred(p, baseLanes))
 		return nil
 
@@ -1016,18 +1054,38 @@ func (c *arm64Ctx) lowerARM64SVEPred(op asm.Op, ins asm.Instr) error {
 		}
 		var srcs []string
 		var gVal string
+		var gMode byte
 		hasG := false
+		predLaneBits := 0
 		for i := 0; i < len(ins.Args)-1; i++ {
-			if pi, _, mode, ok := arm64ParsePReg(arm64OpText(ins.Args[i])); ok {
+			if pi, lb, mode, ok := arm64ParsePReg(arm64OpText(ins.Args[i])); ok {
 				v := c.loadPIdx(pi)
 				if mode != 0 && i == len(ins.Args)-2 {
 					gVal = v
+					gMode = mode
 					hasG = true
 				} else {
 					srcs = append(srcs, v)
+					if lb != 0 && predLaneBits == 0 {
+						predLaneBits = lb
+					}
 				}
 			}
 		}
+		dst := ins.Args[len(ins.Args)-1]
+		dstPi := -1
+		if dst.Kind != asm.OpRegList {
+			if pi, lb, _, ok := arm64ParsePReg(arm64OpText(dst)); ok {
+				dstPi = pi
+				if lb != 0 {
+					predLaneBits = lb
+				}
+			}
+		}
+		if predLaneBits == 0 || predLaneBits == 128 {
+			predLaneBits = 8
+		}
+		predBaseLanes := 128 / predLaneBits
 		s0 := "zeroinitializer"
 		if len(srcs) > 0 {
 			s0 = srcs[0]
@@ -1072,16 +1130,31 @@ func (c *arm64Ctx) lowerARM64SVEPred(op asm.Op, ins asm.Instr) error {
 			fmt.Fprintf(c.b, "  %%%s = or <vscale x 16 x i1> %s, %s\n", t, s0, s1)
 			res = "%" + t
 		case "PREV":
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = call <vscale x 16 x i1> @llvm.aarch64.sve.rev.nxv16i1(<vscale x 16 x i1> %s)\n", t, s0)
-			res = "%" + t
+			if predBaseLanes == 16 {
+				t := c.newTmp()
+				fmt.Fprintf(c.b, "  %%%s = call <vscale x 16 x i1> @llvm.aarch64.sve.rev.nxv16i1(<vscale x 16 x i1> %s)\n", t, s0)
+				res = "%" + t
+			} else {
+				if !c.nativeAArch64 {
+					return fmt.Errorf("%w: arm64 PREV .%c requires a native AArch64 target", asm.ErrProbeNeedsContext, sveLaneLetter(sveIntShape(predLaneBits))-'a'+'A')
+				}
+				lane := sveLaneLetter(sveIntShape(predLaneBits))
+				t := c.newTmp()
+				fmt.Fprintf(c.b, "  %%%s = call <vscale x 16 x i1> asm \"rev $0.%c, $1.%c\", \"=@3Upa,@3Upa\"(<vscale x 16 x i1> %s)\n", t, lane, lane, s0)
+				res = "%" + t
+			}
 		case "PBRKA":
 			pg := allTrue
 			if hasG {
 				pg = gVal
 			}
 			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = call <vscale x 16 x i1> @llvm.aarch64.sve.brka.z(<vscale x 16 x i1> %s, <vscale x 16 x i1> %s)\n", t, pg, s0)
+			if gMode == 'M' && dstPi >= 0 {
+				oldDst := c.loadPIdx(dstPi)
+				fmt.Fprintf(c.b, "  %%%s = call <vscale x 16 x i1> @llvm.aarch64.sve.brka(<vscale x 16 x i1> %s, <vscale x 16 x i1> %s, <vscale x 16 x i1> %s)\n", t, oldDst, pg, s0)
+			} else {
+				fmt.Fprintf(c.b, "  %%%s = call <vscale x 16 x i1> @llvm.aarch64.sve.brka.z(<vscale x 16 x i1> %s, <vscale x 16 x i1> %s)\n", t, pg, s0)
+			}
 			res = "%" + t
 			hasG = false
 		case "PBRKB":
@@ -1090,7 +1163,12 @@ func (c *arm64Ctx) lowerARM64SVEPred(op asm.Op, ins asm.Instr) error {
 				pg = gVal
 			}
 			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = call <vscale x 16 x i1> @llvm.aarch64.sve.brkb.z(<vscale x 16 x i1> %s, <vscale x 16 x i1> %s)\n", t, pg, s0)
+			if gMode == 'M' && dstPi >= 0 {
+				oldDst := c.loadPIdx(dstPi)
+				fmt.Fprintf(c.b, "  %%%s = call <vscale x 16 x i1> @llvm.aarch64.sve.brkb(<vscale x 16 x i1> %s, <vscale x 16 x i1> %s, <vscale x 16 x i1> %s)\n", t, oldDst, pg, s0)
+			} else {
+				fmt.Fprintf(c.b, "  %%%s = call <vscale x 16 x i1> @llvm.aarch64.sve.brkb.z(<vscale x 16 x i1> %s, <vscale x 16 x i1> %s)\n", t, pg, s0)
+			}
 			res = "%" + t
 			hasG = false
 		case "PBRKPA":
@@ -1116,8 +1194,16 @@ func (c *arm64Ctx) lowerARM64SVEPred(op asm.Op, ins asm.Instr) error {
 			if hasG {
 				pg = gVal
 			}
+			// Plan 9 4-op: PBRKN Pdm.B, Pn.B, Pg.Z, Pdm.B -> srcs=[Pdm, Pn]
+			// Plan 9 3-op: PBRKN Pn.B, Pg.Z, Pdm.B        -> srcs=[Pn], dst=Pdm
+			pn, pdm := s0, s1
+			if len(srcs) >= 2 {
+				pn, pdm = s1, s0
+			} else if dstPi >= 0 {
+				pdm = c.loadPIdx(dstPi)
+			}
 			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = call <vscale x 16 x i1> @llvm.aarch64.sve.brkn.z(<vscale x 16 x i1> %s, <vscale x 16 x i1> %s, <vscale x 16 x i1> %s)\n", t, pg, s0, s1)
+			fmt.Fprintf(c.b, "  %%%s = call <vscale x 16 x i1> @llvm.aarch64.sve.brkn.z(<vscale x 16 x i1> %s, <vscale x 16 x i1> %s, <vscale x 16 x i1> %s)\n", t, pg, pn, pdm)
 			res = "%" + t
 			hasG = false
 		case "PPUNPKLO", "PPUNPKHI":
@@ -1130,16 +1216,25 @@ func (c *arm64Ctx) lowerARM64SVEPred(op asm.Op, ins asm.Instr) error {
 			res = c.sveI1VecToPred("%"+t, 8)
 		case "PTRN1", "PTRN2", "PUZP1", "PUZP2", "PZIP1", "PZIP2":
 			fn := strings.ToLower(strings.TrimPrefix(base, "P"))
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = call <vscale x 16 x i1> @llvm.aarch64.sve.%s.nxv16i1(<vscale x 16 x i1> %s, <vscale x 16 x i1> %s)\n", t, fn, s1, s0)
-			res = "%" + t
+			if predBaseLanes == 16 {
+				t := c.newTmp()
+				fmt.Fprintf(c.b, "  %%%s = call <vscale x 16 x i1> @llvm.aarch64.sve.%s.nxv16i1(<vscale x 16 x i1> %s, <vscale x 16 x i1> %s)\n", t, fn, s1, s0)
+				res = "%" + t
+			} else {
+				if !c.nativeAArch64 {
+					return fmt.Errorf("%w: arm64 %s .%c requires a native AArch64 target", asm.ErrProbeNeedsContext, base, sveLaneLetter(sveIntShape(predLaneBits))-'a'+'A')
+				}
+				lane := sveLaneLetter(sveIntShape(predLaneBits))
+				t := c.newTmp()
+				fmt.Fprintf(c.b, "  %%%s = call <vscale x 16 x i1> asm \"%s $0.%c, $1.%c, $2.%c\", \"=@3Upa,@3Upa,@3Upa\"(<vscale x 16 x i1> %s, <vscale x 16 x i1> %s)\n", t, fn, lane, lane, lane, s1, s0)
+				res = "%" + t
+			}
 		}
 		if hasG {
 			a := c.newTmp()
 			fmt.Fprintf(c.b, "  %%%s = and <vscale x 16 x i1> %s, %s\n", a, res, gVal)
 			res = "%" + a
 		}
-		dst := ins.Args[len(ins.Args)-1]
 		if dst.Kind == asm.OpRegList {
 			for _, r := range dst.RegList {
 				if pi, _, _, ok := arm64ParsePReg(string(r)); ok {
@@ -1512,19 +1607,74 @@ func (c *arm64Ctx) lowerARM64SVEMem(op asm.Op, ins asm.Instr) error {
 	return nil
 }
 
+var svePTruePatterns = map[string]int32{
+	"POW2":  0,
+	"VL1":   1,
+	"VL2":   2,
+	"VL3":   3,
+	"VL4":   4,
+	"VL5":   5,
+	"VL6":   6,
+	"VL7":   7,
+	"VL8":   8,
+	"VL16":  9,
+	"VL32":  10,
+	"VL64":  11,
+	"VL128": 12,
+	"VL256": 13,
+	"MUL4":  29,
+	"MUL3":  30,
+	"ALL":   31,
+}
+
+func sveParsePTruePattern(op asm.Operand) (int32, bool) {
+	if op.Kind == asm.OpImm {
+		if op.ImmRaw != "" || op.Imm < 0 || op.Imm > 31 {
+			return 0, false
+		}
+		return int32(op.Imm), true
+	}
+	pat, ok := svePTruePatterns[strings.ToUpper(strings.TrimSpace(arm64OpText(op)))]
+	return pat, ok
+}
+
+func sveFPALUImmediate(op asm.Operand) (float64, bool) {
+	if op.Kind != asm.OpImm || op.ImmRaw != "" {
+		return 0, false
+	}
+	if op.Imm == 0 {
+		return 0, true
+	}
+	if f, ok := sveFloatImmediate(op); ok {
+		return f, true
+	}
+	if op.Imm == 1 {
+		return 1, true
+	}
+	if op.Imm == 2 {
+		return 2, true
+	}
+	return 0, false
+}
+
 // 5. Scalable SVE Vector Compare -> Predicate.
 func (c *arm64Ctx) lowerARM64SVECmp(op asm.Op, ins asm.Instr) error {
 	if len(ins.Args) < 3 {
 		return fmt.Errorf("arm64 %s expects >=3 operands: %q", op, ins.Raw)
 	}
 	name := string(op)
-	dstIdx, _, _, ok := arm64ParsePReg(arm64OpText(ins.Args[len(ins.Args)-1]))
+	isFP := strings.HasPrefix(name, "ZF")
+	if isFP && c.explicitFPEnvironment {
+		return fmt.Errorf("%w: arm64 %s with explicit FPCR/FPSR access requires ordered floating-point effects", asm.ErrProbeNeedsContext, name)
+	}
+	dstIdx, dstLB, _, ok := arm64ParsePReg(arm64OpText(ins.Args[len(ins.Args)-1]))
 	if !ok {
 		return fmt.Errorf("arm64 %s expects P dst: %q", name, ins.Raw)
 	}
-	laneBits := 32
+	laneBits := dstLB
 	gIdx := -1
 	var vecSrcs []string
+	var srcLBs []int
 	var immVal int64
 	hasImm := false
 	for _, a := range ins.Args[:len(ins.Args)-1] {
@@ -1535,33 +1685,41 @@ func (c *arm64Ctx) lowerARM64SVECmp(op asm.Op, ins asm.Instr) error {
 		}
 		if pi, lb, _, ok := arm64ParsePReg(arm64OpText(a)); ok {
 			gIdx = pi
-			if lb != 0 {
+			if laneBits == 0 && lb != 0 {
 				laneBits = lb
 			}
 			continue
 		}
 		if zi, lb, _, ok := arm64ParseZReg(arm64OpText(a)); ok {
-			if lb != 0 {
-				laneBits = lb
-			}
 			v, _ := c.loadZIdx(zi)
 			vecSrcs = append(vecSrcs, v)
+			srcLBs = append(srcLBs, lb)
+		}
+	}
+	if laneBits == 0 {
+		if len(srcLBs) > 0 && srcLBs[len(srcLBs)-1] != 0 {
+			laneBits = srcLBs[len(srcLBs)-1]
+		} else {
+			laneBits = 32
 		}
 	}
 	if laneBits == 128 {
 		laneBits = 64
 	}
 	baseLanes := 16 / (laneBits / 8)
-	isFP := strings.HasPrefix(name, "ZF")
-	aRaw := "zeroinitializer"
-	if len(vecSrcs) > 0 {
-		aRaw = vecSrcs[0]
-	}
-	bRaw := aRaw
-	if len(vecSrcs) > 1 {
-		bRaw = vecSrcs[1]
+	// Plan 9 operand order is reversed from ARM assembly:
+	//   Reg-Reg: ZCMPGT Zm, Zn, Pg.Z, Pd  -> compare Zn > Zm (lhs=vecSrcs[1], rhs=vecSrcs[0])
+	//   Reg-Imm: ZCMPGT $imm, Zn, Pg.Z, Pd -> compare Zn > imm (lhs=vecSrcs[0], rhs=imm)
+	lhsRaw := "zeroinitializer"
+	rhsRaw := "zeroinitializer"
+	if !hasImm && len(vecSrcs) > 1 {
+		lhsRaw = vecSrcs[1]
+		rhsRaw = vecSrcs[0]
+	} else if len(vecSrcs) > 0 {
+		lhsRaw = vecSrcs[0]
 	}
 	var cmpVec string
+	widePredApplied := false
 	if isFP {
 		fpElem, mangle := "float", fmt.Sprintf("nxv%df32", baseLanes)
 		if laneBits == 16 {
@@ -1571,12 +1729,12 @@ func (c *arm64Ctx) lowerARM64SVECmp(op asm.Op, ins asm.Instr) error {
 		}
 		fpTy := fmt.Sprintf("<vscale x %d x %s>", baseLanes, fpElem)
 		ab := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast <vscale x 16 x i8> %s to %s\n", ab, aRaw, fpTy)
+		fmt.Fprintf(c.b, "  %%%s = bitcast <vscale x 16 x i8> %s to %s\n", ab, lhsRaw, fpTy)
 		lhs := "%" + ab
 		rhs := "zeroinitializer"
 		if !hasImm && len(vecSrcs) > 1 {
 			bb := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = bitcast <vscale x 16 x i8> %s to %s\n", bb, bRaw, fpTy)
+			fmt.Fprintf(c.b, "  %%%s = bitcast <vscale x 16 x i8> %s to %s\n", bb, rhsRaw, fpTy)
 			rhs = "%" + bb
 		}
 		if name == "ZFACGE" || name == "ZFACGT" {
@@ -1596,24 +1754,65 @@ func (c *arm64Ctx) lowerARM64SVECmp(op asm.Op, ins asm.Instr) error {
 		case strings.Contains(name, "LT"):
 			pred = "olt"
 		case strings.Contains(name, "NE"):
-			pred = "one"
+			pred = "une"
 		case strings.Contains(name, "UO"):
 			pred = "uno"
 		}
 		cmp := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = fcmp %s %s %s, %s\n", cmp, pred, fpTy, lhs, rhs)
 		cmpVec = "%" + cmp
+	} else if !hasImm && len(vecSrcs) == 2 && srcLBs[0] == 64 && laneBits < 64 {
+		// Compare narrow Zn.{B,H,S} against wide Zm.D via SVE wide compare intrinsic.
+		elemTy := fmt.Sprintf("i%d", laneBits)
+		vecTy := fmt.Sprintf("<vscale x %d x %s>", baseLanes, elemTy)
+		ab, bb := c.newTmp(), c.newTmp()
+		fmt.Fprintf(c.b, "  %%%s = bitcast <vscale x 16 x i8> %s to %s\n", ab, lhsRaw, vecTy)
+		fmt.Fprintf(c.b, "  %%%s = bitcast <vscale x 16 x i8> %s to <vscale x 2 x i64>\n", bb, rhsRaw)
+		wideOp := ""
+		switch {
+		case strings.HasSuffix(name, "EQ"):
+			wideOp = "cmpeq"
+		case strings.HasSuffix(name, "NE"):
+			wideOp = "cmpne"
+		case strings.HasSuffix(name, "GE"):
+			wideOp = "cmpge"
+		case strings.HasSuffix(name, "GT"):
+			wideOp = "cmpgt"
+		case strings.HasSuffix(name, "LE"):
+			wideOp = "cmple"
+		case strings.HasSuffix(name, "LT"):
+			wideOp = "cmplt"
+		case strings.HasSuffix(name, "HI"):
+			wideOp = "cmphi"
+		case strings.HasSuffix(name, "HS"):
+			wideOp = "cmphs"
+		case strings.HasSuffix(name, "LO"):
+			wideOp = "cmplo"
+		case strings.HasSuffix(name, "LS"):
+			wideOp = "cmpls"
+		default:
+			return fmt.Errorf("arm64: unsupported SVE wide compare instruction %s", name)
+		}
+		pgLane := c.sveAllTruePred(baseLanes)
+		if gIdx >= 0 {
+			pgLane = c.svePredToI1Vec(gIdx, baseLanes)
+		}
+		cmp := c.newTmp()
+		fmt.Fprintf(c.b, "  %%%s = call <vscale x %d x i1> @llvm.aarch64.sve.%s.wide.nxv%di%d(<vscale x %d x i1> %s, %s %%%s, <vscale x 2 x i64> %%%s)\n",
+			cmp, baseLanes, wideOp, baseLanes, laneBits, baseLanes, pgLane, vecTy, ab, bb)
+		cmpVec = "%" + cmp
+		widePredApplied = true
 	} else {
 		elemTy := fmt.Sprintf("i%d", laneBits)
 		vecTy := fmt.Sprintf("<vscale x %d x %s>", baseLanes, elemTy)
 		ab := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast <vscale x 16 x i8> %s to %s\n", ab, aRaw, vecTy)
+		fmt.Fprintf(c.b, "  %%%s = bitcast <vscale x 16 x i8> %s to %s\n", ab, lhsRaw, vecTy)
 		rhs := "zeroinitializer"
 		if hasImm {
 			rhs = c.sveSplatVal(baseLanes, elemTy, fmt.Sprintf("%d", immVal))
 		} else if len(vecSrcs) > 1 {
 			bb := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = bitcast <vscale x 16 x i8> %s to %s\n", bb, bRaw, vecTy)
+			fmt.Fprintf(c.b, "  %%%s = bitcast <vscale x 16 x i8> %s to %s\n", bb, rhsRaw, vecTy)
 			rhs = "%" + bb
 		}
 		pred := "eq"
@@ -1647,18 +1846,25 @@ func (c *arm64Ctx) lowerARM64SVECmp(op asm.Op, ins asm.Instr) error {
 	pg := c.sveI1VecToPred(c.sveAllTruePred(baseLanes), baseLanes)
 	if gIdx >= 0 {
 		pg = c.sveI1VecToPred(c.svePredToI1Vec(gIdx, baseLanes), baseLanes)
-		an := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = and <vscale x 16 x i1> %s, %s\n", an, res16, pg)
-		res16 = "%" + an
+		if !widePredApplied {
+			an := c.newTmp()
+			fmt.Fprintf(c.b, "  %%%s = and <vscale x 16 x i1> %s, %s\n", an, res16, pg)
+			res16 = "%" + an
+		}
 	}
 	c.storePIdx(dstIdx, res16)
-	c.sveSetPredFlags(pg, res16)
+	if !isFP {
+		c.sveSetPredFlags(pg, res16)
+	}
 	return nil
 }
 
 // 6. Scalable SVE Floating-Point ALU / FMA / Convert.
 func (c *arm64Ctx) lowerARM64SVEFP(op asm.Op, ins asm.Instr) error {
 	name := string(op)
+	if c.explicitFPEnvironment {
+		return fmt.Errorf("%w: arm64 %s with explicit FPCR/FPSR access requires ordered floating-point effects", asm.ErrProbeNeedsContext, name)
+	}
 	if len(ins.Args) < 2 {
 		return fmt.Errorf("arm64 %s expects >=2 operands: %q", name, ins.Raw)
 	}
@@ -1686,7 +1892,18 @@ func (c *arm64Ctx) lowerARM64SVEFP(op asm.Op, ins asm.Instr) error {
 	gIdx := -1
 	var gMode byte
 	var srcs []string
+	hasImm := false
+	var immFloat float64
 	for _, a := range ins.Args[:len(ins.Args)-1] {
+		if a.Kind == asm.OpImm {
+			f, ok := sveFPALUImmediate(a)
+			if !ok {
+				return fmt.Errorf("arm64 %s expects an encodable floating-point immediate: %q", name, ins.Raw)
+			}
+			immFloat = f
+			hasImm = true
+			continue
+		}
 		if pi, _, mode, ok := arm64ParsePReg(arm64OpText(a)); ok {
 			gIdx = pi
 			gMode = mode
@@ -1700,37 +1917,49 @@ func (c *arm64Ctx) lowerARM64SVEFP(op asm.Op, ins asm.Instr) error {
 	if len(srcs) == 0 {
 		return fmt.Errorf("arm64 %s missing vector source: %q", name, ins.Raw)
 	}
-	aRaw := srcs[0]
-	bRaw := aRaw
-	if len(srcs) > 1 {
-		bRaw = srcs[1]
-	}
-	ab := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = bitcast <vscale x 16 x i8> %s to %s\n", ab, aRaw, fpTy)
-	bb := "%" + ab
-	if len(srcs) > 1 {
+	var abVal, bbVal string
+	if hasImm {
+		// Plan 9 immediate form: ZFADD $(0.5), Zdn, Pg.M, Zdn -> srcs[0]=Zdn, imm=0.5.
+		// Place imm in abVal (RHS of ZFSUB) and Zdn in bbVal (LHS of ZFSUB).
+		lit := "0.0"
+		if immFloat != 0 {
+			lit = fmt.Sprintf("0x%016X", math.Float64bits(immFloat))
+		}
+		abVal = c.sveSplatVal(baseLanes, fpElem, lit)
 		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast <vscale x 16 x i8> %s to %s\n", t, bRaw, fpTy)
-		bb = "%" + t
+		fmt.Fprintf(c.b, "  %%%s = bitcast <vscale x 16 x i8> %s to %s\n", t, srcs[0], fpTy)
+		bbVal = "%" + t
+	} else {
+		t0 := c.newTmp()
+		fmt.Fprintf(c.b, "  %%%s = bitcast <vscale x 16 x i8> %s to %s\n", t0, srcs[0], fpTy)
+		abVal = "%" + t0
+		bbVal = abVal
+		if len(srcs) > 1 {
+			t1 := c.newTmp()
+			fmt.Fprintf(c.b, "  %%%s = bitcast <vscale x 16 x i8> %s to %s\n", t1, srcs[1], fpTy)
+			bbVal = "%" + t1
+		}
 	}
 
 	var resFP string
 	switch name {
 	case "ZFSQRT":
 		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.sqrt.%s(%s %%%s)\n", t, fpTy, mangle, fpTy, ab)
+		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.sqrt.%s(%s %s)\n", t, fpTy, mangle, fpTy, abVal)
 		resFP = "%" + t
 	case "ZFABS":
 		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.fabs.%s(%s %%%s)\n", t, fpTy, mangle, fpTy, ab)
+		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.fabs.%s(%s %s)\n", t, fpTy, mangle, fpTy, abVal)
 		resFP = "%" + t
 	case "ZFNEG":
 		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = fneg %s %%%s\n", t, fpTy, ab)
+		fmt.Fprintf(c.b, "  %%%s = fneg %s %s\n", t, fpTy, abVal)
 		resFP = "%" + t
 	case "ZFRINTN", "ZFRINTI", "ZFRINTX", "ZFRINTM", "ZFRINTP", "ZFRINTZ", "ZFRINTA":
 		fn := "rint"
 		switch name {
+		case "ZFRINTI":
+			fn = "nearbyint"
 		case "ZFRINTM":
 			fn = "floor"
 		case "ZFRINTP":
@@ -1743,47 +1972,49 @@ func (c *arm64Ctx) lowerARM64SVEFP(op asm.Op, ins asm.Instr) error {
 			fn = "roundeven"
 		}
 		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.%s.%s(%s %%%s)\n", t, fpTy, fn, mangle, fpTy, ab)
+		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.%s.%s(%s %s)\n", t, fpTy, fn, mangle, fpTy, abVal)
 		resFP = "%" + t
 	case "ZFADD":
 		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = fadd %s %%%s, %s\n", t, fpTy, ab, bb)
+		fmt.Fprintf(c.b, "  %%%s = fadd %s %s, %s\n", t, fpTy, bbVal, abVal)
 		resFP = "%" + t
 	case "ZFSUB":
 		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = fsub %s %s, %s\n", t, fpTy, bb, "%"+ab)
+		fmt.Fprintf(c.b, "  %%%s = fsub %s %s, %s\n", t, fpTy, bbVal, abVal)
 		resFP = "%" + t
 	case "ZFMUL":
 		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = fmul %s %%%s, %s\n", t, fpTy, ab, bb)
+		fmt.Fprintf(c.b, "  %%%s = fmul %s %s, %s\n", t, fpTy, bbVal, abVal)
 		resFP = "%" + t
 	case "ZFDIV":
 		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = fdiv %s %s, %s\n", t, fpTy, bb, "%"+ab)
+		fmt.Fprintf(c.b, "  %%%s = fdiv %s %s, %s\n", t, fpTy, bbVal, abVal)
 		resFP = "%" + t
 	case "ZFMAX":
 		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.maximum.%s(%s %%%s, %s %s)\n", t, fpTy, mangle, fpTy, ab, fpTy, bb)
+		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.maximum.%s(%s %s, %s %s)\n", t, fpTy, mangle, fpTy, bbVal, fpTy, abVal)
 		resFP = "%" + t
 	case "ZFMAXNM":
 		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.maxnum.%s(%s %%%s, %s %s)\n", t, fpTy, mangle, fpTy, ab, fpTy, bb)
+		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.maxnum.%s(%s %s, %s %s)\n", t, fpTy, mangle, fpTy, bbVal, fpTy, abVal)
 		resFP = "%" + t
 	case "ZFMIN":
 		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.minimum.%s(%s %%%s, %s %s)\n", t, fpTy, mangle, fpTy, ab, fpTy, bb)
+		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.minimum.%s(%s %s, %s %s)\n", t, fpTy, mangle, fpTy, bbVal, fpTy, abVal)
 		resFP = "%" + t
 	case "ZFMINNM":
 		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.minnum.%s(%s %%%s, %s %s)\n", t, fpTy, mangle, fpTy, ab, fpTy, bb)
+		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.minnum.%s(%s %s, %s %s)\n", t, fpTy, mangle, fpTy, bbVal, fpTy, abVal)
 		resFP = "%" + t
 	case "ZFMLA", "ZFMLS", "ZFMAD", "ZFMSB":
 		oldB, _ := c.loadZIdx(dstZ)
 		ob, t := c.newTmp(), c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = bitcast <vscale x 16 x i8> %s to %s\n", ob, oldB, fpTy)
-		mulA, mulB, acc := "%"+ab, bb, "%"+ob
+		// Plan 9 ZFMLA Zm, Zn, Pg.M, Zda -> Zda + Zn * Zm (abVal=Zm, bbVal=Zn, ob=Zda)
+		// Plan 9 ZFMAD Za, Zm, Pg.M, Zdn -> Za  + Zdn * Zm (abVal=Za, bbVal=Zm, ob=Zdn)
+		mulA, mulB, acc := abVal, bbVal, "%"+ob
 		if name == "ZFMAD" || name == "ZFMSB" {
-			mulA, mulB, acc = "%"+ob, "%"+ab, bb
+			mulA, mulB, acc = "%"+ob, bbVal, abVal
 		}
 		if name == "ZFMLS" || name == "ZFMSB" {
 			neg := c.newTmp()
@@ -1904,6 +2135,9 @@ func (c *arm64Ctx) lowerARM64SVEALU(op asm.Op, ins asm.Instr) error {
 		resVec = aVec
 		if _, w, lane, ok := arm64ParseZReg(arm64OpText(ins.Args[0])); ok && lane >= 0 && name == "ZDUP" {
 			if w == 128 && dstLB == 128 && lane < 4 {
+				if !c.nativeAArch64 {
+					return fmt.Errorf("%w: arm64 ZDUP .Q requires a native AArch64 target", asm.ErrProbeNeedsContext)
+				}
 				r := c.newTmp()
 				fmt.Fprintf(c.b, "  %%%s = call <vscale x 16 x i8> asm \"dup $0.q, $1.q[%d]\", \"=w,w\"(<vscale x 16 x i8> %s)\n", r, lane, vecSrcs[0])
 				return c.storeZIdx(dstZ, "%"+r)

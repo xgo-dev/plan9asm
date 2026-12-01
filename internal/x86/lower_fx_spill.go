@@ -390,7 +390,7 @@ func (c *amd64Ctx) emitFXSpill(format fpSpillOp, ins asm.Instr) error {
 			fmt.Fprintf(c.b, "  call void asm sideeffect %q, %q(i32 %s, ptr %s)\n",
 				"testl $0, $0; jz 1f; ldmxcsr ($1); 1:", "r,r,~{memory},~{flags}", bits, mxcsr)
 		} else {
-			fmt.Fprintf(c.b, "  call void @llvm.x86.sse.ldmxcsr(ptr %s)\n", mxcsr)
+			c.emitX86MXCSRCall("ldmxcsr", mxcsr)
 		}
 	}
 	return nil

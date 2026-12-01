@@ -37,7 +37,7 @@ func TestCrossArchX86NativeStateReads(t *testing.T) {
 					modifier := []string{"w", "k", "q"}[i]
 					op := stem + suffix
 					mask := fullMask
-					if arch == "386" && (op == "SMSWL" || op == "SLDTL") {
+					if arch == "386" && (op == "SMSWL" || op == "SLDTL" || op == "STRL") {
 						mask = "0xffff"
 					}
 					add(op+"Reg", op+" BX", strings.ToLower(op)+" %"+modifier+"[reg]", mask)
@@ -86,6 +86,7 @@ func TestCrossArchX86NativeStateWriteWidths(t *testing.T) {
 	}{
 		{"legacy SMSW upper word", "386", "i686-linux-gnu", "SMSWL AX\nSHRL $16, AX", "undefined"},
 		{"legacy SLDT upper word", "386", "i686-linux-gnu", "SLDTL AX\nSHRL $16, AX", "undefined"},
+		{"legacy STR upper word", "386", "i686-linux-gnu", "STRL AX\nSHRL $16, AX", "undefined"},
 		{"UMIP preserves unknown high bits", "amd64", "x86_64-linux-gnu", "SLDTL AX\nSHRQ $32, AX", "uninitialized"},
 		{"UMIP preserves known high bits", "amd64", "x86_64-linux-gnu", "MOVQ $0x1234567800000000, AX\nSLDTL AX\nSHRQ $32, AX", ""},
 		{"legacy descriptor bytes", "386", "i686-linux-gnu", "SGDT 0(SP)\nMOVB 5(SP), AL", ""},

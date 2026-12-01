@@ -879,12 +879,10 @@ func (c *amd64Ctx) lowerVec(op asm.Op, ins asm.Instr) (ok bool, terminated bool,
 			fmt.Fprintf(c.b, "  %%%s = shufflevector <32 x i8> %s, <32 x i8> zeroinitializer, <16 x i32> %s\n", maskLo, mask, llvmI32RangeMask(0, 16))
 			maskHi := c.newTmp()
 			fmt.Fprintf(c.b, "  %%%s = shufflevector <32 x i8> %s, <32 x i8> zeroinitializer, <16 x i32> %s\n", maskHi, mask, llvmI32RangeMask(16, 16))
-			outLo := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8> %%%s, <16 x i8> %%%s)\n", outLo, srcLo, maskLo)
-			outHi := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8> %%%s, <16 x i8> %%%s)\n", outHi, srcHi, maskHi)
+			outLo := c.emitX86PShufB128("%"+srcLo, "%"+maskLo)
+			outHi := c.emitX86PShufB128("%"+srcHi, "%"+maskHi)
 			out := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = shufflevector <16 x i8> %%%s, <16 x i8> %%%s, <32 x i32> %s\n", out, outLo, outHi, llvmI32RangeMask(0, 32))
+			fmt.Fprintf(c.b, "  %%%s = shufflevector <16 x i8> %s, <16 x i8> %s, <32 x i32> %s\n", out, outLo, outHi, llvmI32RangeMask(0, 32))
 			return true, false, c.storeY(ins.Args[2].Reg, "%"+out)
 		}
 		if _, ok := amd64ParseXReg(ins.Args[2].Reg); ok {
@@ -896,9 +894,8 @@ func (c *amd64Ctx) lowerVec(op asm.Op, ins asm.Instr) (ok bool, terminated bool,
 			if err != nil {
 				return true, false, err
 			}
-			call := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8> %s, <16 x i8> %s)\n", call, src, mask)
-			return true, false, c.storeX(ins.Args[2].Reg, "%"+call)
+			call := c.emitX86PShufB128(src, mask)
+			return true, false, c.storeX(ins.Args[2].Reg, call)
 		}
 		return false, false, nil
 
@@ -1208,16 +1205,15 @@ func (c *amd64Ctx) lowerVec(op asm.Op, ins asm.Instr) (ok bool, terminated bool,
 		fmt.Fprintf(c.b, "  %%%s = bitcast <16 x i8> %s to <2 x i64>\n", src2, src)
 		dst2 := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = bitcast <16 x i8> %s to <2 x i64>\n", dst2, dstv)
-		intr := map[asm.Op]string{
-			"AESENC":     "@llvm.x86.aesni.aesenc",
-			"AESENCLAST": "@llvm.x86.aesni.aesenclast",
-			"AESDEC":     "@llvm.x86.aesni.aesdec",
-			"AESDECLAST": "@llvm.x86.aesni.aesdeclast",
+		llvmOp := map[asm.Op]string{
+			"AESENC":     "aesenc",
+			"AESENCLAST": "aesenclast",
+			"AESDEC":     "aesdec",
+			"AESDECLAST": "aesdeclast",
 		}[op]
-		call := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call <2 x i64> %s(<2 x i64> %%%s, <2 x i64> %%%s)\n", call, intr, dst2, src2)
+		call := c.emitX86AESRound(llvmOp, 128, "%"+dst2, "%"+src2)
 		bc := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast <2 x i64> %%%s to <16 x i8>\n", bc, call)
+		fmt.Fprintf(c.b, "  %%%s = bitcast <2 x i64> %s to <16 x i8>\n", bc, call)
 		return true, false, c.storeX(ins.Args[1].Reg, "%"+bc)
 
 	case "AESIMC":
@@ -1234,10 +1230,9 @@ func (c *amd64Ctx) lowerVec(op asm.Op, ins asm.Instr) (ok bool, terminated bool,
 		}
 		src2 := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = bitcast <16 x i8> %s to <2 x i64>\n", src2, src)
-		call := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call <2 x i64> @llvm.x86.aesni.aesimc(<2 x i64> %%%s)\n", call, src2)
+		call := c.emitX86AESIMC("%" + src2)
 		bc := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast <2 x i64> %%%s to <16 x i8>\n", bc, call)
+		fmt.Fprintf(c.b, "  %%%s = bitcast <2 x i64> %s to <16 x i8>\n", bc, call)
 		return true, false, c.storeX(ins.Args[1].Reg, "%"+bc)
 
 	case "AESKEYGENASSIST":
@@ -1263,10 +1258,9 @@ func (c *amd64Ctx) lowerVec(op asm.Op, ins asm.Instr) (ok bool, terminated bool,
 		}
 		src2 := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = bitcast <16 x i8> %s to <2 x i64>\n", src2, src)
-		call := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call <2 x i64> @llvm.x86.aesni.aeskeygenassist(<2 x i64> %%%s, i8 %d)\n", call, src2, imm)
+		call := c.emitX86AESKeyGenAssist("%"+src2, imm)
 		bc := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast <2 x i64> %%%s to <16 x i8>\n", bc, call)
+		fmt.Fprintf(c.b, "  %%%s = bitcast <2 x i64> %s to <16 x i8>\n", bc, call)
 		return true, false, c.storeX(ins.Args[2].Reg, "%"+bc)
 
 	case "VPTEST":
@@ -2118,14 +2112,12 @@ func (c *amd64Ctx) lowerVec(op asm.Op, ins asm.Instr) (ok bool, terminated bool,
 		fmt.Fprintf(c.b, "  %%%s = shufflevector <32 x i8> %s, <32 x i8> zeroinitializer, <16 x i32> %s\n", lo, v, llvmI32RangeMask(0, 16))
 		hi := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = shufflevector <32 x i8> %s, <32 x i8> zeroinitializer, <16 x i32> %s\n", hi, v, llvmI32RangeMask(16, 16))
-		ml := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call i32 @llvm.x86.sse2.pmovmskb.128(<16 x i8> %%%s)\n", ml, lo)
-		mh := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call i32 @llvm.x86.sse2.pmovmskb.128(<16 x i8> %%%s)\n", mh, hi)
+		ml := c.emitX86PMovMskB128("%" + lo)
+		mh := c.emitX86PMovMskB128("%" + hi)
 		sh := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = shl i32 %%%s, 16\n", sh, mh)
+		fmt.Fprintf(c.b, "  %%%s = shl i32 %s, 16\n", sh, mh)
 		or := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = or i32 %%%s, %%%s\n", or, sh, ml)
+		fmt.Fprintf(c.b, "  %%%s = or i32 %%%s, %s\n", or, sh, ml)
 		z := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = zext i32 %%%s to i64\n", z, or)
 		return true, false, c.storeReg(ins.Args[1].Reg, "%"+z)
@@ -2427,9 +2419,8 @@ func (c *amd64Ctx) lowerVec(op asm.Op, ins asm.Instr) (ok bool, terminated bool,
 			fmt.Fprintf(c.b, "  %%%s = shufflevector <8 x i64> %%%s, <8 x i64> zeroinitializer, <2 x i32> <i32 %d, i32 %d>\n", dlane, bd, i*2, i*2+1)
 			slane := c.newTmp()
 			fmt.Fprintf(c.b, "  %%%s = shufflevector <8 x i64> %%%s, <8 x i64> zeroinitializer, <2 x i32> <i32 %d, i32 %d>\n", slane, bs, i*2, i*2+1)
-			call := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = call <2 x i64> @llvm.x86.pclmulqdq(<2 x i64> %%%s, <2 x i64> %%%s, i8 %d)\n", call, dlane, slane, imm)
-			lanes = append(lanes, "%"+call)
+			call := c.emitX86PCLMULQDQ("%"+dlane, "%"+slane, imm)
+			lanes = append(lanes, call)
 		}
 		merged0 := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = shufflevector <2 x i64> %s, <2 x i64> %s, <4 x i32> <i32 0, i32 1, i32 2, i32 3>\n", merged0, lanes[0], lanes[1])
@@ -2582,10 +2573,9 @@ func (c *amd64Ctx) lowerVec(op asm.Op, ins asm.Instr) (ok bool, terminated bool,
 		fmt.Fprintf(c.b, "  %%%s = bitcast <16 x i8> %s to <2 x i64>\n", bd, dstv)
 		bs := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = bitcast <16 x i8> %s to <2 x i64>\n", bs, src)
-		call := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call <2 x i64> @llvm.x86.pclmulqdq(<2 x i64> %%%s, <2 x i64> %%%s, i8 %d)\n", call, bd, bs, imm)
+		call := c.emitX86PCLMULQDQ("%"+bd, "%"+bs, imm)
 		bc := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast <2 x i64> %%%s to <16 x i8>\n", bc, call)
+		fmt.Fprintf(c.b, "  %%%s = bitcast <2 x i64> %s to <16 x i8>\n", bc, call)
 		return true, false, c.storeX(ins.Args[2].Reg, "%"+bc)
 
 	case "PCMPEQB", "PCMPGTB":
@@ -2635,10 +2625,9 @@ func (c *amd64Ctx) lowerVec(op asm.Op, ins asm.Instr) (ok bool, terminated bool,
 		if err != nil {
 			return true, false, err
 		}
-		call := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call i32 @llvm.x86.sse2.pmovmskb.128(<16 x i8> %s)\n", call, v)
+		call := c.emitX86PMovMskB128(v)
 		z := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i32 %%%s to i64\n", z, call)
+		fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", z, call)
 		return true, false, c.storeReg(ins.Args[1].Reg, "%"+z)
 
 	case "PSHUFB":
@@ -2657,9 +2646,8 @@ func (c *amd64Ctx) lowerVec(op asm.Op, ins asm.Instr) (ok bool, terminated bool,
 		if err != nil {
 			return true, false, err
 		}
-		call := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8> %s, <16 x i8> %s)\n", call, dst, mask)
-		return true, false, c.storeX(ins.Args[1].Reg, "%"+call)
+		call := c.emitX86PShufB128(dst, mask)
+		return true, false, c.storeX(ins.Args[1].Reg, call)
 
 	case "PINSRQ":
 		// PINSRQ $imm, src64, Xdst

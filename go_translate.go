@@ -663,9 +663,13 @@ func validateAMD64PhysicalFrameLeases(file *File, resolve func(string) string, s
 }
 
 func validateAMD64PhysicalFrameLeasesForTarget(file *File, resolve func(string) string, sigs map[string]FuncSig, x87Mode X87Mode, targetTriple string) error {
+	prepared, err := x86.PrepareFile(file, "amd64", targetTriple)
+	if err != nil {
+		return err
+	}
 	checkedLeases := make(map[uintptr]bool)
 	resolveCallee := func(s string) string { return resolve(goStripABISuffix(s)) }
-	for _, fn := range file.Funcs {
+	for _, fn := range prepared.Funcs {
 		name := resolve(goTextSymbolForResolution(fn.Sym))
 		sig, ok := sigs[name]
 		if !funcUsesPhysicalAMD64SP(fn) {
@@ -674,7 +678,7 @@ func validateAMD64PhysicalFrameLeasesForTarget(file *File, resolve func(string) 
 			// byte-exact register, frame, and flags verification.
 			if ok && len(sig.ArgRegs) == 0 && (len(sig.Frame.Results) > 0 || x86.FuncUsesX87OrMMX(fn) || x86.FuncUsesNativeStateOps(fn)) &&
 				!strings.Contains(strings.TrimSuffix(fn.Sym, "<>"), "<") {
-				if _, err := x86.CheckABI0ResultInitWithOptions(fn, sig, "amd64", resolveCallee, sigs, x87Mode, targetTriple); err != nil {
+				if _, err := x86.CheckPreparedABI0ResultInit(fn, sig, "amd64", resolveCallee, sigs, x87Mode, targetTriple); err != nil {
 					return err
 				}
 			}
@@ -694,7 +698,7 @@ func validateAMD64PhysicalFrameLeasesForTarget(file *File, resolve func(string) 
 				checkedLeases[leasePtr] = true
 			}
 			if x86.FuncUsesNativeStateOps(fn) || x87Mode == X87Software && x86.FuncUsesX87OrMMX(fn) {
-				if _, err := x86.CheckABI0ResultInitWithOptions(fn, sig, "amd64", resolveCallee, sigs, x87Mode, targetTriple); err != nil {
+				if _, err := x86.CheckPreparedABI0ResultInit(fn, sig, "amd64", resolveCallee, sigs, x87Mode, targetTriple); err != nil {
 					return err
 				}
 			}

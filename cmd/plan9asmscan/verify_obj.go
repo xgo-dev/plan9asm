@@ -40,11 +40,7 @@ func llcTripleForGoarch(goarch string) string {
 
 func llcArgsForGoarch(goarch, outPath string) []string {
 	triple := llcTripleForGoarch(goarch)
-	args := []string{"-mtriple=" + triple, "-filetype=obj", "-o", outPath, "-"}
-	if goarch == "amd64" || goarch == "386" {
-		args = append(args, "-mattr=+aes,+ssse3,+sse4.1,+sse4.2,+pclmul,+avx,+avx2,+avx512f,+avx512bw,+avx512cd,+avx512dq,+avx512vl,+avx512vbmi,+avx512vbmi2,+avx512vnni,+avx512bitalg,+avx512vpopcntdq,+gfni,+vaes,+vpclmulqdq,+sha,+popcnt,+adx,+bmi,+bmi2,+f16c,+fma,+fsgsbase,+rdpid,+rdrnd,+rdseed,+movbe,+clflushopt,+clwb,+cldemote")
-	}
-	return args
+	return []string{"-mtriple=" + triple, "-filetype=obj", "-o", outPath, "-"}
 }
 
 // findLLCTool locates an LLVM 22 llc binary and validates its reported version.

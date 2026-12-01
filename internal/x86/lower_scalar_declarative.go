@@ -1450,11 +1450,10 @@ func (c *amd64Ctx) lowerX86ExtraSystem(spec asm.OpSpec, ins asm.Instr) error {
 			return fmt.Errorf("amd64 %s expects dstReg: %q", spec.Op, ins.Raw)
 		}
 		ty := x86LLVMIntType(spec.Width)
-		res := c.newTmp()
+		res := c.emitX86RandCall(spec.LLVMOp, int(spec.Width), ty)
 		val, okv := c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call { %s, i32 } @llvm.x86.%s.%d()\n", res, ty, spec.LLVMOp, spec.Width)
-		fmt.Fprintf(c.b, "  %%%s = extractvalue { %s, i32 } %%%s, 0\n", val, ty, res)
-		fmt.Fprintf(c.b, "  %%%s = extractvalue { %s, i32 } %%%s, 1\n", okv, ty, res)
+		fmt.Fprintf(c.b, "  %%%s = extractvalue { %s, i32 } %s, 0\n", val, ty, res)
+		fmt.Fprintf(c.b, "  %%%s = extractvalue { %s, i32 } %s, 1\n", okv, ty, res)
 		cf := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = icmp ne i32 %%%s, 0\n", cf, okv)
 		fmt.Fprintf(c.b, "  store i1 %%%s, ptr %s\n", cf, c.flagsCFSlot)
@@ -1491,7 +1490,7 @@ func (c *amd64Ctx) lowerX86ExtraSystem(spec asm.OpSpec, ins asm.Instr) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(c.b, "  call void @llvm.x86.sse.stmxcsr(ptr %s)\n", p)
+		c.emitX86MXCSRCall("stmxcsr", p)
 		return nil
 	case "ldmxcsr":
 		if len(ins.Args) != 1 || !isX86MemOp(ins.Args[0]) {
@@ -1501,7 +1500,7 @@ func (c *amd64Ctx) lowerX86ExtraSystem(spec asm.OpSpec, ins asm.Instr) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(c.b, "  call void @llvm.x86.sse.ldmxcsr(ptr %s)\n", p)
+		c.emitX86MXCSRCall("ldmxcsr", p)
 		return nil
 	}
 	return fmt.Errorf("amd64: unhandled system op %s", spec.Op)

@@ -1169,8 +1169,11 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			case "NOP":
 				pcID++
 			case "RESUMEPOINT":
-				if !goABI || depth != 0 || len(ins.Args) != 0 {
-					return fmt.Errorf("%w: RESUMEPOINT requires the top-level resumable Go ABI and takes no operands", asm.ErrProbeNeedsContext)
+				if !goABI {
+					return fmt.Errorf("%w: RESUMEPOINT requires the resumable Go ABI", asm.ErrProbeNeedsContext)
+				}
+				if depth != 0 || len(ins.Args) != 0 {
+					return errors.New("wasm: RESUMEPOINT must appear at top-level control flow with no operands")
 				}
 				pcID++
 				addResumePoint(i)
@@ -1189,9 +1192,15 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 						callPCs[i]--
 					}
 				}
-				if op == "CALLNORESUME" && i+1 < len(fn.Instrs) && asm.NormalizeInstructionOpcode(fn.Instrs[i+1].Op) == "RESUMEPOINT" {
-					// The assembler records the following instruction's PC.
-					callPCs[i]++
+				if op == "CALLNORESUME" {
+					next := i + 1
+					for next < len(fn.Instrs) && fn.Instrs[next].Op == asm.OpLABEL {
+						next++
+					}
+					if next < len(fn.Instrs) && asm.NormalizeInstructionOpcode(fn.Instrs[next].Op) == "RESUMEPOINT" {
+						// The assembler records the following instruction's PC.
+						callPCs[i]++
+					}
 				}
 				if goABI && op == "CALL" {
 					addResumePoint(i)

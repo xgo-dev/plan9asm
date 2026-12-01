@@ -217,6 +217,16 @@ func (c *armCtx) lowerInstr(bi int, ins asm.Instr, emitBr armEmitBr, emitCondBr 
 	case "DMB":
 		return false, c.emitConditionalEffect(cond, func() error { return c.emitDMB(ins) })
 	case "MOVM":
+		if cond != "" {
+			err := c.emitConditionalEffect(cond, func() error {
+				ok, _, err := c.lowerMOVM(rawOp, ins)
+				if !ok {
+					return fmt.Errorf("arm: unsupported instruction %s", ins.Op)
+				}
+				return err
+			})
+			return false, err
+		}
 		if ok, term, err := c.lowerMOVM(rawOp, ins); ok {
 			return term, err
 		}

@@ -1867,9 +1867,7 @@ func (c *amd64Ctx) lowerX86VecShuffleDeclarative(spec asm.OpSpec, zeroMask bool,
 				fmt.Fprintf(c.b, "  %%%s = shufflevector %s %s, %s poison, <16 x i32> %s\n", mt, vi.byteVecTy, maskRaw, vi.byteVecTy, llvmI32RangeMask(ch*16, 16))
 				sPart, mPart = "%"+st, "%"+mt
 			}
-			outCh := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8> %s, <16 x i8> %s)\n", outCh, sPart, mPart)
-			parts[ch] = "%" + outCh
+			parts[ch] = c.emitX86PShufB128(sPart, mPart)
 		}
 		res := parts[0]
 		if chunks == 2 {
@@ -2005,9 +2003,7 @@ func (c *amd64Ctx) lowerX86VecShuffleDeclarative(spec asm.OpSpec, zeroMask bool,
 				fmt.Fprintf(c.b, "  %%%s = shufflevector %s %%%s, %s poison, <2 x i32> <i32 %d, i32 %d>\n", t2, qTy, sb, qTy, ch*2, ch*2+1)
 				dl, sl = "%"+t1, "%"+t2
 			}
-			cl := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = call <2 x i64> @llvm.x86.pclmulqdq(<2 x i64> %s, <2 x i64> %s, i8 %d)\n", cl, dl, sl, imm)
-			parts[ch] = "%" + cl
+			parts[ch] = c.emitX86PCLMULQDQ(dl, sl, imm)
 		}
 		merged := parts[0]
 		if chunks == 2 {
@@ -3569,10 +3565,10 @@ func (c *amd64Ctx) lowerX86VAESDeclarative(spec asm.OpSpec, zeroMask bool, ins a
 		if err != nil {
 			return err
 		}
-		bc, res, out := c.newTmp(), c.newTmp(), c.newTmp()
+		bc, out := c.newTmp(), c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = bitcast <16 x i8> %s to <2 x i64>\n", bc, src)
-		fmt.Fprintf(c.b, "  %%%s = call <2 x i64> @llvm.x86.aesni.aesimc(<2 x i64> %%%s)\n", res, bc)
-		fmt.Fprintf(c.b, "  %%%s = bitcast <2 x i64> %%%s to <16 x i8>\n", out, res)
+		res := c.emitX86AESIMC("%" + bc)
+		fmt.Fprintf(c.b, "  %%%s = bitcast <2 x i64> %s to <16 x i8>\n", out, res)
 		return c.storeX(ins.Args[1].Reg, "%"+out)
 	case "aeskeygenassist":
 		if len(ins.Args) != 3 || ins.Args[0].Kind != asm.OpImm || ins.Args[2].Kind != asm.OpReg {
@@ -3582,10 +3578,10 @@ func (c *amd64Ctx) lowerX86VAESDeclarative(spec asm.OpSpec, zeroMask bool, ins a
 		if err != nil {
 			return err
 		}
-		bc, res, out := c.newTmp(), c.newTmp(), c.newTmp()
+		bc, out := c.newTmp(), c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = bitcast <16 x i8> %s to <2 x i64>\n", bc, src)
-		fmt.Fprintf(c.b, "  %%%s = call <2 x i64> @llvm.x86.aesni.aeskeygenassist(<2 x i64> %%%s, i8 %d)\n", res, bc, ins.Args[0].Imm&255)
-		fmt.Fprintf(c.b, "  %%%s = bitcast <2 x i64> %%%s to <16 x i8>\n", out, res)
+		res := c.emitX86AESKeyGenAssist("%"+bc, ins.Args[0].Imm)
+		fmt.Fprintf(c.b, "  %%%s = bitcast <2 x i64> %s to <16 x i8>\n", out, res)
 		return c.storeX(ins.Args[2].Reg, "%"+out)
 	default:
 		// VAESENC/VAESENCLAST/VAESDEC/VAESDECLAST key, state, dst (128/256/512-bit!)
@@ -3609,15 +3605,9 @@ func (c *amd64Ctx) lowerX86VAESDeclarative(spec asm.OpSpec, zeroMask bool, ins a
 		kb, sb := c.newTmp(), c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = bitcast %s %s to %s\n", kb, vi.byteVecTy, keyRaw, qTy)
 		fmt.Fprintf(c.b, "  %%%s = bitcast %s %s to %s\n", sb, vi.byteVecTy, stRaw, qTy)
-		intr := "llvm.x86.aesni." + spec.LLVMOp
-		if vi.totalBits == 256 {
-			intr += ".256"
-		} else if vi.totalBits == 512 {
-			intr += ".512"
-		}
-		res, out := c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call %s @%s(%s %%%s, %s %%%s)\n", res, qTy, intr, qTy, sb, qTy, kb)
-		fmt.Fprintf(c.b, "  %%%s = bitcast %s %%%s to %s\n", out, qTy, res, vi.byteVecTy)
+		res := c.emitX86AESRound(spec.LLVMOp, vi.totalBits, "%"+sb, "%"+kb)
+		out := c.newTmp()
+		fmt.Fprintf(c.b, "  %%%s = bitcast %s %s to %s\n", out, qTy, res, vi.byteVecTy)
 		return vi.storeVec(ins.Args[2].Reg, "%"+out)
 	}
 }

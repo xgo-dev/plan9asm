@@ -180,7 +180,7 @@ func (c *amd64Ctx) lowerNativeStateRead(spec asm.OpSpec, ins asm.Instr) error {
 		fmt.Fprintf(c.b, "  %%%s = call %s asm sideeffect %q, \"=r,~{memory}\"()\n", result, ty, instruction)
 		return c.storeRegSized(dst.Reg, ty, "%"+result)
 	}
-	ptr, ptrTy, segment, err := c.nativeStateMem(dst)
+	ptr, ptrTy, segment, err := c.nativeStateMem(dst, nativeStateReadBytes(spec, dst, c.goarch), true)
 	if err != nil {
 		return err
 	}

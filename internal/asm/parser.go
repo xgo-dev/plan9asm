@@ -594,7 +594,7 @@ func parseOperandForArch(arch Arch, s string) (Operand, error) {
 		// Keep floating immediates identifiable to the ARM FP loader;
 		// their binary64 bits must not be interpreted as an integer.
 		if op.Kind == OpImm && op.ImmRaw == "" {
-			if _, integer := ParseImmExpr(strings.TrimSpace(s[1:])); !integer {
+			if _, integer := ParseImmExpr(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "$"))); !integer {
 				op = Operand{Kind: OpSym, Sym: s}
 			}
 		}

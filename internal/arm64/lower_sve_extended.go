@@ -80,8 +80,13 @@ func (c *arm64Ctx) lowerSVETernary(ins asm.Instr) error {
 	}
 	shape := sveIntShape(bits)
 	number := sveNumberShape{bits: shape, fp: ins.Op == "ZFCLAMP"}
-	if number.fp && (sveFloatTy(bits) == "" || c.explicitFPEnvironment) {
-		return fmt.Errorf("%w: arm64 %s needs a supported floating-point environment: %q", asm.ErrProbeNeedsContext, ins.Op, ins.Raw)
+	if number.fp {
+		if sveFloatTy(bits) == "" {
+			return bad
+		}
+		if c.explicitFPEnvironment {
+			return fmt.Errorf("%w: arm64 %s with explicit FPCR/FPSR access requires ordered floating-point effects", asm.ErrProbeNeedsContext, ins.Op)
+		}
 	}
 	ty := number.vec()
 	data := ins.Args[:count-1]
@@ -169,13 +174,16 @@ func (c *arm64Ctx) lowerSVECrypto(ins asm.Instr) error {
 // Inline assembly is used for the widening multiply forms whose LLVM SVE
 // intrinsics do not expose the corresponding narrow input arrangement.
 func (c *arm64Ctx) lowerSVEPolynomialMultiply(ins asm.Instr, name string) error {
-	bad := fmt.Errorf("arm64 %s expects byte-to-halfword or doubleword-to-quadword operands: %q", ins.Op, ins.Raw)
-	if !c.nativeAArch64 || len(ins.Args) != 3 {
+	bad := fmt.Errorf("arm64 %s expects byte-to-halfword, word-to-doubleword or doubleword-to-quadword operands: %q", ins.Op, ins.Raw)
+	if len(ins.Args) != 3 {
 		return bad
 	}
 	dst, bits, ok := svePlainZ(arm64OpText(ins.Args[2]))
-	if !ok || bits != 16 && bits != 128 {
+	if !ok || bits != 16 && bits != 64 && bits != 128 {
 		return bad
+	}
+	if !c.nativeAArch64 {
+		return fmt.Errorf("%w: arm64 %s requires a native AArch64 target", asm.ErrProbeNeedsContext, ins.Op)
 	}
 	in := sveIntShape(bits / 2)
 	left, _, err := c.sveTypedInput(ins.Args[1], in, in.vec())

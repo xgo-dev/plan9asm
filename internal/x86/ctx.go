@@ -87,6 +87,13 @@ type amd64Ctx struct {
 	fpResAllocaIdx map[int]string   // result index -> alloca
 	fpResWritten   map[int]bool     // result index -> whether written via +off(FP)
 	fpResAddrTaken map[int]bool     // result index -> address of fp_ret_* escaped
+
+	outerFeatures               map[string]bool
+	featureOutliningInitialized bool
+	featureAttrRef              func(string) string
+	needsFeatScratch            bool
+	featHelpers                 map[string]string
+	helperDefs                  strings.Builder
 }
 
 func newAMD64Ctx(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve func(string) string, sigs map[string]asm.FuncSig, annotate bool) *amd64Ctx {
@@ -463,6 +470,12 @@ func (c *amd64Ctx) emitEntryAllocas() error {
 		c.kRegSlot[i] = name
 		fmt.Fprintf(c.b, "  %s = alloca i64\n", name)
 		fmt.Fprintf(c.b, "  store i64 0, ptr %s\n", name)
+	}
+	if c.needsFeatScratch {
+		c.b.WriteString("  %x86_feat_arg0 = alloca [64 x i8]\n")
+		c.b.WriteString("  %x86_feat_arg1 = alloca [64 x i8]\n")
+		c.b.WriteString("  %x86_feat_arg2 = alloca [64 x i8]\n")
+		c.b.WriteString("  %x86_feat_res = alloca [64 x i8]\n")
 	}
 	if c.usedX87 {
 		if c.x87TagSlot != "" {
@@ -1400,6 +1413,23 @@ func (c *amd64Ctx) markFPResultAddrTaken(off int64) {
 		if r.Offset == off {
 			c.fpResAddrTaken[r.Index] = true
 			return
+		}
+	}
+}
+
+func (c *amd64Ctx) markFPResultRangeAddrTaken(off, width int64) {
+	if width <= 0 {
+		c.markFPResultAddrTaken(off)
+		return
+	}
+	end := off + width
+	for _, r := range c.fpResults {
+		rSize := x86ABI0SlotBytes(r.Type, c.goarch)
+		if rSize <= 0 {
+			rSize = x86FrameTypeSize(r.Type)
+		}
+		if r.Offset < end && r.Offset+rSize > off {
+			c.fpResAddrTaken[r.Index] = true
 		}
 	}
 }

@@ -35,7 +35,7 @@ func (c *arm64Ctx) lowerSVEIndex(op asm.Op, ins asm.Instr) error {
 		return fmt.Errorf("arm64 %s expects step, start, Zd: %q", op, ins.Raw)
 	}
 	dst, bits, ok := svePlainZ(arm64OpText(ins.Args[2]))
-	if !ok || bits == 128 {
+	if !ok || bits == 128 || op == "ZINDEXW" && bits == 64 {
 		return fmt.Errorf("arm64 %s has an invalid destination arrangement: %q", op, ins.Raw)
 	}
 	hasReg := ins.Args[0].Kind == asm.OpReg || ins.Args[1].Kind == asm.OpReg
@@ -110,6 +110,9 @@ func (c *arm64Ctx) lowerSVEPermute(op asm.Op, ins asm.Instr) error {
 }
 
 func (c *arm64Ctx) lowerSVEQuadPermute(name string, n, m, dst int) error {
+	if !c.nativeAArch64 {
+		return fmt.Errorf("%w: arm64 Z%s .Q requires a native AArch64 target", asm.ErrProbeNeedsContext, strings.ToUpper(name))
+	}
 	left, err := c.loadZIdx(n)
 	if err != nil {
 		return err

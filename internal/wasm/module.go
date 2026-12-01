@@ -63,23 +63,31 @@ func refTypes(ref asm.WASMRefType) (asm.LLVMType, string, bool) {
 	}
 }
 
-func (m *Module) table(index uint32) (asm.WASMTableBinding, error) {
+func (m *Module) validateTable(index uint32) (asm.WASMTableBinding, asm.LLVMType, error) {
 	binding, ok := m.bindings.Tables[index]
 	if !ok {
-		return binding, fmt.Errorf("%w: wasm table %d has no module binding", asm.ErrProbeNeedsContext, index)
+		return binding, "", fmt.Errorf("%w: wasm table %d has no module binding", asm.ErrProbeNeedsContext, index)
 	}
 	typ, _, validRef := refTypes(binding.Ref)
 	if !validRef || binding.Symbol == "" || !utf8.ValidString(binding.Symbol) ||
 		strings.ContainsRune(binding.Symbol, 0) || strings.HasPrefix(binding.Symbol, "llvm.") {
-		return binding, fmt.Errorf("wasm: invalid binding for table %d", index)
+		return binding, "", fmt.Errorf("wasm: invalid binding for table %d", index)
 	}
 	if m.tables == nil {
 		m.tables = make(map[string]uint32)
 	}
 	if other, ok := m.tables[binding.Symbol]; ok && other != index {
-		return binding, fmt.Errorf("wasm: tables %d and %d share linker symbol %q", other, index, binding.Symbol)
+		return binding, "", fmt.Errorf("wasm: tables %d and %d share linker symbol %q", other, index, binding.Symbol)
 	}
 	m.tables[binding.Symbol] = index
+	return binding, typ, nil
+}
+
+func (m *Module) table(index uint32) (asm.WASMTableBinding, error) {
+	binding, typ, err := m.validateTable(index)
+	if err != nil {
+		return binding, err
+	}
 	return binding, m.declare(binding.Symbol, fmt.Sprintf("%s = external addrspace(1) global [0 x %s]", llvmQuotedGlobal(binding.Symbol), typ))
 }
 
@@ -187,7 +195,7 @@ func (s *wasmExtState) nativeTableSize(table string) (wasmValue, error) {
 
 func (s *wasmExtState) lowerModuleInstruction(op string, ins asm.Instr) error {
 	m := s.module
-	if m.target != "wasm32" && m.target != "wasm64" {
+	if m == nil || (m.target != "wasm32" && m.target != "wasm64") {
 		return fmt.Errorf("%w: wasm %s needs an explicit WebAssembly target", asm.ErrProbeNeedsContext, op)
 	}
 	switch op {
@@ -305,7 +313,7 @@ func (s *wasmExtState) lowerPassive(op string, ins asm.Instr) error {
 	case "DATADROP":
 		binding = m.bindings.DataSegments[indices[0]].Drop
 	case "TABLEINIT":
-		if _, err := m.table(indices[1]); err != nil {
+		if _, _, err := m.validateTable(indices[1]); err != nil {
 			return err
 		}
 		binding = m.bindings.ElemSegments[indices[0]].InitByTable[indices[1]]

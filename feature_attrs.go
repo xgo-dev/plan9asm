@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/xgo-dev/plan9asm/internal/arm64"
@@ -12,25 +13,54 @@ import (
 
 const featureAttrBase = 200
 
-type featureAttrRegistry struct {
-	order []string
-	refs  map[string]string
+type featureAttrKey struct {
+	features string
+	noinline bool
 }
 
+type featureAttrRegistry struct {
+	nextID int
+	order  []featureAttrKey
+	refs   map[featureAttrKey]string
+}
+
+var attrGroupRefPattern = regexp.MustCompile(`#([0-9]+)`)
+
 func newFeatureAttrRegistry() *featureAttrRegistry {
-	return &featureAttrRegistry{refs: make(map[string]string)}
+	return &featureAttrRegistry{
+		nextID: featureAttrBase,
+		refs:   make(map[featureAttrKey]string),
+	}
+}
+
+func (r *featureAttrRegistry) reserveFromAttrs(attrs string) {
+	for _, m := range attrGroupRefPattern.FindAllStringSubmatch(attrs, -1) {
+		if id, err := strconv.Atoi(m[1]); err == nil && id >= r.nextID {
+			r.nextID = id + 1
+		}
+	}
 }
 
 func (r *featureAttrRegistry) ref(features string) string {
+	return r.refWithNoinline(features, false)
+}
+
+func (r *featureAttrRegistry) refNoinline(features string) string {
+	return r.refWithNoinline(features, true)
+}
+
+func (r *featureAttrRegistry) refWithNoinline(features string, noinline bool) string {
 	if features == "" {
 		return ""
 	}
-	if ref, ok := r.refs[features]; ok {
+	key := featureAttrKey{features: features, noinline: noinline}
+	if ref, ok := r.refs[key]; ok {
 		return ref
 	}
-	ref := fmt.Sprintf("#%d", featureAttrBase+len(r.order))
-	r.order = append(r.order, features)
-	r.refs[features] = ref
+	ref := fmt.Sprintf("#%d", r.nextID)
+	r.nextID++
+	r.order = append(r.order, key)
+	r.refs[key] = ref
 	return ref
 }
 
@@ -38,8 +68,12 @@ func (r *featureAttrRegistry) emit(b *strings.Builder) {
 	if len(r.order) == 0 {
 		return
 	}
-	for _, features := range r.order {
-		fmt.Fprintf(b, "attributes %s = { \"target-features\"=%q }\n", r.refs[features], features)
+	for _, key := range r.order {
+		if key.noinline {
+			fmt.Fprintf(b, "attributes %s = { noinline \"target-features\"=%q }\n", r.refs[key], key.features)
+		} else {
+			fmt.Fprintf(b, "attributes %s = { \"target-features\"=%q }\n", r.refs[key], key.features)
+		}
 	}
 	b.WriteString("\n")
 }
@@ -84,21 +118,7 @@ func inferFuncTargetFeaturesForGOARCH(arch Arch, goarch string, fn Func) string 
 				add("+simd128")
 			}
 		case ArchAMD64:
-			if features := x86.AVX512SpecialFPFeatures(ins.Op, ins.Args); features != "" {
-				add(strings.Split(features, ",")...)
-			}
-			switch {
-			case goarch == "386" && (op == "MOVOU" || op == "PCMPEQB" || op == "PCMPEQL" || op == "PMOVMSKB"):
-				add("+sse2")
-			case strings.HasPrefix(op, "CRC32"):
-				add("+crc32", "+sse4.2")
-			case op == "PCLMULQDQ":
-				add("+pclmul", "+sse4.1")
-			case op == "PSHUFB" || op == "VPSHUFB":
-				add("+ssse3")
-			case op == "AESENC" || op == "AESENCLAST" || op == "AESDEC" || op == "AESDECLAST" || op == "AESIMC" || op == "AESKEYGENASSIST":
-				add("+aes")
-			}
+			add(x86.RequiredInstrFeatures(goarch, ins)...)
 		case ArchARM64:
 			if ins.Op == OpWORD && len(ins.Args) == 1 && ins.Args[0].Kind == OpImm &&
 				ins.Args[0].ImmRaw == "" && (uint32(ins.Args[0].Imm)>>25)&15 == 2 {
@@ -152,8 +172,14 @@ func inferFuncTargetFeaturesForGOARCH(arch Arch, goarch string, fn Func) string 
 				}
 			case "ZAESDIMC", "ZAESEMC", "ZPMULL", "ZPMLAL":
 				add("+sve2", "+sve-aes2")
-			case "ZAESIMC", "ZAESMC", "ZPMULLB", "ZPMULLT":
+			case "ZAESIMC", "ZAESMC":
 				add("+sve2-aes")
+			case "ZPMULLB", "ZPMULLT":
+				if len(ins.Args) == 3 && strings.HasSuffix(strings.ToUpper(ins.Args[2].String()), ".Q") {
+					add("+sve2-aes")
+				} else {
+					add("+sve", "+sve2")
+				}
 			case "ZRAX1":
 				add("+sve2-sha3")
 			case "ZSM4E", "ZSM4EKEY":
@@ -175,7 +201,7 @@ func inferFuncTargetFeaturesForGOARCH(arch Arch, goarch string, fn Func) string 
 				if fp8Features != "" {
 					break
 				}
-				if len(ins.Args) == 3 && strings.HasSuffix(ins.Args[2].String(), ".D") {
+				if len(ins.Args) == 3 && strings.HasSuffix(strings.ToUpper(ins.Args[2].String()), ".D") {
 					add("+f64mm")
 				} else {
 					add("+f32mm")
@@ -189,18 +215,17 @@ func inferFuncTargetFeaturesForGOARCH(arch Arch, goarch string, fn Func) string 
 			// floating-point registers; this does not raise the target-wide CPU
 			// baseline.
 			for _, arg := range ins.Args {
-				var reg string
 				switch arg.Kind {
 				case OpReg:
-					reg = strings.ToUpper(string(arg.Reg))
+					reg := strings.ToUpper(string(arg.Reg))
+					if reg == "FPCR" || reg == "FPSR" || (len(reg) >= 2 && reg[0] == 'F' && reg[1] >= '0' && reg[1] <= '9') {
+						add("+vfp2")
+					}
 				case OpIdent:
-					reg = strings.ToUpper(arg.Ident)
-				default:
-					continue
-				}
-				if reg == "FPCR" || reg == "FPSR" || strings.HasPrefix(reg, "F") {
-					add("+vfp2")
-					break
+					reg := strings.ToUpper(arg.Ident)
+					if reg == "FPCR" || reg == "FPSR" {
+						add("+vfp2")
+					}
 				}
 			}
 		}
@@ -233,34 +258,82 @@ func arm64InstrUsesSVE(op string, ins Instr) bool {
 		(len(op) >= 2 && op[0] == 'Z' && op[1] >= 'A' && op[1] <= 'Z') {
 		return true
 	}
-	for _, a := range ins.Args {
-		var txt string
-		switch a.Kind {
-		case OpReg:
-			txt = string(a.Reg)
-		case OpSym:
-			txt = a.Sym
-		case OpIdent:
-			txt = a.Ident
-		case OpRegList:
-			for _, r := range a.RegList {
-				u := strings.ToUpper(string(r))
-				if (len(u) >= 2 && (u[0] == 'Z' || u[0] == 'P') && u[1] >= '0' && u[1] <= '9') ||
-					(len(u) >= 3 && strings.HasPrefix(u, "PN") && u[2] >= '0' && u[2] <= '9') {
+	if !arm64IsBranchOp(op) {
+		for _, a := range ins.Args {
+			switch a.Kind {
+			case OpReg:
+				if arm64IsSVERegToken(string(a.Reg), false) {
 					return true
 				}
+			case OpIdent:
+				if arm64IsSVERegToken(a.Ident, false) {
+					return true
+				}
+			case OpSym:
+				if !strings.Contains(a.Sym, "(") && arm64IsSVERegToken(a.Sym, false) {
+					return true
+				}
+			case OpRegList:
+				for _, r := range a.RegList {
+					if arm64IsSVERegToken(string(r), false) {
+						return true
+					}
+				}
 			}
-			continue
-		default:
-			continue
-		}
-		u := strings.ToUpper(strings.TrimSpace(txt))
-		if (len(u) >= 2 && (u[0] == 'Z' || u[0] == 'P') && u[1] >= '0' && u[1] <= '9') ||
-			(len(u) >= 3 && strings.HasPrefix(u, "PN") && u[2] >= '0' && u[2] <= '9') {
-			return true
 		}
 	}
 	return false
+}
+
+func arm64IsBranchOp(op string) bool {
+	switch op {
+	case "B", "BL", "JMP", "CALL", "CBZ", "CBNZ", "CBZW", "CBNZW", "TBZ", "TBNZ",
+		"BEQ", "BNE", "BHS", "BLO", "BMI", "BPL", "BVS", "BVC", "BHI", "BLS",
+		"BGE", "BLT", "BGT", "BLE", "BAL", "BNV":
+		return true
+	}
+	return false
+}
+
+func arm64IsSVERegToken(raw string, pnOnly bool) bool {
+	u := strings.ToUpper(strings.TrimSpace(raw))
+	var rest string
+	maxIdx := 15
+	switch {
+	case strings.HasPrefix(u, "PN"):
+		rest = u[2:]
+	case !pnOnly && strings.HasPrefix(u, "Z"):
+		rest = u[1:]
+		maxIdx = 31
+	case !pnOnly && strings.HasPrefix(u, "P"):
+		rest = u[1:]
+	default:
+		return false
+	}
+	i := 0
+	for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+		i++
+	}
+	if i == 0 || i > 2 {
+		return false
+	}
+	n, err := strconv.Atoi(rest[:i])
+	if err != nil || n < 0 || n > maxIdx {
+		return false
+	}
+	if i == len(rest) {
+		return true
+	}
+	return rest[i] == '.' || rest[i] == '/' || rest[i] == '['
+}
+
+func arm64ArgHasElemSuffix(arg Operand, elem byte) bool {
+	u := strings.ToUpper(strings.TrimSpace(arg.String()))
+	dot := strings.IndexByte(u, '.')
+	if dot < 0 || dot+1 >= len(u) {
+		return false
+	}
+	return u[dot+1] == elem
 }
 
 func arm64InstrUsesF64MM(op string, ins Instr) bool {
@@ -282,27 +355,41 @@ func arm64InstrUsesSVE2p1(op string, ins Instr) bool {
 		"ZZIPQ1", "ZZIPQ2", "ZUZPQ1", "ZUZPQ2", "ZPMOV", "ZEXTQ",
 		"ZADDQV", "ZANDQV", "ZEORQV", "ZORQV", "ZSMAXQV", "ZSMINQV", "ZUMAXQV", "ZUMINQV",
 		"ZFADDQV", "ZFMAXQV", "ZFMAXNMQV", "ZFMINQV", "ZFMINNMQV",
-		"ZDUPQ", "ZTBLQ", "ZTBXQ", "ZSCLAMP", "ZUCLAMP", "ZFCLAMP", "ZSDOT", "ZUDOT", "ZFDOT",
+		"ZDUPQ", "ZTBLQ", "ZTBXQ", "ZSCLAMP", "ZUCLAMP", "ZFCLAMP",
 		"ZBFMLSLB", "ZBFMLSLT", "ZBFCLAMP",
 		"ZSQCVTN", "ZSQCVTUN", "ZUQCVTN", "ZSQRSHRN", "ZSQRSHRUN", "ZUQRSHRN":
 		return true
+	case "ZSDOT", "ZUDOT", "ZFDOT":
+		if len(ins.Args) == 3 && arm64ArgHasElemSuffix(ins.Args[1], 'H') && arm64ArgHasElemSuffix(ins.Args[2], 'S') {
+			return true
+		}
 	case "PWHILEGE", "PWHILEGT", "PWHILEHI", "PWHILEHS", "PWHILELE", "PWHILELO", "PWHILELS", "PWHILELT":
 		if len(ins.Args) == 3 && ins.Args[2].Kind == OpRegList {
 			return true
 		}
 	}
-	for _, arg := range ins.Args {
-		var name string
-		switch arg.Kind {
-		case OpReg:
-			name = string(arg.Reg)
-		case OpSym:
-			name = arg.Sym
-		case OpIdent:
-			name = arg.Ident
-		}
-		if len(name) >= 3 && strings.EqualFold(name[:2], "PN") && name[2] >= '0' && name[2] <= '9' {
-			return true
+	if !arm64IsBranchOp(op) {
+		for _, arg := range ins.Args {
+			switch arg.Kind {
+			case OpReg:
+				if arm64IsSVERegToken(string(arg.Reg), true) {
+					return true
+				}
+			case OpIdent:
+				if arm64IsSVERegToken(arg.Ident, true) {
+					return true
+				}
+			case OpSym:
+				if !strings.Contains(arg.Sym, "(") && arm64IsSVERegToken(arg.Sym, true) {
+					return true
+				}
+			case OpRegList:
+				for _, r := range arg.RegList {
+					if arm64IsSVERegToken(string(r), true) {
+						return true
+					}
+				}
+			}
 		}
 	}
 	return false
@@ -327,7 +414,30 @@ func arm64InstrUsesSVE2(op string) bool {
 
 var targetFeaturesAttr = regexp.MustCompile(`"target-features"\s*=\s*"([^"]*)"`)
 
+func (r *featureAttrRegistry) checkConflicts(attrs, required string) error {
+	if required == "" || attrs == "" {
+		return nil
+	}
+	match := targetFeaturesAttr.FindStringSubmatchIndex(attrs)
+	if match == nil {
+		return nil
+	}
+	existing := strings.Split(attrs[match[2]:match[3]], ",")
+	for _, want := range strings.Split(required, ",") {
+		if len(want) < 2 {
+			continue
+		}
+		for _, feature := range existing {
+			if strings.TrimSpace(feature) == "-"+want[1:] {
+				return fmt.Errorf("required target feature %s conflicts with explicit %s", want, strings.TrimSpace(feature))
+			}
+		}
+	}
+	return nil
+}
+
 func (r *featureAttrRegistry) merge(attrs, required string) (string, error) {
+	r.reserveFromAttrs(attrs)
 	if required == "" {
 		return attrs, nil
 	}

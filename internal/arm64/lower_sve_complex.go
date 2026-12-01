@@ -76,7 +76,11 @@ func (c *arm64Ctx) lowerSVEComplex(ins asm.Instr) error {
 		if dot {
 			limit = out.bits.lanes()
 		}
-		if add || predicated || ins.Op == "ZFTMAD" || in.bits != 16 && in.bits != 32 && !dot || lane >= limit || right > 7 {
+		regLimit := 7
+		if in.bits == 32 || dot && in.bits == 16 {
+			regLimit = 15
+		}
+		if add || predicated || ins.Op == "ZFTMAD" || in.bits != 16 && in.bits != 32 && !dot || lane >= limit || right > regLimit {
 			return bad
 		}
 		if !strings.EqualFold(arm64OpText(data[0]), fmt.Sprintf("Z%d.%c[%d]", right, sveLaneLetter(in.bits)-'a'+'A', lane)) {

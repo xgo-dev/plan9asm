@@ -27,22 +27,17 @@ func TestScanOrthogonalFormatMatrixAllArches(t *testing.T) {
 		maxNonSVEUnsup int
 		minForms       int
 	}{
-		// x86 intentionally rejects unmodeled AVX-512 special FP ops (VRCP14/28, VRSQRT14/28,
-		// VEXP2, VGETEXP, VGETMANT, VRNDSCALE, VREDUCE, VSCALEF, VRANGE, VFIXUPIMM),
-		// non-0x0c PCMP*STR*, privileged/system/segment/RTM/legacy-trap stubs,
-		// unmodeled approximate x87 transcendentals/remainders/env/FXAM ops,
-		// and 64-bit-invalid BCD ops rather than emitting approximate or placeholder IR.
+		// x86 rejects privileged/system/RTM/legacy-trap/64-bit-invalid BCD forms
+		// and unsupported operand combinations rather than emitting placeholder IR.
 		{goarch: "386", arch: plan9asm.ArchAMD64, maxUnsup: 1020, minForms: 10000},
 		{goarch: "amd64", arch: plan9asm.ArchAMD64, maxUnsup: 1020, minForms: 10000},
-		// ARM intentionally rejects unmodeled runtime pseudo-ops DUFFZERO/DUFFCOPY.
+		// ARM rejects unmodeled runtime pseudo-ops DUFFZERO/DUFFCOPY.
 		{goarch: "arm", arch: plan9asm.ArchARM, maxUnsup: 2, minForms: 400},
 		// ARM64 keeps strict <= arm64MaxUnsup on non-SVE forms (explicitly rejecting
-		// privileged AT/IC and raw-word DWORD), while honestly rejecting unmodeled
-		// SVE2/SME forms rather than emitting placeholder IR.
+		// privileged AT/IC and raw-word DWORD), while rejecting unmodeled SME/SVE forms.
 		{goarch: "arm64", arch: plan9asm.ArchARM64, maxUnsup: 900, maxNonSVEUnsup: arm64MaxUnsup, minForms: 900},
-		// Wasm honestly rejects the 9 unmodeled segment/table/pseudo ops
-		// (DataDrop, ElemDrop, MemoryInit, ResumePoint, TableCopy/Fill/Grow/Init/Size).
-		{goarch: "wasm", arch: plan9asm.ArchWASM, maxUnsup: 9, minForms: 200},
+		// Wasm lowers module/table/segment/RESUMEPOINT forms when context bindings are present.
+		{goarch: "wasm", arch: plan9asm.ArchWASM, maxUnsup: 2, minForms: 200},
 	}
 
 	for _, tc := range cases {

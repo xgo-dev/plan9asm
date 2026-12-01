@@ -2,6 +2,7 @@ package x86
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/xgo-dev/plan9asm/internal/asm"
@@ -37,7 +38,7 @@ func avx512FPEncodingFor(spec asm.OpSpec) (avx512FPEncoding, bool) {
 }
 
 func avx512FPSpec(op asm.Op) (asm.OpSpec, avx512FPEncoding, bool) {
-	base, _, _ := strings.Cut(string(op), ".")
+	base, _, _ := strings.Cut(strings.ToUpper(string(op)), ".")
 	spec, _ := x86M3TailTable.Lookup(asm.Op(base))
 	encoding, ok := avx512FPEncodingFor(spec)
 	return spec, encoding, ok
@@ -62,14 +63,14 @@ func AVX512SpecialFPFeatures(op asm.Op, args []asm.Operand) string {
 }
 
 func (c *amd64Ctx) lowerAVX512SpecialFP(spec asm.OpSpec, encoding avx512FPEncoding, ins asm.Instr) error {
-	if !c.isX86TargetTriple() {
-		return fmt.Errorf("%w: %s requires an explicit x86 target triple", asm.ErrProbeNeedsContext, spec.Op)
+	if !matchesX86Target(c.goarch, c.targetTriple) {
+		return fmt.Errorf("%w: %s requires an explicit x86 target triple for %s", asm.ErrProbeNeedsContext, spec.Op, c.goarch)
 	}
 
 	var zeroMask, broadcast bool
 	var embedded string
 	seenSuffix := make(map[string]bool, 3)
-	for _, suffix := range strings.Split(string(ins.Op), ".")[1:] {
+	for _, suffix := range strings.Split(strings.ToUpper(string(ins.Op)), ".")[1:] {
 		if seenSuffix[suffix] {
 			return fmt.Errorf("amd64 %s: repeated EVEX suffix %q", spec.Op, suffix)
 		}
@@ -131,11 +132,17 @@ func (c *amd64Ctx) lowerAVX512SpecialFP(spec asm.OpSpec, encoding avx512FPEncodi
 	if embedded != "" {
 		operands = append(operands, "{"+strings.ToLower(strings.ReplaceAll(embedded, "_", "-"))+"}")
 	}
-	var inputs []string
+	type evexInput struct {
+		kind     string // "mem", "vec", "mask"
+		memTy    string
+		val      string
+		directOp string
+	}
+	var inputs []evexInput
 	constraints := []string{"=&v"}
-	addInput := func(constraint, operand string) string {
+	addInput := func(constraint string, in evexInput) string {
 		constraints = append(constraints, constraint)
-		inputs = append(inputs, operand)
+		inputs = append(inputs, in)
 		return fmt.Sprintf("$%d", len(inputs))
 	}
 	for i, arg := range args[firstSource : len(args)-1] {
@@ -151,7 +158,12 @@ func (c *amd64Ctx) lowerAVX512SpecialFP(spec asm.OpSpec, encoding avx512FPEncodi
 			if scalar || broadcast {
 				memTy = fmt.Sprintf("i%d", spec.LaneBits)
 			}
-			op := addInput("*m", fmt.Sprintf("ptr elementtype(%s) %s", memTy, ptr))
+			op := addInput("*m", evexInput{
+				kind:     "mem",
+				memTy:    memTy,
+				val:      ptr,
+				directOp: fmt.Sprintf("ptr elementtype(%s) %s", memTy, ptr),
+			})
 			if broadcast {
 				op += fmt.Sprintf("{1to%d}", vi.totalBits/int(spec.LaneBits))
 			}
@@ -167,7 +179,11 @@ func (c *amd64Ctx) lowerAVX512SpecialFP(spec asm.OpSpec, encoding avx512FPEncodi
 		if err != nil {
 			return err
 		}
-		operands = append(operands, addInput("v", vi.byteVecTy+" "+v))
+		operands = append(operands, addInput("v", evexInput{
+			kind:     "vec",
+			val:      v,
+			directOp: vi.byteVecTy + " " + v,
+		}))
 	}
 
 	out := "$0"
@@ -178,7 +194,11 @@ func (c *amd64Ctx) lowerAVX512SpecialFP(spec asm.OpSpec, encoding avx512FPEncodi
 		}
 		n := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i16\n", n, m)
-		out += "{" + addInput("{k1}", "i16 %"+n) + "}"
+		out += "{" + addInput("{k1}", evexInput{
+			kind:     "mask",
+			val:      "%" + n,
+			directOp: "i16 %" + n,
+		}) + "}"
 		if zeroMask {
 			out += "{z}"
 		}
@@ -190,13 +210,69 @@ func (c *amd64Ctx) lowerAVX512SpecialFP(spec asm.OpSpec, encoding avx512FPEncodi
 		if err != nil {
 			return err
 		}
-		addInput("0", vi.byteVecTy+" "+old)
+		addInput("0", evexInput{
+			kind:     "vec",
+			val:      old,
+			directOp: vi.byteVecTy + " " + old,
+		})
 	}
 	operands = append(operands, out)
 	constraints = append(constraints, "~{memory}")
+	asmStr := strings.ToLower(string(spec.Op)) + " " + strings.Join(operands, ", ")
+	constraintStr := strings.Join(constraints, ",")
+
+	needFeats := strings.Split(AVX512SpecialFPFeatures(ins.Op, ins.Args), ",")
+	sort.Strings(needFeats)
+	if c.hasOuterFeatures(needFeats...) {
+		directInputs := make([]string, len(inputs))
+		for i, in := range inputs {
+			directInputs[i] = in.directOp
+		}
+		result := c.newTmp()
+		fmt.Fprintf(c.b, "  %%%s = call %s asm sideeffect %q, %q(%s)\n",
+			result, vi.byteVecTy, asmStr, constraintStr, strings.Join(directInputs, ", "))
+		return vi.storeVec(dst, "%"+result)
+	}
+
+	var helperParams, helperAsmInputs, callerArgs, keyParts []string
+	var helperBody strings.Builder
+	helperParams = append(helperParams, "ptr %out")
+	callerArgs = append(callerArgs, "ptr %x86_feat_res")
+	vecScratch := 0
+	for i, in := range inputs {
+		switch in.kind {
+		case "mem":
+			p := fmt.Sprintf("%%p%d", i)
+			helperParams = append(helperParams, "ptr "+p)
+			helperAsmInputs = append(helperAsmInputs, fmt.Sprintf("ptr elementtype(%s) %s", in.memTy, p))
+			callerArgs = append(callerArgs, "ptr "+in.val)
+			keyParts = append(keyParts, "m:"+in.memTy)
+		case "vec":
+			p := fmt.Sprintf("%%p%d", i)
+			v := fmt.Sprintf("%%v%d", i)
+			helperParams = append(helperParams, "ptr "+p)
+			fmt.Fprintf(&helperBody, "  %s = load %s, ptr %s, align 1\n", v, vi.byteVecTy, p)
+			helperAsmInputs = append(helperAsmInputs, vi.byteVecTy+" "+v)
+			slot := fmt.Sprintf("%%x86_feat_arg%d", vecScratch)
+			vecScratch++
+			fmt.Fprintf(c.b, "  store %s %s, ptr %s, align 1\n", vi.byteVecTy, in.val, slot)
+			callerArgs = append(callerArgs, "ptr "+slot)
+			keyParts = append(keyParts, "v:"+vi.byteVecTy)
+		case "mask":
+			k := fmt.Sprintf("%%k%d", i)
+			helperParams = append(helperParams, "i16 "+k)
+			helperAsmInputs = append(helperAsmInputs, "i16 "+k)
+			callerArgs = append(callerArgs, "i16 "+in.val)
+			keyParts = append(keyParts, "k")
+		}
+	}
+	fmt.Fprintf(&helperBody, "  %%r = call %s asm sideeffect %q, %q(%s)\n",
+		vi.byteVecTy, asmStr, constraintStr, strings.Join(helperAsmInputs, ", "))
+	fmt.Fprintf(&helperBody, "  store %s %%r, ptr %%out, align 1\n  ret void\n", vi.byteVecTy)
+	helperKey := "avx512fp|" + vi.byteVecTy + "|" + asmStr + "|" + constraintStr + "|" + strings.Join(keyParts, ",")
+	helper := c.getOrDefineFeatHelper(helperKey, "void", strings.Join(helperParams, ", "), strings.Join(needFeats, ","), helperBody.String())
+	fmt.Fprintf(c.b, "  call void %s(%s)\n", helper, strings.Join(callerArgs, ", "))
 	result := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = call %s asm sideeffect %q, %q(%s)\n",
-		result, vi.byteVecTy, strings.ToLower(string(spec.Op))+" "+strings.Join(operands, ", "),
-		strings.Join(constraints, ","), strings.Join(inputs, ", "))
+	fmt.Fprintf(c.b, "  %%%s = load %s, ptr %%x86_feat_res, align 1\n", result, vi.byteVecTy)
 	return vi.storeVec(dst, "%"+result)
 }

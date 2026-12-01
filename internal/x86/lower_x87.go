@@ -133,7 +133,7 @@ func (c *amd64Ctx) computeX87SWCWInit() []bool {
 						enqueue(tgt, cur)
 					}
 				}
-			case isX86FlagCondJumpOp(op):
+			case isX86CondJumpOp(op):
 				terminated = true
 				if len(ins.Args) == 1 {
 					if tgt, ok := resolveTarget(bi, ii, ins.Args[0]); ok {
@@ -335,8 +335,12 @@ func (c *amd64Ctx) lowerX87(op asm.Op, ins asm.Instr) (ok bool, terminated bool,
 		}
 		av := c.loadX87Value(a)
 		b := c.loadX87Value(bv)
+		tagA := c.getX87Tag(a)
+		tagB := c.getX87Tag(bv)
 		c.storeX87Value(a, b)
 		c.storeX87Value(bv, av)
+		c.setX87TagBit(a, tagB)
+		c.setX87TagBit(bv, tagA)
 		c.projectX87Status("0", 0x0200)
 		return true, false, nil
 
@@ -521,6 +525,7 @@ func (c *amd64Ctx) loadX87Value(index int) x87Value {
 func (c *amd64Ctx) storeX87Value(index int, value x87Value) {
 	ptr := c.x87SlotPtr(index)
 	fmt.Fprintf(c.b, "  store %s %s, ptr %s\n", x87ValueType, value, ptr)
+	c.setX87Tag(index, true)
 }
 
 // adjustX87Top adds delta (modulo 8: -1 on push/FDECSTP, +1 on pop/FINCSTP)
@@ -540,7 +545,6 @@ func (c *amd64Ctx) pushX87Value(value x87Value) error {
 	// value without touching any of the other 7 physical registers R0..R7.
 	c.adjustX87Top(-1)
 	c.storeX87Value(0, value)
-	c.setX87Tag(0, true)
 	return nil
 }
 
@@ -562,6 +566,28 @@ func (c *amd64Ctx) x87TagMask(index int) string {
 	phys := c.x87IR("add i16 %s, %d", top, index)
 	shift := c.x87IR("trunc i16 %s to i8", c.x87IR("and i16 %s, 7", phys))
 	return c.x87IR("shl i8 1, %s", shift)
+}
+
+func (c *amd64Ctx) getX87Tag(index int) string {
+	if c.x87TagSlot == "" {
+		return "true"
+	}
+	mask := c.x87TagMask(index)
+	tags := c.x87IR("load i8, ptr %s", c.x87TagSlot)
+	bit := c.x87IR("and i8 %s, %s", tags, mask)
+	return c.x87IR("icmp ne i8 %s, 0", bit)
+}
+
+func (c *amd64Ctx) setX87TagBit(index int, occupied string) {
+	if c.x87TagSlot == "" {
+		return
+	}
+	mask := c.x87TagMask(index)
+	tags := c.x87IR("load i8, ptr %s", c.x87TagSlot)
+	set := c.x87IR("or i8 %s, %s", tags, mask)
+	cleared := c.x87IR("and i8 %s, %s", tags, c.x87IR("xor i8 %s, -1", mask))
+	next := c.x87IR("select i1 %s, i8 %s, i8 %s", occupied, set, cleared)
+	fmt.Fprintf(c.b, "  store i8 %s, ptr %s\n", next, c.x87TagSlot)
 }
 
 func (c *amd64Ctx) setX87Tag(index int, occupied bool) {

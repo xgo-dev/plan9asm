@@ -323,8 +323,12 @@ func (c *amd64Ctx) lowerX87ExtFCMOV(op asm.Op, ins asm.Instr) error {
 	}
 	sv := c.loadX87Value(srcIdx)
 	dv := c.loadX87Value(dstIdx)
+	sTag := c.getX87Tag(srcIdx)
+	dTag := c.getX87Tag(dstIdx)
 	sel := x87Value(c.x87IR("select i1 %s, %s %s, %s %s", cond, x87ValueType, sv, x87ValueType, dv))
+	selTag := c.x87IR("select i1 %s, i1 %s, i1 %s", cond, sTag, dTag)
 	c.storeX87Value(dstIdx, sel)
+	c.setX87TagBit(dstIdx, selTag)
 	return nil
 }
 

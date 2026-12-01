@@ -77,7 +77,7 @@ func (c *amd64Ctx) lowerNativeSelector(spec asm.OpSpec, ins asm.Instr) error {
 		if err != nil {
 			return err
 		}
-		p, ptrType, segment, err := c.nativeStateMem(args[1])
+		p, ptrType, segment, err := c.nativeStateMem(args[1], int64(spec.Width/4), false)
 		if err != nil {
 			return err
 		}
@@ -121,7 +121,7 @@ func (c *amd64Ctx) lowerNativeSelector(spec asm.OpSpec, ins asm.Instr) error {
 			c.storeNativeSelectorZF(flag)
 			return c.storeRegSized(dst.Reg, asm.I16, value)
 		}
-		p, ptrType, segment, err := c.nativeStateMem(dst)
+		p, ptrType, segment, err := c.nativeStateMem(dst, 2, true)
 		if err != nil {
 			return err
 		}
@@ -157,13 +157,21 @@ func (c *amd64Ctx) lowerNativeSelector(spec asm.OpSpec, ins asm.Instr) error {
 	return nil
 }
 
-func (c *amd64Ctx) nativeStateMem(op asm.Operand) (ptr, ptrType, segment string, err error) {
+func (c *amd64Ctx) nativeStateMem(op asm.Operand, width int64, write bool) (ptr, ptrType, segment string, err error) {
 	if op.Kind == asm.OpFP {
-		if c.classicFrame == "" {
-			return "", "", "", fmt.Errorf("%w: native x86 instruction needs an addressable FP frame", asm.ErrProbeNeedsContext)
+		if c.classicFrame != "" {
+			if write {
+				c.markFPResultRangeAddrTaken(op.FPOffset, width)
+			}
+			return c.classicFramePtr(op.FPOffset), "ptr", "", nil
 		}
-		c.markFPResultAddrTaken(op.FPOffset)
-		return c.classicFramePtr(op.FPOffset), "ptr", "", nil
+		if alloca, ty, ok := c.fpResultAlloca(op.FPOffset); ok && width > 0 && x86ABI0SlotBytes(ty, c.goarch) >= width {
+			if write {
+				c.markFPResultAddrTaken(op.FPOffset)
+			}
+			return alloca, "ptr", "", nil
+		}
+		return "", "", "", fmt.Errorf("%w: native x86 instruction needs an addressable FP frame", asm.ErrProbeNeedsContext)
 	}
 	ptr, ptrType, err = c.resolveMemPtr(op)
 	switch ptrType {

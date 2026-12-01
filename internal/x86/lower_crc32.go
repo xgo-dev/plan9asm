@@ -39,35 +39,31 @@ func (c *amd64Ctx) lowerCrc32(op asm.Op, ins asm.Instr) (ok bool, terminated boo
 
 	switch op {
 	case "CRC32Q":
-		call := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call i64 @llvm.x86.sse42.crc32.64.64(i64 %s, i64 %s)\n", call, dv, sv)
-		return true, false, c.storeReg(dst, "%"+call)
+		call := c.emitX86CRC32Call("64.64", "i64", "i64", dv, "i64", sv)
+		return true, false, c.storeReg(dst, call)
 
 	case "CRC32L":
 		crc32 := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i32\n", crc32, dv)
-		call := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call i32 @llvm.x86.sse42.crc32.32.32(i32 %%%s, i32 %s)\n", call, crc32, sv)
+		call := c.emitX86CRC32Call("32.32", "i32", "i32", "%"+crc32, "i32", sv)
 		z := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i32 %%%s to i64\n", z, call)
+		fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", z, call)
 		return true, false, c.storeReg(dst, "%"+z)
 
 	case "CRC32W":
 		crc32 := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i32\n", crc32, dv)
-		call := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call i32 @llvm.x86.sse42.crc32.32.16(i32 %%%s, i16 %s)\n", call, crc32, sv)
+		call := c.emitX86CRC32Call("32.16", "i32", "i32", "%"+crc32, "i16", sv)
 		z := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i32 %%%s to i64\n", z, call)
+		fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", z, call)
 		return true, false, c.storeReg(dst, "%"+z)
 
 	case "CRC32B":
 		crc32 := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i32\n", crc32, dv)
-		call := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call i32 @llvm.x86.sse42.crc32.32.8(i32 %%%s, i8 %s)\n", call, crc32, sv)
+		call := c.emitX86CRC32Call("32.8", "i32", "i32", "%"+crc32, "i8", sv)
 		z := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i32 %%%s to i64\n", z, call)
+		fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", z, call)
 		return true, false, c.storeReg(dst, "%"+z)
 	}
 	return true, false, fmt.Errorf("amd64: unknown CRC32 op %s", op)

@@ -101,6 +101,9 @@ func translateIRText(file *File, opt Options) (string, error) {
 	}
 	var body strings.Builder
 	attrRegistry := newFeatureAttrRegistry()
+	for _, sig := range opt.Sigs {
+		attrRegistry.reserveFromAttrs(sig.Attrs)
+	}
 	for i := range file.Funcs {
 		fn := &file.Funcs[i]
 		name := resolve(fn.Sym)
@@ -120,8 +123,16 @@ func translateIRText(file *File, opt Options) (string, error) {
 		if err := validateResolvedImmediates(file.Arch, *fn); err != nil {
 			return "", fmt.Errorf("%s: %w", name, err)
 		}
-		features := inferFuncTargetFeaturesForGOARCH(file.Arch, opt.Goarch, *fn)
-		sig.Attrs, err = attrRegistry.merge(sig.Attrs, features)
+		allFeatures := inferFuncTargetFeaturesForGOARCH(file.Arch, opt.Goarch, *fn)
+		if err := attrRegistry.checkConflicts(sig.Attrs, allFeatures); err != nil {
+			return "", fmt.Errorf("%s: %w", name, err)
+		}
+		useX86CFG := file.Arch == ArchAMD64 && (opt.Goarch == "386" || (opt.Goarch == "amd64" && x86.FuncNeedsCFG(*fn)))
+		outerFeatures := allFeatures
+		if useX86CFG {
+			outerFeatures = x86.AlwaysExecutedFeatures(opt.Goarch, *fn)
+		}
+		sig.Attrs, err = attrRegistry.merge(sig.Attrs, outerFeatures)
 		if err != nil {
 			return "", fmt.Errorf("%s: %w", name, err)
 		}
@@ -140,10 +151,10 @@ func translateIRText(file *File, opt Options) (string, error) {
 			body.WriteString("\n")
 			continue
 		}
-		if file.Arch == ArchAMD64 && (opt.Goarch == "386" || (opt.Goarch == "amd64" && x86.FuncNeedsCFG(*fn))) {
+		if useX86CFG {
 			callOpt := opt
 			callOpt.ResolveSym = resolve
-			if err := x86.TranslateFuncWithOptions(&body, *fn, sig, callOpt); err != nil {
+			if err := x86.TranslateFuncWithFeatureAttrs(&body, *fn, sig, callOpt, attrRegistry.refNoinline); err != nil {
 				return "", fmt.Errorf("%s: %w", name, err)
 			}
 			body.WriteString("\n")
@@ -171,6 +182,14 @@ func translateIRText(file *File, opt Options) (string, error) {
 		if opt.WASMABI == WASMABIGo {
 			for _, name := range []string{"SP", "CTXT", "g", "RET0", "RET1", "RET2", "RET3", "PAUSE"} {
 				externGlobals[name] = true
+			}
+			for _, fn := range file.Funcs {
+				for _, ins := range fn.Instrs {
+					if strings.EqualFold(string(ins.Op), "CallImport") {
+						externGlobals[resolve(fn.Sym)+"$wasmimport"] = true
+						break
+					}
+				}
 			}
 		}
 		if err := wasmModule.EmitDeclarations(&b, externGlobals); err != nil {

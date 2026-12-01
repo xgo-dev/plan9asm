@@ -28,7 +28,7 @@ func amd64SplitBlocks(fn asm.Func) []amd64Block {
 			return true
 		}
 		op := asm.Op(strings.ToUpper(string(ins.Op)))
-		return op == "JMP" || isX86FlagCondJumpOp(op)
+		return op == "JMP" || isX86CondJumpOp(op)
 	}
 
 	linear := make([]asm.Instr, 0, len(fn.Instrs))
@@ -80,7 +80,7 @@ func pcBranchOffset(ins asm.Instr) (off int64, ok bool) {
 	if len(ins.Args) != 1 || ins.Args[0].Kind != asm.OpMem || ins.Args[0].Mem.Base != asm.PC {
 		return 0, false
 	}
-	if ins.Op != "JMP" && !isX86FlagCondJumpOp(ins.Op) {
+	if ins.Op != "JMP" && !isX86CondJumpOp(ins.Op) {
 		return 0, false
 	}
 	return ins.Args[0].Mem.Off, true

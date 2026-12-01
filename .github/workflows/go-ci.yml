@@ -260,6 +260,19 @@ jobs:
           PLAN9ASM_TEST_X86_64_QEMU: qemu-x86_64
         run: go test . -run '^TestCrossArchX86PrivateFXSpill$/././^avx-only-base$' -count=1 -v
 
+      - name: Verify x86 runtime CPU dispatch fallback on low-feature CPU
+        env:
+          QEMU_CPU: Nehalem
+          PLAN9ASM_TEST_X86_64_QEMU: qemu-x86_64
+        run: go test . -run '^TestCrossArchX86FallbackCPUDispatch$' -count=1 -v
+
+      - name: Verify x86 runtime CPU dispatch extended path on max CPU
+        env:
+          QEMU_CPU: max
+          PLAN9ASM_TEST_EXPECT_EXT: '1'
+          PLAN9ASM_TEST_X86_64_QEMU: qemu-x86_64
+        run: go test . -run '^TestCrossArchX86FallbackCPUDispatch$' -count=1 -v
+
   arm64-sve2p1-runtime:
     name: ARM64 SVE2.1 differential execution
     runs-on: ubuntu-26.04
@@ -283,7 +296,7 @@ jobs:
       - name: Compare SVE instruction families with Go assembler output
         env:
           PLAN9ASM_SVE2P1_QEMU: qemu-aarch64
-        run: go test . -run '^TestARM64SVE(PredicateCounters|Quadwords|QuadGatherScatter|WhileForms|AddressAndPredicateMove|DataFamilies)$' -count=1 -v
+        run: go test . -run '^TestARM64SVE(PredicateCounters|Quadwords|QuadGatherScatter|WhileForms|AddressAndPredicateMove|DataFamilies|CoreBaselineSemantics)$' -count=1 -v
 
   amd64-diff-gate:
     name: amd64-diff-gate (Linux, LLVM 22)

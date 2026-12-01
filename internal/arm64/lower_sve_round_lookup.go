@@ -52,6 +52,9 @@ func (c *arm64Ctx) lowerSVEPredicatedFloat(ins asm.Instr) error {
 
 // Order instruction execution with explicit FPCR and FPSR accesses.
 func (c *arm64Ctx) lowerSVEPredicatedFPNative(code string, dst, src, pred int, out, in sveIntShape, tied bool) error {
+	if !c.nativeAArch64 {
+		return fmt.Errorf("%w: arm64 native SVE floating-point instruction requires a native AArch64 target", asm.ErrProbeNeedsContext)
+	}
 	input, err := c.sveLoadTypedZ(src, in.vec())
 	if err != nil {
 		return err
@@ -113,6 +116,9 @@ func (c *arm64Ctx) lowerSVEFindPredicate(ins asm.Instr) error {
 		dst.Kind != asm.OpReg || dst.Reg != asm.ZR && !sveScalarRegister(dst.Reg, false) {
 		return bad
 	}
+	if !c.nativeAArch64 {
+		return fmt.Errorf("%w: arm64 %s requires a native AArch64 target", asm.ErrProbeNeedsContext, ins.Op)
+	}
 	name := strings.ToLower(string(ins.Op[1:]))
 	code := fmt.Sprintf("%s $0, $1, $2.%c", name, sveLaneLetter(sveIntShape(bits)))
 	const ty = "<vscale x 16 x i1>"
@@ -173,6 +179,9 @@ func (c *arm64Ctx) lowerSVESmallLookup(ins asm.Instr) error {
 		}
 		result = c.sveIntrinsic(ty, "luti4.lane.x2."+shape.suffix(), ty+" "+table, ty+" "+other, indexType+" "+indices, fmt.Sprintf("i32 %d", lane))
 	case name == "luti4" && bits == 16:
+		if !c.nativeAArch64 {
+			return fmt.Errorf("%w: arm64 %s single-register .H form requires a native AArch64 target", asm.ErrProbeNeedsContext, ins.Op)
+		}
 		// The single-register halfword table requires VL >= 256.
 		// Preserve the instruction in its original control-flow path.
 		tmp := c.newTmp()
