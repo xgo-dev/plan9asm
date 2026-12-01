@@ -181,14 +181,37 @@ func TestSplitSymPlusOffAndSBExprOffsets(t *testing.T) {
 			t.Fatalf("ParseMem(%q) = (%+v, %v), want Base=%q Off=%d", tc.in, got, ok, tc.wantBase, tc.wantOff)
 		}
 	}
-	if name, off, ok := ParseFP("a+(64>>1*2-8)(FP)"); !ok || name != "a" || off != 8 {
-		t.Fatalf("ParseFP(rsh expr) = (%q, %d, %v), want (a, 8, true)", name, off, ok)
+	for _, tc := range []struct {
+		in       string
+		wantName string
+		wantOff  int64
+	}{
+		{"a+(64>>1*2-8)(FP)", "a", 8},
+		{`a+'\''(FP)`, "a", '\''},
+		{"a+'+'(FP)", "a", '+'},
+		{"b+8+0(FP)", "b", 8},
+		{"b+(8+0)(FP)", "b", 8},
+		{"b+8(FP)", "b", 8},
+		{"b-0+8(FP)", "b", 8},
+		{"b-8+16(FP)", "b", 8},
+		{"b+16-8(FP)", "b", 8},
+		{"b+4*2(FP)", "b", 8},
+		{"ret+8+0(FP)", "ret", 8},
+	} {
+		if name, off, ok := ParseFP(tc.in); !ok || name != tc.wantName || off != tc.wantOff {
+			t.Fatalf("ParseFP(%q) = (%q, %d, %v), want (%q, %d, true)", tc.in, name, off, ok, tc.wantName, tc.wantOff)
+		}
+		if name, off, ok := ParseFPAddr("$" + tc.in); !ok || name != tc.wantName || off != tc.wantOff {
+			t.Fatalf("ParseFPAddr(%q) = (%q, %d, %v), want (%q, %d, true)", "$"+tc.in, name, off, ok, tc.wantName, tc.wantOff)
+		}
 	}
-	if name, off, ok := ParseFP(`a+'\''(FP)`); !ok || name != "a" || off != '\'' {
-		t.Fatalf("ParseFP(escaped quote) = (%q, %d, %v), want (a, 39, true)", name, off, ok)
+	for _, nonFP := range []string{"0(FP)", "+8(FP)", "(FP)", "b(FP)", "retpc-8(FP)"} {
+		if name, off, ok := ParseFP(nonFP); ok {
+			t.Fatalf("ParseFP(%q) = (%q, %d, true), want false", nonFP, name, off)
+		}
 	}
-	if name, off, ok := ParseFP("a+'+'(FP)"); !ok || name != "a" || off != '+' {
-		t.Fatalf("ParseFP(char '+') = (%q, %d, %v), want (a, 43, true)", name, off, ok)
+	if mem, ok := ParseMem("*4(SP)"); !ok || mem.Base != SP || mem.Off != 4 {
+		t.Fatalf("ParseMem(*4(SP)) = (%+v, %v), want Base=SP Off=4", mem, ok)
 	}
 }
 
@@ -306,5 +329,95 @@ func TestCmdAsmImmExprPrecedenceAndLiterals(t *testing.T) {
 	stmts := SplitSemicolons(`MOVD $·symtbl+';'(SB), R5; MOVD $·symtbl+'\''(SB), R6; DATA ·s+0(SB)/8, $"a\"b;c"; RET`)
 	if len(stmts) != 4 || stmts[0] != `MOVD $·symtbl+';'(SB), R5` || stmts[1] != `MOVD $·symtbl+'\''(SB), R6` || stmts[2] != `DATA ·s+0(SB)/8, $"a\"b;c"` || stmts[3] != "RET" {
 		t.Fatalf("SplitSemicolons(quoted) = %#v", stmts)
+	}
+
+	// DATA double-quoted string normalization must match Go cmd/asm's lex.Make
+	// (literal U+00B7 '·' -> '.', U+2215 '∕' -> '/') before strconv.Unquote,
+	// while preserving escaped forms like "\u00b7" and "\u2215".
+	for _, tc := range []struct {
+		stmt string
+		want []byte
+	}{
+		{`·tab+0(SB)/8, $"·∕"`, []byte{0x2e, 0x2f}},
+		{`·tab+0(SB)/2, $"·∕"`, []byte{0x2e, 0x2f}},
+		{`·tab+0(SB)/8, $"·"`, []byte{0x2e}},
+		{`·tab+0(SB)/8, $"∕"`, []byte{0x2f}},
+		{`·tab+0(SB)/8, $"\u00b7"`, []byte{0xc2, 0xb7}},
+		{`·tab+0(SB)/8, $"\u2215"`, []byte{0xe2, 0x88, 0x95}},
+		{`·tab+0(SB)/8, $"\u00b7\u2215"`, []byte{0xc2, 0xb7, 0xe2, 0x88, 0x95}},
+		{`·tab+0(SB)/8, $"./"`, []byte{0x2e, 0x2f}},
+		{`·tab+0(SB)/8, $"a//b"`, []byte("a//b")},
+	} {
+		got, err := ParseDATAStmt(ArchARM64, tc.stmt)
+		if err != nil {
+			t.Fatalf("ParseDATAStmt(%q) err = %v", tc.stmt, err)
+		}
+		if string(got.Payload) != string(tc.want) {
+			t.Fatalf("ParseDATAStmt(%q) payload = %x, want %x", tc.stmt, got.Payload, tc.want)
+		}
+	}
+
+	// Pure-integer cmd/asm evaluation failures must propagate ErrInvalidImmExpr
+	// and never silently fall back to float bit patterns or zero offsets.
+	for _, invalidExpr := range []string{
+		"(-8/2)",
+		"-8/2",
+		"(1/0)",
+		"(-8%2)",
+		"(1%0)",
+		"(-8>>1)",
+		"(1<<(-1))",
+		"(8>>(-1))",
+		"(1<<2*3)",
+		"(1<<4>>1)",
+		"(0x8000000000000000/2)",
+		"0xffffffffffffffff1",
+	} {
+		if _, ok, err := EvalImmExpr(invalidExpr); ok || !errors.Is(err, ErrInvalidImmExpr) {
+			t.Fatalf("EvalImmExpr(%q) = (ok=%v, err=%v), want ErrInvalidImmExpr", invalidExpr, ok, err)
+		}
+		if op, err := ParseOperand("$" + invalidExpr); !errors.Is(err, ErrInvalidImmExpr) {
+			t.Fatalf("ParseOperand($%s) = (%+v, %v), want ErrInvalidImmExpr", invalidExpr, op, err)
+		}
+		if ds, err := ParseDATAStmt(ArchARM64, "·tab+0(SB)/8, $"+invalidExpr); !errors.Is(err, ErrInvalidImmExpr) {
+			t.Fatalf("ParseDATAStmt($%s) = (%+v, %v), want ErrInvalidImmExpr", invalidExpr, ds, err)
+		}
+	}
+	for _, badOp := range []string{
+		"b+(-8/2)(FP)",
+		"$b+(-8/2)(FP)",
+		"$·symtbl+(-8/2)(SB)",
+		"·symtbl+(-8/2)(SB)",
+		"·mask+(-8/2)(SB)(BX*8)",
+		"(-8/2)(AX)",
+		"4+(-8/2)(AX)",
+		"local+(-8/2)(SP)",
+		"$(-8/2)(R1)",
+	} {
+		if op, err := ParseOperand(badOp); !errors.Is(err, ErrInvalidImmExpr) {
+			t.Fatalf("ParseOperand(%q) = (%+v, %v), want ErrInvalidImmExpr", badOp, op, err)
+		}
+	}
+	if _, err := parseGLOBLStmt("·tab(SB), 24, $(-8/2)"); !errors.Is(err, ErrInvalidImmExpr) {
+		t.Fatalf("parseGLOBLStmt((-8/2)) err = %v, want ErrInvalidImmExpr", err)
+	}
+	if _, err := ParseDATAStmt(ArchARM64, "·tab+(-8/2)(SB)/8, $1"); !errors.Is(err, ErrInvalidImmExpr) {
+		t.Fatalf("ParseDATAStmt(bad addr) err = %v, want ErrInvalidImmExpr", err)
+	}
+	if _, err := parseOperandsCSV(ArchWASM, "F32CONST", "$(-8/2)"); !errors.Is(err, ErrInvalidImmExpr) {
+		t.Fatalf("parseOperandsCSV(WASM F32CONST $(-8/2)) err = %v, want ErrInvalidImmExpr", err)
+	}
+	// Genuine floating-point constants and symbolic placeholders still succeed.
+	if op, err := ParseOperand("$(-4.0)"); err != nil || op.Kind != OpImm || op.ImmRaw != "" {
+		t.Fatalf("ParseOperand($(-4.0)) = (%+v, %v), want float immediate", op, err)
+	}
+	if ds, err := ParseDATAStmt(ArchARM64, "·tab+0(SB)/8, $(-4.0)"); err != nil || !ds.floatLiteral {
+		t.Fatalf("ParseDATAStmt($(-4.0)) = (%+v, %v), want float DATA", ds, err)
+	}
+	if op, err := ParseOperand("$0x48|((0&8)>>1)"); err != nil || op.Kind != OpImm || op.Imm != 0x48 {
+		t.Fatalf("ParseOperand($0x48|((0&8)>>1)) = (%+v, %v), want OpImm 0x48", op, err)
+	}
+	if op, err := ParseOperand("$(16 + callbackArgs__size)"); err != nil || op.Kind != OpImm || op.ImmRaw != "$(16 + callbackArgs__size)" {
+		t.Fatalf("ParseOperand(symbolic placeholder) = (%+v, %v)", op, err)
 	}
 }

@@ -1,11 +1,20 @@
 package asm
 
 import (
+	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"text/scanner"
 	"unicode/utf8"
 )
+
+// ErrInvalidImmExpr reports a pure integer constant expression that violates
+// Go cmd/asm's integer evaluation rules (e.g. division/modulo/right-shift of a
+// value with the high bit set, division by zero, negative shift count, or
+// invalid shift chaining such as 1<<2*3). Callers must propagate this error
+// instead of re-interpreting the expression as a float or placeholder.
+var ErrInvalidImmExpr = errors.New("invalid integer constant expression")
 
 const (
 	asmTokLSH    rune = -100
@@ -22,6 +31,15 @@ type asmExprParser struct {
 	tokens []asmExprToken
 	pos    int
 	failed bool
+	errMsg string
+}
+
+func (p *asmExprParser) fail(msg string) uint64 {
+	if !p.failed {
+		p.failed = true
+		p.errMsg = msg
+	}
+	return 0
 }
 
 func lexAsmExpr(v string) ([]asmExprToken, bool) {
@@ -76,15 +94,36 @@ func lexAsmExpr(v string) ([]asmExprToken, bool) {
 	return tokens, true
 }
 
+func isPureIntExprTokens(tokens []asmExprToken) bool {
+	hasAtom := false
+	for _, t := range tokens {
+		switch t.tok {
+		case scanner.Int, scanner.Char:
+			hasAtom = true
+		case '+', '-', '*', '/', '%', '&', '|', '^', '~', '(', ')', asmTokLSH, asmTokRSH, asmTokAndNot:
+		default:
+			return false
+		}
+	}
+	return hasAtom
+}
+
+// normalizeAsmQuotedLiteral applies Go cmd/asm's lex.Make substitution
+// (U+00B7 '·' -> '.', U+2215 '∕' -> '/') to raw source literal text before
+// strconv.Unquote so literal '·'/'∕' map to '.'/'/' while escape sequences
+// such as "\u00b7" or "\u2215" retain their escaped code points.
+func normalizeAsmQuotedLiteral(raw string) string {
+	normalized := strings.ReplaceAll(raw, "\u00B7", ".")
+	return strings.ReplaceAll(normalized, "\u2215", "/")
+}
+
 // evalAsmCharLiteral evaluates a single-quoted Plan 9 character literal using
 // Go cmd/asm's lex.Make substitution (U+00B7 '·' -> '.', U+2215 '∕' -> '/').
 func evalAsmCharLiteral(raw string) (uint64, bool) {
 	if len(raw) < 3 || raw[0] != '\'' || raw[len(raw)-1] != '\'' {
 		return 0, false
 	}
-	normalized := strings.ReplaceAll(raw, "\u00B7", ".")
-	normalized = strings.ReplaceAll(normalized, "\u2215", "/")
-	unquoted, err := strconv.Unquote(normalized)
+	unquoted, err := strconv.Unquote(normalizeAsmQuotedLiteral(raw))
 	if err != nil {
 		return 0, false
 	}
@@ -153,37 +192,38 @@ func (p *asmExprParser) term() uint64 {
 		case '/':
 			p.next()
 			if int64(value) < 0 {
-				p.failed = true
-				return 0
+				return p.fail("divide of value with high bit set")
 			}
 			divisor := p.factor()
 			if divisor == 0 {
-				p.failed = true
-				return 0
+				return p.fail("division by zero")
 			}
 			value /= divisor
 		case '%':
 			p.next()
 			divisor := p.factor()
-			if int64(value) < 0 || divisor == 0 {
-				p.failed = true
-				return 0
+			if int64(value) < 0 {
+				return p.fail("modulo of value with high bit set")
+			}
+			if divisor == 0 {
+				return p.fail("modulo by zero")
 			}
 			value %= divisor
 		case asmTokLSH:
 			p.next()
 			shift := p.factor()
 			if int64(shift) < 0 {
-				p.failed = true
-				return 0
+				return p.fail("negative left shift count")
 			}
 			return value << shift
 		case asmTokRSH:
 			p.next()
 			shift := p.term()
-			if int64(shift) < 0 || int64(value) < 0 {
-				p.failed = true
-				return 0
+			if int64(shift) < 0 {
+				return p.fail("negative right shift count")
+			}
+			if int64(value) < 0 {
+				return p.fail("right shift of value with high bit set")
 			}
 			value >>= shift
 		case '&':
@@ -207,14 +247,12 @@ func (p *asmExprParser) factor() uint64 {
 		if u, err := strconv.ParseUint(tok.text, 0, 64); err == nil {
 			return u
 		}
-		p.failed = true
-		return 0
+		return p.fail("integer literal overflow")
 	case scanner.Char:
 		if v, ok := evalAsmCharLiteral(tok.text); ok {
 			return v
 		}
-		p.failed = true
-		return 0
+		return p.fail("invalid character literal")
 	case '+':
 		return +p.factor()
 	case '-':
@@ -224,27 +262,40 @@ func (p *asmExprParser) factor() uint64 {
 	case '(':
 		v := p.expr()
 		if p.next().tok != ')' {
-			p.failed = true
-			return 0
+			return p.fail("missing closing paren")
 		}
 		return v
 	default:
-		p.failed = true
-		return 0
+		return p.fail("unexpected token")
 	}
+}
+
+// EvalImmExpr evaluates an integer constant expression using Go cmd/asm's
+// tokenization and operator-precedence rules. It distinguishes:
+//   - (val, true, nil): valid integer constant expression;
+//   - (0, false, nil): not a pure integer expression (e.g. contains float
+//     literals or symbolic identifiers);
+//   - (0, false, err): pure integer expression that failed cmd/asm evaluation
+//     (wrapping ErrInvalidImmExpr).
+func EvalImmExpr(v string) (uint64, bool, error) {
+	tokens, ok := lexAsmExpr(v)
+	if !ok || !isPureIntExprTokens(tokens) {
+		return 0, false, nil
+	}
+	p := asmExprParser{tokens: tokens}
+	val := p.expr()
+	if p.failed {
+		return 0, false, fmt.Errorf("%w: %s", ErrInvalidImmExpr, p.errMsg)
+	}
+	if p.pos != len(p.tokens) {
+		return 0, false, fmt.Errorf("%w: unexpected token %q", ErrInvalidImmExpr, p.tokens[p.pos].text)
+	}
+	return val, true, nil
 }
 
 // ParseImmExpr evaluates an integer constant expression using Go cmd/asm's
 // tokenization and operator-precedence rules.
 func ParseImmExpr(v string) (uint64, bool) {
-	tokens, ok := lexAsmExpr(v)
-	if !ok {
-		return 0, false
-	}
-	p := asmExprParser{tokens: tokens}
-	val := p.expr()
-	if p.failed || p.pos != len(p.tokens) {
-		return 0, false
-	}
-	return val, true
+	val, ok, _ := EvalImmExpr(v)
+	return val, ok
 }

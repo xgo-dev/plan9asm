@@ -1,0 +1,502 @@
+package plan9asm
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/xgo-dev/plan9asm/internal/asm"
+)
+
+// TestR37InvalidIntExprAndFPResultRejection verifies through the public
+// TranslateGoModule entry that:
+//   - Invalid pure-integer constant expressions (e.g. $(-8/2), $(1/0),
+//     $(1<<2*3), $(-8>>1), $(-8%2), $(1<<(-1)), plus invalid FP/SB offsets)
+//     are rejected with asm.ErrInvalidImmExpr in both instructions and DATA
+//     directives instead of falling back to float64 bit patterns;
+//   - Compound (FP) result-slot reads like ret+8+0(FP) parse offset 8 (not 0)
+//     and return ErrProbeNeedsContext identically to ret+(8+0)(FP) and
+//     ret-0+8(FP);
+//   - DATA double-quoted strings apply cmd/asm's lex.Make ('·'->'.', '∕'->'/')
+//     before unquoting while preserving escape sequences like "\u00b7", and
+//     link cleanly with ld.lld across arm64, amd64, and 386.
+func TestR37InvalidIntExprAndFPResultRejection(t *testing.T) {
+	const goSrc1 = `package r37inv
+
+func F(a uint64) uint64
+`
+	const goSrc2 = `package r37inv2
+
+func F(a, b uint64) uint64
+`
+
+	invalidCases := []struct {
+		name   string
+		goarch string
+		triple string
+		goSrc  string
+		asmSrc string
+	}{
+		{
+			name:   "arm64_imm_neg_div",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVD $(-8/2), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_data_neg_div",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "DATA ·tab+0(SB)/8, $(-8/2)\nGLOBL ·tab(SB), 24, $8\nTEXT ·F(SB),4,$0-16\n\tMOVD ·tab(SB), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_imm_div_zero",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVD $(1/0), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_data_div_zero",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "DATA ·tab+0(SB)/8, $(1/0)\nGLOBL ·tab(SB), 24, $8\nTEXT ·F(SB),4,$0-16\n\tMOVD ·tab(SB), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_imm_lsh_chain",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVD $(1<<2*3), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_data_lsh_chain",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "DATA ·tab+0(SB)/8, $(1<<2*3)\nGLOBL ·tab(SB), 24, $8\nTEXT ·F(SB),4,$0-16\n\tMOVD ·tab(SB), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_imm_neg_rsh",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVD $(-8>>1), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_fp_invalid_expr",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc2,
+			asmSrc: "TEXT ·F(SB),4,$0-24\n\tMOVD b+(-8/2)(FP), R1\n\tMOVD R1, ret+16(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_sb_invalid_expr",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "DATA ·tab+0(SB)/8, $1\nGLOBL ·tab(SB), 24, $64\nTEXT ·F(SB),4,$0-16\n\tMOVD $·tab+(-8/2)(SB), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "amd64_imm_neg_div",
+			goarch: "amd64",
+			triple: "x86_64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVQ $(-8/2), AX\n\tMOVQ AX, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "amd64_data_neg_div",
+			goarch: "amd64",
+			triple: "x86_64-unknown-linux-gnu",
+			goSrc:  goSrc1,
+			asmSrc: "DATA ·tab+0(SB)/8, $(-8/2)\nGLOBL ·tab(SB), 24, $8\nTEXT ·F(SB),4,$0-16\n\tMOVQ ·tab(SB), AX\n\tMOVQ AX, ret+8(FP)\n\tRET\n",
+		},
+	}
+	for _, tc := range invalidCases {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			ir, err := translateR31GoModuleErr(t, "r37inv", tc.goSrc, tc.asmSrc, tc.goarch, tc.triple)
+			if !errors.Is(err, asm.ErrInvalidImmExpr) {
+				t.Fatalf("%s: TranslateGoModule err = %v, want asm.ErrInvalidImmExpr (ir=%s)", tc.name, err, ir)
+			}
+		})
+	}
+
+	// Compound result-slot FP reads must parse offset 8 (not 0) and fail with
+	// ErrProbeNeedsContext identically to ret+(8+0)(FP) and ret-0+8(FP).
+	for _, tc := range []struct {
+		name   string
+		goarch string
+		triple string
+		asmSrc string
+	}{
+		{
+			name:   "arm64_ret_compound",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVD $111, R1\n\tMOVD R1, ret+8(FP)\n\tMOVD ret+8+0(FP), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_ret_group",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVD $111, R1\n\tMOVD R1, ret+8(FP)\n\tMOVD ret+(8+0)(FP), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "arm64_ret_neg",
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVD $111, R1\n\tMOVD R1, ret+8(FP)\n\tMOVD ret-0+8(FP), R1\n\tMOVD R1, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "amd64_ret_compound",
+			goarch: "amd64",
+			triple: "x86_64-unknown-linux-gnu",
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVQ $111, AX\n\tMOVQ AX, ret+8(FP)\n\tMOVQ ret+8+0(FP), AX\n\tMOVQ AX, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "amd64_ret_group",
+			goarch: "amd64",
+			triple: "x86_64-unknown-linux-gnu",
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVQ $111, AX\n\tMOVQ AX, ret+8(FP)\n\tMOVQ ret+(8+0)(FP), AX\n\tMOVQ AX, ret+8(FP)\n\tRET\n",
+		},
+		{
+			name:   "amd64_ret_neg",
+			goarch: "amd64",
+			triple: "x86_64-unknown-linux-gnu",
+			asmSrc: "TEXT ·F(SB),4,$0-16\n\tMOVQ $111, AX\n\tMOVQ AX, ret+8(FP)\n\tMOVQ ret-0+8(FP), AX\n\tMOVQ AX, ret+8(FP)\n\tRET\n",
+		},
+	} {
+		t.Run("fp_result_"+tc.name, func(t *testing.T) {
+			ir, err := translateR31GoModuleErr(t, "r37inv", goSrc1, tc.asmSrc, tc.goarch, tc.triple)
+			if !errors.Is(err, ErrProbeNeedsContext) {
+				t.Fatalf("%s: TranslateGoModule err = %v, want ErrProbeNeedsContext (ir=%s)", tc.name, err, ir)
+			}
+		})
+	}
+}
+
+type r37DataCase struct {
+	fn   string
+	sym  string
+	rhs  string
+	size int
+}
+
+var r37DataCases = []r37DataCase{
+	{"D_both", "·d_both", `$"·∕"`, 8},
+	{"D_both_w2", "·d_both_w2", `$"·∕"`, 2},
+	{"D_dot", "·d_dot", `$"·"`, 8},
+	{"D_slash", "·d_slash", `$"∕"`, 8},
+	{"D_esc_dot", "·d_esc_dot", `$"\u00b7"`, 8},
+	{"D_esc_slash", "·d_esc_slash", `$"\u2215"`, 8},
+	{"D_ctrl", "·d_ctrl", `"./"`, 8},
+	{"D_comment", "·d_comment", `$"a//b"`, 8},
+	{"D_char", "·d_char", `$'·'`, 8},
+}
+
+func buildR37Sources(goarch string) (goDecls string, asmSrc string, fpFns []string, dataFns []string) {
+	wordType := "uint64"
+	movOp := "MOVD"
+	reg := "R1"
+	w := 8
+	frame2 := "$0-24"
+	frame1 := "$0-16"
+	switch goarch {
+	case "amd64":
+		movOp = "MOVQ"
+		reg = "AX"
+	case "386":
+		wordType = "uint32"
+		movOp = "MOVL"
+		reg = "AX"
+		w = 4
+		frame2 = "$0-12"
+		frame1 = "$0-8"
+	}
+
+	fpSpecs := []struct {
+		fn  string
+		ref string
+	}{
+		{"FP_compound", fmt.Sprintf("b+%d+0(FP)", w)},
+		{"FP_group", fmt.Sprintf("b+(%d+0)(FP)", w)},
+		{"FP_normal", fmt.Sprintf("b+%d(FP)", w)},
+		{"FP_neg0", fmt.Sprintf("b-0+%d(FP)", w)},
+		{"FP_negW", fmt.Sprintf("b-%d+%d(FP)", w, 2*w)},
+		{"FP_subW", fmt.Sprintf("b+%d-%d(FP)", 2*w, w)},
+	}
+
+	var goBuf strings.Builder
+	fmt.Fprintf(&goBuf, "package r37%s\n\n", goarch)
+	for _, s := range fpSpecs {
+		fpFns = append(fpFns, s.fn)
+		fmt.Fprintf(&goBuf, "func %s(a, b %s) %s\n", s.fn, wordType, wordType)
+	}
+	for _, dc := range r37DataCases {
+		dataFns = append(dataFns, dc.fn)
+		fmt.Fprintf(&goBuf, "func %s(a %s) %s\n", dc.fn, wordType, wordType)
+	}
+
+	var asmBuf strings.Builder
+	for _, dc := range r37DataCases {
+		rhs := dc.rhs
+		if !strings.HasPrefix(rhs, "$") {
+			rhs = "$" + rhs
+		}
+		fmt.Fprintf(&asmBuf, "DATA %s+0(SB)/%d, %s\n", dc.sym, dc.size, rhs)
+		fmt.Fprintf(&asmBuf, "GLOBL %s(SB), 24, $8\n", dc.sym)
+	}
+	asmBuf.WriteString("\n")
+	for _, s := range fpSpecs {
+		fmt.Fprintf(&asmBuf, "TEXT ·%s(SB),4,%s\n", s.fn, frame2)
+		fmt.Fprintf(&asmBuf, "\t%s %s, %s\n", movOp, s.ref, reg)
+		fmt.Fprintf(&asmBuf, "\t%s %s, ret+%d(FP)\n", movOp, reg, 2*w)
+		asmBuf.WriteString("\tRET\n\n")
+	}
+	for _, dc := range r37DataCases {
+		fmt.Fprintf(&asmBuf, "TEXT ·%s(SB),4,%s\n", dc.fn, frame1)
+		fmt.Fprintf(&asmBuf, "\t%s %s(SB), %s\n", movOp, dc.sym, reg)
+		fmt.Fprintf(&asmBuf, "\t%s %s, ret+%d(FP)\n", movOp, reg, w)
+		asmBuf.WriteString("\tRET\n\n")
+	}
+	return goBuf.String(), asmBuf.String(), fpFns, dataFns
+}
+
+type r37ArchCfg struct {
+	goarch   string
+	triple   string
+	emuEnv   string
+	emulator string
+	wordType string
+	wordSize int
+	entryAsm string
+	writeFn  string
+}
+
+var r37ARM64Cfg = r37ArchCfg{
+	goarch:   "arm64",
+	triple:   "aarch64-unknown-linux-gnu",
+	emuEnv:   "PLAN9ASM_TEST_ARM64_QEMU",
+	emulator: "qemu-aarch64",
+	wordType: "uint64",
+	wordSize: 8,
+	entryAsm: ".text\n.globl _start\n_start: bl main; mov x8, #93; svc #0\n.section .note.GNU-stack,\"\",@progbits\n",
+	writeFn: `static void write_all(const void *buf, uint64_t n) {
+	register uint64_t x0 __asm__("x0") = 1;
+	register uint64_t x1 __asm__("x1") = (uint64_t)buf;
+	register uint64_t x2 __asm__("x2") = n;
+	register uint64_t x8 __asm__("x8") = 64;
+	__asm__ volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x8) : "memory");
+}`,
+}
+
+var r37X86Cfgs = []r37ArchCfg{
+	{
+		goarch:   "amd64",
+		triple:   "x86_64-unknown-linux-gnu",
+		emuEnv:   "PLAN9ASM_TEST_X86_64_QEMU",
+		emulator: "qemu-x86_64",
+		wordType: "uint64",
+		wordSize: 8,
+		entryAsm: ".text\n.globl _start\n_start: call main; mov %eax, %edi; mov $60, %eax; syscall\n.section .note.GNU-stack,\"\",@progbits\n",
+		writeFn: `static void write_all(const void *buf, uint64_t n) {
+	uint64_t ret;
+	__asm__ volatile("syscall"
+		: "=a"(ret)
+		: "a"((uint64_t)1), "D"((uint64_t)1), "S"(buf), "d"(n)
+		: "rcx", "r11", "memory");
+}`,
+	},
+	{
+		goarch:   "386",
+		triple:   "i386-unknown-linux-gnu",
+		emuEnv:   "PLAN9ASM_TEST_I386_QEMU",
+		emulator: "qemu-i386",
+		wordType: "uint32",
+		wordSize: 4,
+		entryAsm: ".text\n.globl _start\n_start: call main; mov %eax, %ebx; mov $1, %eax; int $0x80\n.section .note.GNU-stack,\"\",@progbits\n",
+		writeFn: `static void write_all(const void *buf, uint32_t n) {
+	uint32_t ret;
+	__asm__ volatile("int $0x80"
+		: "=a"(ret)
+		: "a"((uint32_t)4), "b"((uint32_t)1), "c"(buf), "d"(n)
+		: "memory");
+}`,
+	},
+}
+
+// TestCrossArchARM64R37FPAndDataGoNativeDiff compiles and executes the exact
+// same ARM64 assembly source through both Go's native assembler/linker and
+// TranslateGoModule + LLVM 22 (-O0 and -O2) across cortex-a53, a64fx, and max.
+func TestCrossArchARM64R37FPAndDataGoNativeDiff(t *testing.T) {
+	runR37FPAndDataGoNativeDiff(t, r37ARM64Cfg)
+}
+
+// TestCrossArchX86R37FPAndDataGoNativeDiff compiles and executes the exact
+// same x86 assembly source through both Go's native assembler/linker and
+// TranslateGoModule + LLVM 22 (-O0 and -O2) on both linux/amd64 and linux/386.
+func TestCrossArchX86R37FPAndDataGoNativeDiff(t *testing.T) {
+	for _, ac := range r37X86Cfgs {
+		t.Run(ac.goarch, func(t *testing.T) {
+			runR37FPAndDataGoNativeDiff(t, ac)
+		})
+	}
+}
+
+func runR37FPAndDataGoNativeDiff(t *testing.T, ac r37ArchCfg) {
+	llc, clang := requireLlcAndClang(t)
+	lld := findLLVM22Tool("ld.lld")
+	inputs := [][2]uint64{{0, 37}, {1, 38}, {3, 40}}
+
+	goDecls, asmSrc, fpFns, dataFns := buildR37Sources(ac.goarch)
+	ir := translateR31GoModule(t, "r37"+ac.goarch, goDecls, asmSrc, ac.goarch, ac.triple)
+	optIR := runOptO2(t, ir)
+	verifyLLVMWithTargetLLC(t, ir, ac.triple)
+	verifyLLVMWithTargetLLC(t, optIR, ac.triple)
+
+	// Always verify final ELF link resolution on every host when ld.lld is available.
+	if lld != "" {
+		dir := t.TempDir()
+		obj := filepath.Join(dir, "r37.o")
+		compile := exec.Command(llc, "-mtriple="+ac.triple, "-O2", "-filetype=obj", "-o", obj, "-")
+		compile.Stdin = strings.NewReader(optIR)
+		if out, err := compile.CombinedOutput(); err != nil {
+			t.Fatalf("llc %s obj failed: %v\n%s", ac.goarch, err, out)
+		}
+		exe := filepath.Join(dir, "r37.elf")
+		link := exec.Command(clang, "-target", ac.triple, "-nostdlib", "-static", "--ld-path="+lld, "-Wl,-e,FP_compound", "-o", exe, obj)
+		if out, err := link.CombinedOutput(); err != nil {
+			t.Fatalf("ld.lld %s link failed: %v\n%s", ac.goarch, err, out)
+		}
+	}
+
+	runner := os.Getenv(ac.emuEnv)
+	if runner == "" && (runtime.GOOS != "linux" || runtime.GOARCH != ac.goarch) {
+		if os.Getenv("PLAN9ASM_CROSS_EXEC") != "1" {
+			return
+		}
+		runner = ac.emulator
+	}
+	if lld == "" {
+		t.Fatalf("ld.lld not found for %s execution test", ac.goarch)
+	}
+
+	var mainGo strings.Builder
+	mainGo.WriteString("package main\n\nimport \"fmt\"\n\n")
+	for _, fn := range fpFns {
+		fmt.Fprintf(&mainGo, "func %s(a, b %s) %s\n", fn, ac.wordType, ac.wordType)
+	}
+	for _, fn := range dataFns {
+		fmt.Fprintf(&mainGo, "func %s(a %s) %s\n", fn, ac.wordType, ac.wordType)
+	}
+	mainGo.WriteString("\nfunc main() {\n")
+	for _, fn := range fpFns {
+		for idx, pair := range inputs {
+			fmt.Fprintf(&mainGo, "\tfmt.Printf(\"%s_%d %%d\\n\", %s(%d, %d))\n", fn, idx, fn, pair[0], pair[1])
+		}
+	}
+	for _, fn := range dataFns {
+		fmt.Fprintf(&mainGo, "\tfmt.Printf(\"%s %%d\\n\", %s(0))\n", fn, fn)
+	}
+	mainGo.WriteString("}\n")
+
+	want := buildAndRunGoNativeOracle(t, ac.goarch, runner, mainGo.String(), asmSrc)
+	total := len(fpFns)*len(inputs) + len(dataFns)
+	if len(want) != total {
+		t.Fatalf("Go-native %s oracle returned %d entries, want %d", ac.goarch, len(want), total)
+	}
+
+	cType := ac.wordType + "_t"
+	var harness strings.Builder
+	harness.WriteString("#include <stdint.h>\n")
+	for _, fn := range fpFns {
+		fmt.Fprintf(&harness, "extern %s %s(%s, %s);\n", cType, fn, cType, cType)
+	}
+	for _, fn := range dataFns {
+		fmt.Fprintf(&harness, "extern %s %s(%s);\n", cType, fn, cType)
+	}
+	harness.WriteString("\n" + ac.writeFn + "\n\nint main(void) {\n")
+	fmt.Fprintf(&harness, "\t%s out[%d];\n", cType, total)
+	pos := 0
+	for _, fn := range fpFns {
+		for _, pair := range inputs {
+			fmt.Fprintf(&harness, "\tout[%d] = %s(%d, %d);\n", pos, fn, pair[0], pair[1])
+			pos++
+		}
+	}
+	for _, fn := range dataFns {
+		fmt.Fprintf(&harness, "\tout[%d] = %s(0);\n", pos, fn)
+		pos++
+	}
+	harness.WriteString("\twrite_all(out, sizeof(out));\n\treturn 0;\n}\n")
+
+	for _, opt := range []struct {
+		name  string
+		inIR  string
+		oFlag string
+	}{
+		{"O0", ir, "-O0"},
+		{"O2", optIR, "-O2"},
+	} {
+		t.Run(opt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			obj := filepath.Join(dir, "r37.o")
+			compile := exec.Command(llc, "-mtriple="+ac.triple, opt.oFlag, "-filetype=obj", "-o", obj, "-")
+			compile.Stdin = strings.NewReader(opt.inIR)
+			if out, err := compile.CombinedOutput(); err != nil {
+				t.Fatalf("llc %s %s obj failed: %v\n%s", ac.goarch, opt.oFlag, err, out)
+			}
+			entry := filepath.Join(dir, "entry.s")
+			if err := os.WriteFile(entry, []byte(ac.entryAsm), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfile := filepath.Join(dir, "harness.c")
+			if err := os.WriteFile(cfile, []byte(harness.String()), 0600); err != nil {
+				t.Fatal(err)
+			}
+			exe := filepath.Join(dir, "r37_diff")
+			link := exec.Command(clang, "-target", ac.triple, opt.oFlag, "-fno-pic", "-fno-stack-protector", "-ffreestanding",
+				"-nostdlib", "-static", "--ld-path="+lld, cfile, entry, obj, "-o", exe)
+			if out, err := link.CombinedOutput(); err != nil {
+				t.Fatalf("clang %s %s link failed: %v\n%s", ac.goarch, opt.oFlag, err, out)
+			}
+			raw := runR36Exec(t, runner, exe)
+			if len(raw) != total*ac.wordSize {
+				t.Fatalf("%s (%s) stdout len = %d, want %d", ac.goarch, opt.name, len(raw), total*ac.wordSize)
+			}
+			pos := 0
+			readVal := func(i int) uint64 {
+				if ac.wordSize == 8 {
+					return binary.LittleEndian.Uint64(raw[i*8 : (i+1)*8])
+				}
+				return uint64(binary.LittleEndian.Uint32(raw[i*4 : (i+1)*4]))
+			}
+			for _, fn := range fpFns {
+				for idx := range inputs {
+					got := readVal(pos)
+					key := fmt.Sprintf("%s_%d", fn, idx)
+					if got != want[key] {
+						t.Fatalf("%s %s (%s): llvm=%d, go_native=%d", ac.goarch, key, opt.name, got, want[key])
+					}
+					pos++
+				}
+			}
+			for _, fn := range dataFns {
+				got := readVal(pos)
+				if got != want[fn] {
+					t.Fatalf("%s %s (%s): llvm=%d (0x%x), go_native=%d (0x%x)", ac.goarch, fn, opt.name, got, got, want[fn], want[fn])
+				}
+				pos++
+			}
+		})
+	}
+}

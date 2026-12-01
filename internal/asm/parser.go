@@ -161,7 +161,7 @@ func ParsePreprocessed(arch Arch, pp string) (*File, error) {
 				}
 				frameSize, argSize, err := parseTEXTFrame(parts)
 				if err != nil {
-					return nil, fmt.Errorf("line %d: %v", lineno, err)
+					return nil, fmt.Errorf("line %d: %w", lineno, err)
 				}
 				f.Funcs = append(f.Funcs, Func{Sym: sym, FrameSize: frameSize, ArgSize: argSize})
 				cur = &f.Funcs[len(f.Funcs)-1]
@@ -173,7 +173,7 @@ func ParsePreprocessed(arch Arch, pp string) (*File, error) {
 				// tracks the previous TEXT as current.
 				ds, err := ParseDATAStmt(arch, rest)
 				if err != nil {
-					return nil, fmt.Errorf("line %d: %v", lineno, err)
+					return nil, fmt.Errorf("line %d: %w", lineno, err)
 				}
 				f.Data = append(f.Data, ds)
 				continue
@@ -183,7 +183,7 @@ func ParsePreprocessed(arch Arch, pp string) (*File, error) {
 				// still tracks the previous TEXT as current.
 				gs, err := parseGLOBLStmt(rest)
 				if err != nil {
-					return nil, fmt.Errorf("line %d: %v", lineno, err)
+					return nil, fmt.Errorf("line %d: %w", lineno, err)
 				}
 				f.Globl = append(f.Globl, gs)
 				continue
@@ -204,7 +204,7 @@ func ParsePreprocessed(arch Arch, pp string) (*File, error) {
 				}
 				args, err := parseOperandsCSV(arch, op, rest)
 				if err != nil {
-					return nil, fmt.Errorf("line %d: %v", lineno, err)
+					return nil, fmt.Errorf("line %d: %w", lineno, err)
 				}
 				if len(args) != 1 || args[0].Kind != OpImm {
 					return nil, fmt.Errorf("line %d: %s expects single immediate operand: %q", lineno, op, stmt)
@@ -221,7 +221,7 @@ func ParsePreprocessed(arch Arch, pp string) (*File, error) {
 					// architecture-specific return behavior.
 					args, err := parseOperandsCSV(arch, op, rest)
 					if err != nil {
-						return nil, fmt.Errorf("line %d: %v", lineno, err)
+						return nil, fmt.Errorf("line %d: %w", lineno, err)
 					}
 					cur.Instrs = append(cur.Instrs, Instr{Op: op, Args: args, Raw: stmt})
 					continue
@@ -237,7 +237,7 @@ func ParsePreprocessed(arch Arch, pp string) (*File, error) {
 				// is responsible for rejecting unsupported ones.
 				args, err := parseOperandsCSV(arch, op, rest)
 				if err != nil {
-					return nil, fmt.Errorf("line %d: %v", lineno, err)
+					return nil, fmt.Errorf("line %d: %w", lineno, err)
 				}
 				// funcdata.h expands NO_LOCAL_POINTERS to this exact directive.
 				// Other stack map symbols still require runtime metadata support.
@@ -332,7 +332,7 @@ func ParseDATAStmt(arch Arch, rest string) (DataStmt, error) {
 	}
 	switch {
 	case strings.HasPrefix(expr, "\""):
-		str, err := strconv.Unquote(expr)
+		str, err := strconv.Unquote(normalizeAsmQuotedLiteral(expr))
 		if err != nil || int64(len(str)) > width {
 			return DataStmt{}, fmt.Errorf("invalid DATA string of width %d: %q", width, rhs)
 		}
@@ -340,7 +340,9 @@ func ParseDATAStmt(arch Arch, rest string) (DataStmt, error) {
 	case strings.HasSuffix(expr, "(SB)"):
 		ds.Addr = expr
 	default:
-		if value, ok := ParseImmExpr(expr); ok {
+		if value, ok, ierr := EvalImmExpr(expr); ierr != nil {
+			return DataStmt{}, fmt.Errorf("DATA invalid immediate %q: %w", rhs, ierr)
+		} else if ok {
 			switch width {
 			case 1, 2, 4, 8:
 				ds.Value = value
@@ -407,7 +409,9 @@ func parseGLOBLStmt(rest string) (GloblStmt, error) {
 	}
 	expr, immediate := strings.CutPrefix(sizePart, "$")
 	if immediate {
-		if n, ok := ParseImmExpr(expr); ok && int64(n) >= 0 {
+		if n, ok, ierr := EvalImmExpr(expr); ierr != nil {
+			return GloblStmt{}, fmt.Errorf("GLOBL invalid size %q: %w", sizePart, ierr)
+		} else if ok && int64(n) >= 0 {
 			return GloblStmt{Sym: sym, Flags: flags, Size: int64(n)}, nil
 		} else if !ok && strings.HasPrefix(expr, "(") && strings.HasSuffix(expr, ")") {
 			// Keep the declaration visible to source inventory. Object emission
@@ -418,14 +422,15 @@ func parseGLOBLStmt(rest string) (GloblStmt, error) {
 	return GloblStmt{}, fmt.Errorf("GLOBL invalid size %q: %q", sizePart, "GLOBL "+rest)
 }
 
-// splitSymOffset separates a Plan 9 symbol prefix from a trailing constant
+// splitSymOffsetErr separates a Plan 9 symbol prefix from a trailing constant
 // offset expression (+expr / -expr) while respecting single-quoted character
 // literals, parentheses, angle-bracket suffixes (<>, <ABI0>), and package
-// paths before a top-level middle dot (·).
-func splitSymOffset(s string) (base string, off int64, hasOff bool) {
+// paths before a top-level middle dot (·). Pure integer expressions that fail
+// cmd/asm evaluation (such as +(-8/2)) return ErrInvalidImmExpr.
+func splitSymOffsetErr(s string) (base string, off int64, hasOff bool, err error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return "", 0, false
+		return "", 0, false, nil
 	}
 	const midDot = "·"
 	lastDot := -1
@@ -502,18 +507,29 @@ func splitSymOffset(s string) (base string, off int64, hasOff bool) {
 			if candBase == "" || candBase == "$" {
 				continue
 			}
-			if delta, ok := ParseImmExpr(s[i:]); ok {
-				return candBase, int64(delta), true
+			delta, ok, ierr := EvalImmExpr(s[i:])
+			if ierr != nil {
+				return "", 0, false, ierr
+			}
+			if ok {
+				return candBase, int64(delta), true, nil
 			}
 		}
 	}
-	return s, 0, false
+	return s, 0, false, nil
+}
+
+func splitSymOffset(s string) (base string, off int64, hasOff bool) {
+	base, off, hasOff, _ = splitSymOffsetErr(s)
+	return base, off, hasOff
 }
 
 // ParseDataSymbol separates a package-qualified symbol and its assembler addend.
 func ParseDataSymbol(s string) (string, int64, error) {
 	s = strings.TrimSpace(s)
-	if base, off, ok := splitSymOffset(s); ok {
+	if base, off, ok, err := splitSymOffsetErr(s); err != nil {
+		return "", 0, fmt.Errorf("invalid DATA address %q: %w", s, err)
+	} else if ok {
 		return base, off, nil
 	}
 	// Detect unresolved symbolic offsets after the symbol name (e.g.
@@ -600,7 +616,9 @@ func parseOperandsCSV(arch Arch, op Op, s string) ([]Operand, error) {
 		// F32Const instead encodes the rounded IEEE binary32 payload.
 		if arch == ArchWASM && op == "F32CONST" && strings.HasPrefix(part, "$") {
 			expr := strings.TrimSpace(part[1:])
-			if _, integer := ParseImmExpr(expr); !integer {
+			if _, integer, ierr := EvalImmExpr(expr); ierr != nil {
+				return nil, fmt.Errorf("invalid F32CONST immediate %q: %w", part, ierr)
+			} else if !integer {
 				value, err := strconv.ParseFloat(expr, 32)
 				ok := err == nil
 				if !ok {

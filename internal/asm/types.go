@@ -354,53 +354,60 @@ func (o Operand) String() string {
 }
 
 func ParseImm(s string) (int64, bool) {
+	n, ok, _ := parseImmWithErr(s)
+	return n, ok
+}
+
+func parseImmWithErr(s string) (int64, bool, error) {
 	s = strings.TrimSpace(s)
 	if !strings.HasPrefix(s, "$") {
-		return 0, false
+		return 0, false, nil
 	}
 	v := strings.TrimPrefix(s, "$")
 	if v == "" {
-		return 0, false
+		return 0, false, nil
 	}
 	// Plan 9 character literal immediates such as $'a', $'\n', $'\x7f', $',', $'·'.
 	if r, ok := evalAsmCharLiteral(v); ok {
-		return int64(r), true
+		return int64(r), true, nil
 	}
 	// Plan9 constants are typically decimal or hex. Accept 0x too.
 	n, err := strconv.ParseInt(v, 0, 64)
 	if err == nil {
-		return n, true
+		return n, true, nil
 	}
 	// Some stdlib asm uses unsigned 64-bit immediates like 0xFFFFFFFFFFFFFFFF
 	// to mean the corresponding 64-bit bit-pattern (e.g. -1). Accept those by
 	// parsing as uint64 and converting to int64 (two's complement).
 	u, uerr := strconv.ParseUint(v, 0, 64)
 	if uerr != nil {
-		// Preserve the integer meaning of constant expressions such as $64-31.
-		// evalFloatExpr also accepts integer literals, so trying it first would
-		// accidentally store the float64 bit pattern instead of the value 33.
-		if u, ok := ParseImmExpr(v); ok {
-			return int64(u), true
+		// Preserve the integer meaning of constant expressions such as $64-31,
+		// and propagate pure-integer cmd/asm evaluation failures instead of
+		// re-interpreting them as float bit patterns or symbolic placeholders.
+		if u, ok, ierr := EvalImmExpr(v); ierr != nil {
+			return 0, false, ierr
+		} else if ok {
+			return int64(u), true, nil
 		}
 		// Floating immediates (e.g. $1.0, $6.02e23) are used by some amd64
 		// scalar FP instructions. Keep parser surface small by storing raw
 		// float64 bit-patterns in Imm.
 		if f, ferr := strconv.ParseFloat(v, 64); ferr == nil {
-			return int64(math.Float64bits(f)), true
+			return int64(math.Float64bits(f)), true, nil
 		}
 		if f, ok := ParseImmFloatExpr(v); ok {
-			return int64(math.Float64bits(f)), true
+			return int64(math.Float64bits(f)), true, nil
 		}
 		// Be permissive with symbolic immediates such as:
 		//   $(16 + callbackArgs__size)
 		// Parser/scan should accept them, but lowering must reject them
 		// explicitly via Operand.ImmRaw instead of silently materializing 0.
 		if IsSymbolicImmPlaceholder(s) {
-			return 0, true
+			return 0, true, nil
 		}
-		return 0, false
+		return 0, false, nil
 	}
-	return int64(u), true
+	return int64(u), true, nil
 }
 
 func IsSymbolicImmPlaceholder(s string) bool {
@@ -488,62 +495,44 @@ func evalFloatExpr(e ast.Expr) (float64, bool) {
 }
 
 func ParseFP(s string) (name string, off int64, ok bool) {
-	// Supports name+off(FP) and name+(expr)(FP), e.g. a_Hi+(8+8)(FP).
+	name, off, ok, _ = parseFPWithErr(s)
+	return name, off, ok
+}
+
+func parseFPWithErr(s string) (name string, off int64, ok bool, err error) {
+	// Supports name+off(FP), compound offsets such as name+8+0(FP),
+	// name-8+16(FP), name-0+8(FP), and parenthesized expressions such as
+	// a_Hi+(8+8)(FP), matching cmd/asm's symbolReference grammar.
 	s = strings.TrimSpace(s)
 	if !strings.HasSuffix(s, "(FP)") {
-		return "", 0, false
+		return "", 0, false, nil
 	}
-	base := strings.TrimSuffix(s, "(FP)")
-	plus := -1
-	depth := 0
-	inChar := false
-	for i := 0; i < len(base); i++ {
-		if inChar {
-			if base[i] == '\\' && i+1 < len(base) {
-				i++
-				continue
-			}
-			if base[i] == '\'' {
-				inChar = false
-			}
-			continue
-		}
-		switch base[i] {
-		case '\'':
-			inChar = true
-		case '(':
-			depth++
-		case ')':
-			if depth > 0 {
-				depth--
-			}
-		case '+':
-			if depth == 0 {
-				plus = i
-			}
-		}
+	base := strings.TrimSpace(strings.TrimSuffix(s, "(FP)"))
+	if base == "" {
+		return "", 0, false, nil
 	}
-	if plus <= 0 || plus == len(base)-1 {
-		return "", 0, false
+	sym, delta, hasOff, ierr := splitSymOffsetErr(base)
+	if ierr != nil {
+		return "", 0, false, ierr
 	}
-	name = strings.TrimSpace(base[:plus])
-	offStr := strings.TrimSpace(base[plus+1:])
-	if off, err := strconv.ParseInt(offStr, 0, 64); err == nil {
-		return name, off, true
+	if !hasOff || sym == "" || delta < 0 {
+		return "", 0, false, nil
 	}
-	if u, ok := ParseImmExpr(offStr); ok {
-		return name, int64(u), true
-	}
-	return "", 0, false
+	return sym, delta, true, nil
 }
 
 func ParseFPAddr(s string) (name string, off int64, ok bool) {
+	name, off, ok, _ = parseFPAddrWithErr(s)
+	return name, off, ok
+}
+
+func parseFPAddrWithErr(s string) (name string, off int64, ok bool, err error) {
 	// Minimal: $name+off(FP) (address-of FP slot).
 	s = strings.TrimSpace(s)
 	if !strings.HasPrefix(s, "$") {
-		return "", 0, false
+		return "", 0, false, nil
 	}
-	return ParseFP(strings.TrimPrefix(s, "$"))
+	return parseFPWithErr(strings.TrimPrefix(s, "$"))
 }
 
 func ParseOperand(s string) (Operand, error) {
@@ -555,11 +544,15 @@ func ParseOperand(s string) (Operand, error) {
 	// address, not an immediate load. Recognize this before parseImm so forms
 	// such as $(-64*1024+104)(R13) are not mistaken for symbolic constants.
 	if strings.HasPrefix(s, "$") {
-		if _, ok := ParseMem(strings.TrimSpace(strings.TrimPrefix(s, "$"))); ok {
+		if _, ok, err := parseMemWithErr(strings.TrimSpace(strings.TrimPrefix(s, "$"))); err != nil {
+			return Operand{}, fmt.Errorf("invalid address operand %q: %w", s, err)
+		} else if ok {
 			return Operand{Kind: OpSym, Sym: s}, nil
 		}
 	}
-	if imm, ok := ParseImm(s); ok {
+	if imm, ok, err := parseImmWithErr(s); err != nil {
+		return Operand{}, fmt.Errorf("invalid immediate %q: %w", s, err)
+	} else if ok {
 		op := Operand{Kind: OpImm, Imm: imm}
 		if IsSymbolicImmPlaceholder(s) {
 			expr := strings.TrimSpace(strings.TrimPrefix(s, "$"))
@@ -571,7 +564,9 @@ func ParseOperand(s string) (Operand, error) {
 		}
 		return op, nil
 	}
-	if name, off, ok := ParseFPAddr(s); ok {
+	if name, off, ok, err := parseFPAddrWithErr(s); err != nil {
+		return Operand{}, fmt.Errorf("invalid FP address %q: %w", s, err)
+	} else if ok {
 		return Operand{Kind: OpFPAddr, FPName: name, FPOffset: off}, nil
 	}
 	if r, ext, shift, ok := parseRegExtendShift(s); ok {
@@ -586,7 +581,9 @@ func ParseOperand(s string) (Operand, error) {
 	if r, ok := ParseReg(s); ok {
 		return Operand{Kind: OpReg, Reg: r}, nil
 	}
-	if name, off, ok := ParseFP(s); ok {
+	if name, off, ok, err := parseFPWithErr(s); err != nil {
+		return Operand{}, fmt.Errorf("invalid FP operand %q: %w", s, err)
+	} else if ok {
 		return Operand{Kind: OpFP, FPName: name, FPOffset: off}, nil
 	}
 	// Bracketed register list (used by some arm64 vector load/store forms):
@@ -628,11 +625,19 @@ func ParseOperand(s string) (Operand, error) {
 		return Operand{Kind: OpRegList, RegList: regs}, nil
 	}
 	// Memory reference: off(base)(index*scale)
-	if mem, ok := ParseMem(s); ok {
+	if mem, ok, err := parseMemWithErr(s); err != nil {
+		return Operand{}, fmt.Errorf("invalid memory operand %q: %w", s, err)
+	} else if ok {
 		return Operand{Kind: OpMem, Mem: mem}, nil
 	}
 	// Symbol reference: foo<>(SB), runtime·bar(SB), etc.
 	if sym, ok := ParseSym(s); ok {
+		if strings.HasSuffix(sym, "(SB)") {
+			body := strings.TrimSpace(strings.TrimSuffix(sym, "(SB)"))
+			if _, _, _, err := splitSymOffsetErr(body); err != nil {
+				return Operand{}, fmt.Errorf("invalid SB operand %q: %w", s, err)
+			}
+		}
 		return Operand{Kind: OpSym, Sym: sym}, nil
 	}
 	// Identifier (used by some arch-specific instructions like MRS).
@@ -945,6 +950,11 @@ func indexSBRegister(s string) int {
 }
 
 func ParseMem(s string) (MemRef, bool) {
+	mem, ok, _ := parseMemWithErr(s)
+	return mem, ok
+}
+
+func parseMemWithErr(s string) (MemRef, bool, error) {
 	// Very small subset:
 	//   off(base)
 	//   (base)
@@ -953,8 +963,12 @@ func ParseMem(s string) (MemRef, bool) {
 	//   (base)(index)
 	//   off(index*scale)   (no base; used by LEAQ idioms like -1(AX*2))
 	s = strings.TrimSpace(s)
+	if strings.HasPrefix(s, "*") {
+		// Plan 9 indirect branch/call memory operand prefix, e.g. CALL *4(SP), CALL *(AX).
+		s = strings.TrimSpace(strings.TrimPrefix(s, "*"))
+	}
 	if !strings.Contains(s, "(") || !strings.Contains(s, ")") {
-		return MemRef{}, false
+		return MemRef{}, false, nil
 	}
 
 	parseIndexScale := func(inner string) (idx Reg, ext ExtendOp, scale int64, ok bool) {
@@ -1014,18 +1028,21 @@ func ParseMem(s string) (MemRef, bool) {
 		sbOffPart := strings.TrimSpace(s[:sbIdx])
 		sbRest := strings.TrimSpace(s[sbIdx+4:])
 		if sbRest == "" {
-			return MemRef{}, false
+			return MemRef{}, false, nil
 		}
 		if sbOffPart != "" {
 			if !strings.HasPrefix(sbRest, "(") || !strings.HasSuffix(sbRest, ")") {
-				return MemRef{}, false
+				return MemRef{}, false, nil
 			}
 			inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(sbRest, "("), ")"))
 			idx, ext, scale, ok := parseIndexScale(inner)
 			if !ok {
-				return MemRef{}, false
+				return MemRef{}, false, nil
 			}
-			return MemRef{Sym: sbOffPart + "(SB)", Index: idx, IndexExt: ext, Scale: scale}, true
+			if _, _, _, err := splitSymOffsetErr(sbOffPart); err != nil {
+				return MemRef{}, false, err
+			}
+			return MemRef{Sym: sbOffPart + "(SB)", Index: idx, IndexExt: ext, Scale: scale}, true, nil
 		}
 	}
 
@@ -1055,7 +1072,7 @@ func ParseMem(s string) (MemRef, bool) {
 	offPart := ""
 	i := indexOpenParen(s)
 	if i < 0 {
-		return MemRef{}, false
+		return MemRef{}, false, nil
 	}
 	findBalancedParen := func(str string) int {
 		depth := 0
@@ -1088,11 +1105,11 @@ func ParseMem(s string) (MemRef, bool) {
 	offPart = strings.TrimSpace(s[:i])
 	rest := s[i:]
 	if !strings.HasPrefix(rest, "(") {
-		return MemRef{}, false
+		return MemRef{}, false, nil
 	}
 	j := findBalancedParen(rest)
 	if j < 0 {
-		return MemRef{}, false
+		return MemRef{}, false, nil
 	}
 	baseStr := strings.TrimSpace(rest[1:j])
 	rest = strings.TrimSpace(rest[j+1:])
@@ -1119,18 +1136,26 @@ func ParseMem(s string) (MemRef, bool) {
 		return strings.HasPrefix(string(r), "Z") && strings.Contains(string(r), ".")
 	}
 
-	var off int64
-	if offPart != "" {
-		if n, err := strconv.ParseInt(offPart, 0, 64); err == nil {
-			off = n
-		} else if u, ok := ParseImmExpr(offPart); ok {
-			off = int64(u)
-		} else {
-			// Stack slots commonly use a descriptive name before their numeric
-			// displacement (for example control-4(SP)). Preserve the displacement;
-			// only an unresolved include-derived expression degrades to zero.
-			_, off = SplitSymPlusOff(offPart)
+	evalOffPart := func() (int64, error) {
+		if offPart == "" {
+			return 0, nil
 		}
+		if n, err := strconv.ParseInt(offPart, 0, 64); err == nil {
+			return n, nil
+		}
+		if u, ok, ierr := EvalImmExpr(offPart); ierr != nil {
+			return 0, ierr
+		} else if ok {
+			return int64(u), nil
+		}
+		// Stack slots commonly use a descriptive name before their numeric
+		// displacement (for example control-4(SP)). Preserve the displacement;
+		// only an unresolved include-derived expression degrades to zero.
+		_, off, _, ierr := splitSymOffsetErr(offPart)
+		if ierr != nil {
+			return 0, ierr
+		}
+		return off, nil
 	}
 
 	base, ok := ParseReg(baseStr)
@@ -1145,9 +1170,9 @@ func ParseMem(s string) (MemRef, bool) {
 			if br, ok := ParseReg(base2); ok {
 				if idx, ext, scale, idxOK := parseIndexScale(baseStr); idxOK {
 					if isZVector(br) && isZVector(idx) && strings.Contains(baseStr, "*") {
-						return MemRef{}, false
+						return MemRef{}, false, nil
 					}
-					return MemRef{Base: br, Index: idx, IndexExt: ext, Scale: scale}, true
+					return MemRef{Base: br, Index: idx, IndexExt: ext, Scale: scale}, true, nil
 				}
 			}
 		}
@@ -1163,12 +1188,14 @@ func ParseMem(s string) (MemRef, bool) {
 					mem := MemRef{Base: br, Off: 0}
 					if strings.Contains(strings.ToUpper(baseStr), "VL") {
 						mem.OffRaw = baseStr
-					} else if u, ok := ParseImmExpr(baseStr); ok {
+					} else if u, ok, ierr := EvalImmExpr(baseStr); ierr != nil {
+						return MemRef{}, false, ierr
+					} else if ok {
 						mem.Off = int64(u)
 					}
 					rem := strings.TrimSpace(rest[j2+1:])
 					if rem == "" {
-						return mem, true
+						return mem, true, nil
 					}
 					if strings.HasPrefix(rem, "(") && strings.HasSuffix(rem, ")") {
 						inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(rem, "("), ")"))
@@ -1177,7 +1204,7 @@ func ParseMem(s string) (MemRef, bool) {
 							mem.Index = idx
 							mem.IndexExt = ext
 							mem.Scale = scale
-							return mem, true
+							return mem, true, nil
 						}
 					}
 				}
@@ -1189,61 +1216,71 @@ func ParseMem(s string) (MemRef, bool) {
 			base2 := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(rest, "("), ")"))
 			if br, ok := ParseReg(base2); ok {
 				if strings.Contains(strings.ToUpper(baseStr), "VL") {
-					return MemRef{Base: br, OffRaw: baseStr}, true
+					return MemRef{Base: br, OffRaw: baseStr}, true, nil
 				}
-				if u, ok := ParseImmExpr(baseStr); ok {
-					return MemRef{Base: br, Off: int64(u)}, true
+				if u, ok, ierr := EvalImmExpr(baseStr); ierr != nil {
+					return MemRef{}, false, ierr
+				} else if ok {
+					return MemRef{Base: br, Off: int64(u)}, true, nil
 				}
 				// Accept (symExpr)(REG) by degrading symExpr to offset 0 when
 				// include-derived constants are unavailable in preprocessing.
-				return MemRef{Base: br, Off: 0}, true
+				return MemRef{Base: br, Off: 0}, true, nil
 			}
 		}
 		// Accept off(index*scale) with no base, e.g. -1(AX*2).
 		idx, ext, scale, ok := parseIndexScale(baseStr)
 		if !ok || rest != "" {
-			return MemRef{}, false
+			return MemRef{}, false, nil
 		}
-		return MemRef{Base: "", Off: off, Index: idx, IndexExt: ext, Scale: scale}, true
+		off, err := evalOffPart()
+		if err != nil {
+			return MemRef{}, false, err
+		}
+		return MemRef{Base: "", Off: off, Index: idx, IndexExt: ext, Scale: scale}, true, nil
 	}
 
+	off, err := evalOffPart()
+	if err != nil {
+		return MemRef{}, false, err
+	}
 	mem := MemRef{Base: base, Off: off}
 	if base == FS || base == GS {
 		mem.Base = ""
 		mem.Segment = base
 	}
 	if rest == "" {
-		return mem, true
+		return mem, true, nil
 	}
 
 	// Optional (index*scale) or (index)
 	if !strings.HasPrefix(rest, "(") || !strings.HasSuffix(rest, ")") {
-		return MemRef{}, false
+		return MemRef{}, false, nil
 	}
 	inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(rest, "("), ")"))
 	if segment, ok := ParseReg(inner); ok && (segment == FS || segment == GS) {
 		if mem.Segment != "" {
-			return MemRef{}, false
+			return MemRef{}, false, nil
 		}
 		mem.Segment = segment
-		return mem, true
+		return mem, true, nil
 	}
 	idx, ext, scale, ok := parseIndexScale(inner)
 	if !ok {
-		return MemRef{}, false
+		return MemRef{}, false, nil
 	}
 	// SVE vector address generation uses (index)(base) even when the
 	// index has no shift or extension.
 	if isZVector(base) && isZVector(idx) {
 		if offPart != "" || !strings.EqualFold(inner, string(idx)) {
-			return MemRef{}, false
+			return MemRef{}, false, nil
 		}
 		mem.Base, idx = idx, base
 	}
 	mem.Index = idx
 	mem.IndexExt = ext
 	mem.Scale = scale
-	return mem, true
+	return mem, true, nil
 }
 
 func SplitTopLevelCSV(s string) []string {
