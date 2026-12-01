@@ -440,24 +440,38 @@ func ParseDataSymbol(s string) (string, int64, error) {
 }
 
 func SplitSymPlusOff(s string) (sym string, off int64) {
-	// Best-effort parse for forms like:
+	// Parse symbol + constant-expression addend forms such as:
 	//   name+0
 	//   name-8
-	// If offset parsing fails, treat the entire string as a symbol name.
+	//   ·symtbl+4*2
+	//   ·symtbl+(4+4)
+	//   pkg/with-dash·sym-(2*4)
+	// If no constant-expression addend parses after the symbol prefix, treat
+	// the entire string as a symbol name.
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return "", 0
 	}
-	// Prefer the last '+' or '-' as the separator.
-	sep := strings.LastIndexAny(s, "+-")
-	if sep <= 0 || sep == len(s)-1 {
-		return s, 0
+	// Operators inside a package path precede the assembler symbol separator.
+	nameAt := strings.LastIndex(s, "·")
+	if nameAt >= 0 {
+		nameAt += len("·")
+	} else {
+		nameAt = strings.LastIndexByte(s, '/') + 1
 	}
-	n, err := parseInt(s[sep:])
-	if err != nil {
-		return s, 0
+	for idx := nameAt; idx < len(s); idx++ {
+		if s[idx] != '+' && s[idx] != '-' {
+			continue
+		}
+		base := strings.TrimSpace(s[:idx])
+		if base == "" || base == "$" {
+			continue
+		}
+		if delta, ok := ParseImmExpr(s[idx:]); ok {
+			return base, int64(delta)
+		}
 	}
-	return strings.TrimSpace(s[:sep]), n
+	return s, 0
 }
 
 func parseInt(s string) (int64, error) {

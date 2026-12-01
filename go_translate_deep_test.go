@@ -43,6 +43,8 @@ func TestGoTranslateHelperCoverage(t *testing.T) {
 	}{
 		{"name+8", "name", 8, false, ""},
 		{"name-4", "name", -4, false, ""},
+		{"·symtbl+(4+4)", "·symtbl", 8, false, ""},
+		{"·symtbl+4*2", "·symtbl", 8, false, ""},
 		{"plain", "plain", 0, false, ""},
 		{"target<>(SB)", "target<>", 0, false, "CALL"},
 	} {

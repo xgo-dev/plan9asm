@@ -83,3 +83,50 @@ func TestBlockLabelTableAndUniqueEntryName(t *testing.T) {
 		t.Fatalf("duplicate AddAlias overwrote join: got %q, want %q", tbl.Target("join"), tbl.Block(1))
 	}
 }
+
+func TestSplitSymPlusOffAndSBExprOffsets(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		base string
+		off  int64
+	}{
+		{"", "", 0},
+		{"·symtbl", "·symtbl", 0},
+		{"·symtbl+8", "·symtbl", 8},
+		{"·symtbl-8", "·symtbl", -8},
+		{"$·symtbl+(4+4)", "$·symtbl", 8},
+		{"$·symtbl+4*2", "$·symtbl", 8},
+		{"$·symtbl+4+4", "$·symtbl", 8},
+		{"$·symtbl-(2+6)", "$·symtbl", -8},
+		{"$·symtbl+(1<<12)", "$·symtbl", 4096},
+		{"$·symtbl+(4 + 4)", "$·symtbl", 8},
+		{"$sym<>+(4+4)", "$sym<>", 8},
+		{"github.com/foo-bar/pkg·symtbl+(4+4)", "github.com/foo-bar/pkg·symtbl", 8},
+		{"github.com/foo-bar/pkg·symtbl", "github.com/foo-bar/pkg·symtbl", 0},
+		{"foo-bar+4*2", "foo-bar", 8},
+		{"foo-bar", "foo-bar", 0},
+		{"$+8", "$+8", 0},
+	} {
+		gotBase, gotOff := SplitSymPlusOff(tc.in)
+		if gotBase != tc.base || gotOff != tc.off {
+			t.Fatalf("SplitSymPlusOff(%q) = (%q, %d), want (%q, %d)", tc.in, gotBase, gotOff, tc.base, tc.off)
+		}
+		if tc.in != "" && tc.in != "$+8" {
+			sbBase, sbOff, ok := ParseSBRef(tc.in + "(SB)")
+			if !ok || sbBase != tc.base || sbOff != tc.off {
+				t.Fatalf("ParseSBRef(%q) = (%q, %d, %v), want (%q, %d, true)", tc.in+"(SB)", sbBase, sbOff, ok, tc.base, tc.off)
+			}
+		}
+	}
+
+	mem, ok := ParseMem("masks<>+(4+4)(SB)(BX*8)")
+	if !ok || mem.Sym != "masks<>+(4+4)(SB)" || mem.Index != "BX" || mem.Scale != 8 {
+		t.Fatalf("ParseMem(indexed SB expr) = (%+v, %v)", mem, ok)
+	}
+	if _, ok := ParseMem("masks<>(SB)(BAD)"); ok {
+		t.Fatal("ParseMem unexpectedly accepted invalid indexed SB suffix")
+	}
+	if _, ok := ParseMem("masks<>(SB)extra"); ok {
+		t.Fatal("ParseMem unexpectedly accepted non-parenthesized SB suffix")
+	}
+}

@@ -177,10 +177,12 @@ join:
 
 func AliasPlain(a uint64) uint64
 func AliasSVE(a uint64) uint64
-func SymMultiTier(a uint64) uint64
+func MovdSBExpr(a uint64) uint64
+func SymMultiTierExt(a uint64) uint64
 `
 	const okAsmSrc = `DATA ·symtbl+0(SB)/8, $0x0123456789abcdef
-GLOBL ·symtbl(SB), 24, $8
+DATA ·symtbl+8(SB)/8, $0xfedcba9876543210
+GLOBL ·symtbl(SB), 24, $8200
 
 TEXT ·AliasPlain(SB),4,$0-16
 	MOVD a+0(FP), R0
@@ -212,17 +214,39 @@ join:
 	MOVD R1, ret+8(FP)
 	RET
 
-TEXT ·SymMultiTier(SB),4,$0-16
+// Go-native static-base addressing with constant-expression offsets:
+// accepted by Go's cmd/asm and linked against @symtbl with zero bogus externs.
+TEXT ·MovdSBExpr(SB),4,$0-16
+	MOVD a+0(FP), R0
+	MOVD $·symtbl(SB), R4
+	MOVD $·symtbl+(4+4)(SB), R5
+	MOVD $·symtbl+4*2(SB), R6
+	MOVD $·symtbl-(2+6)(SB), R7
+	MOVD $·symtbl+(1<<12)(SB), R8
+	MOVD ·symtbl+(4+4)(SB), R9
+	SUB R4, R5, R1
+	ADD R6, R1, R1
+	SUB R4, R1, R1
+	ADD R7, R1, R1
+	SUB R4, R1, R1
+	ADD R8, R1, R1
+	SUB R4, R1, R1
+	EOR R9, R1, R1
+	MOVD R1, ret+8(FP)
+	RET
+
+// plan9asm translator extension: ADR with (SB) symbol (Go cmd/asm uses MOVD $sym(SB)).
+TEXT ·SymMultiTierExt(SB),4,$0-16
 	MOVD a+0(FP), R0
 	MOVD $8, R3
-	ADR ·symtbl(SB), R5
+	ADR ·symtbl+(4+4)(SB), R5
 	CBZ R0, join
 	PWHILELO R3, ZR, P0.B
 	PCNTP P0.B, P0, R2
 	TBZ $1, R0, join
 	ZBCAX Z0.D, Z0.D, Z1.D, Z1.D
 join:
-	ADR ·symtbl(SB), R6
+	ADR ·symtbl+4*2(SB), R6
 	CMP R5, R6
 	CSET EQ, R1
 	MOVD R1, ret+8(FP)
@@ -231,6 +255,11 @@ join:
 	ir := translateR31GoModule(t, "r33ok", okGoSrc, okAsmSrc, "arm64", triple)
 	if strings.Contains(ir, "blockaddress(") {
 		t.Fatalf("unexpected blockaddress in ARM64 IR:\n%s", ir)
+	}
+	for _, bogus := range []string{`symtbl+(4+4)`, `symtbl+4*2`, `symtbl-(2+6)`, `symtbl+(1<<12)`} {
+		if strings.Contains(ir, bogus) {
+			t.Fatalf("found unparsed SB offset expression symbol %q in IR:\n%s", bogus, ir)
+		}
 	}
 	for _, fn := range []string{"AliasPlain", "AliasSVE"} {
 		body := extractLLVMFuncBody(t, ir, fn)
@@ -243,46 +272,225 @@ join:
 	}
 	verifyLLVMWithTargetLLC(t, ir, triple)
 	verifyLLVMWithTargetLLC(t, runOptO2(t, ir), triple)
+
+	// Verify final ld.lld link resolves all SB constant-expression relocations
+	// cleanly with zero undefined external symbols (catching symtbl+(4+4) / +4*2).
+	if llc, lld := findLLVM22Tool("llc"), findLLVM22Tool("ld.lld"); llc != "" && lld != "" {
+		dir := t.TempDir()
+		obj := filepath.Join(dir, "sbexpr.o")
+		compile := exec.Command(llc, "-mtriple="+triple, "-O2", "-filetype=obj", "-o", obj, "-")
+		compile.Stdin = strings.NewReader(runOptO2(t, ir))
+		if out, err := compile.CombinedOutput(); err != nil {
+			t.Fatalf("llc obj failed: %v\n%s", err, out)
+		}
+		exe := filepath.Join(dir, "sbexpr.elf")
+		link := exec.Command(lld, "-e", "MovdSBExpr", "--no-dynamic-linker", "-o", exe, obj)
+		if out, err := link.CombinedOutput(); err != nil {
+			t.Fatalf("ld.lld final link failed (unresolved SB offset symbol?): %v\n%s", err, out)
+		}
+	}
+
+	// Documented support boundary: intra-function BL to a local label or n(PC)
+	// is rejected cleanly rather than silently miscompiled.
+	for _, localBL := range []struct {
+		name string
+		asm  string
+	}{
+		{
+			name: "local_BL_second_alias",
+			asm: `TEXT ·F(SB),4,$0-16
+	BL second
+	MOVD R1, ret+8(FP)
+	RET
+first:
+second:
+	MOVD $37, R1
+	B (R30)
+`,
+		},
+		{
+			name: "local_BL_pc_offset",
+			asm: `TEXT ·F(SB),4,$0-16
+	BL 3(PC)
+	MOVD R1, ret+8(FP)
+	RET
+first:
+second:
+	MOVD $37, R1
+	B (R30)
+`,
+		},
+	} {
+		t.Run("boundary_"+localBL.name, func(t *testing.T) {
+			if _, err := translateR31GoModuleErr(t, "r33bl", goSrc, localBL.asm, "arm64", triple); err == nil {
+				t.Fatalf("%s unexpectedly succeeded; intra-function local BL must be rejected", localBL.name)
+			}
+		})
+	}
+
+	// Cross-arch (SB) constant-expression offsets must also avoid bogus externs.
+	for _, tc := range []struct {
+		name   string
+		goarch string
+		triple string
+		asm    string
+	}{
+		{
+			name:   "amd64_sb_expr_and_indexed",
+			goarch: "amd64",
+			triple: "x86_64-unknown-linux-gnu",
+			asm: `DATA ·symtbl+0(SB)/8, $1
+DATA ·symtbl+8(SB)/8, $2
+GLOBL ·symtbl(SB), 24, $64
+TEXT ·F(SB),4,$0-16
+	MOVQ a+0(FP), BX
+	LEAQ ·symtbl+(4+4)(SB), AX
+	MOVQ ·symtbl+4*2(SB), CX
+	ADDQ ·symtbl+(4+4)(SB)(BX*8), CX
+	ADDQ CX, AX
+	MOVQ AX, ret+8(FP)
+	RET
+`,
+		},
+		{
+			name:   "386_sb_expr",
+			goarch: "386",
+			triple: "i386-unknown-linux-gnu",
+			asm: `DATA ·symtbl+0(SB)/4, $1
+DATA ·symtbl+4(SB)/4, $2
+GLOBL ·symtbl(SB), 24, $32
+TEXT ·F(SB),4,$0-16
+	LEAL ·symtbl+(2+2)(SB), AX
+	ADDL ·symtbl+2*2(SB), AX
+	MOVL AX, ret+8(FP)
+	MOVL $0, ret+12(FP)
+	RET
+`,
+		},
+		{
+			name:   "arm_sb_expr",
+			goarch: "arm",
+			triple: "armv7-unknown-linux-gnueabihf",
+			asm: `DATA ·symtbl+0(SB)/4, $1
+DATA ·symtbl+4(SB)/4, $2
+GLOBL ·symtbl(SB), 24, $32
+TEXT ·F(SB),4,$0-16
+	MOVW $·symtbl+(2+2)(SB), R0
+	MOVW $·symtbl+2*2(SB), R1
+	SUB R0, R1, R2
+	MOVW R2, ret+8(FP)
+	MOVW $0, ret+12(FP)
+	RET
+`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			xir := translateR31GoModule(t, "r33sb", goSrc, tc.asm, tc.goarch, tc.triple)
+			for _, bogus := range []string{`symtbl+(4+4)`, `symtbl+4*2`, `symtbl+(2+2)`, `symtbl+2*2`} {
+				if strings.Contains(xir, bogus) {
+					t.Fatalf("%s emitted unparsed SB offset symbol %q:\n%s", tc.name, bogus, xir)
+				}
+			}
+			verifyLLVMWithTargetLLC(t, xir, tc.triple)
+		})
+	}
 }
 
-// TestCrossArchARM64ADRCanonicalEquality verifies under QEMU at -O0 and -O2
-// across cortex-a53, a64fx, and max that:
-//   - Global (SB) symbol ADR / ADRP produces identical, aligned, non-zero
-//     addresses and matching 4KB pages across outer, +sve carrier, and +sve2
-//     helpers;
-//   - Consecutive source labels (synonym: / join:) merged onto a single block
-//     execute identically across scalar and SVE paths;
-//   - EarlyReturn (early.s) returns 36 (scalar), 37 (SVE1), and 38 (SVE2).
+// TestCrossArchARM64ADRCanonicalEquality verifies end-to-end LLVM compile,
+// ld.lld final link, and QEMU execution at -O0 and -O2 across cortex-a53,
+// a64fx, and max for:
+//   - Go-native static-base addressing (MOVD $sym(SB) and constant-expression
+//     offsets +(4+4), +4*2, -(2+6), +(1<<12), plus direct load MOVD sym+(4+4)(SB)),
+//     checked against Go's cmd/asm acceptance and final ld.lld link resolution;
+//   - plan9asm translator extension for global (SB) symbol ADR / ADRP across
+//     outer, +sve carrier, and +sve2 helpers;
+//   - Consecutive source labels (synonym: / join:) merged onto a single block;
+//   - EarlyReturn (early.s) returning 36 (scalar), 37 (SVE1), and 38 (SVE2).
 func TestCrossArchARM64ADRCanonicalEquality(t *testing.T) {
 	const triple = "aarch64-unknown-linux-gnu"
 	const goSrc = `package r33ok
 
-func SymAddrCheck(a uint64) uint64
-func SymAddrVal(a uint64) uint64
-func SymPageVal(a uint64) uint64
+func MovdBase(a uint64) uint64
+func MovdAddParenOff(a uint64) uint64
+func MovdMulOff(a uint64) uint64
+func MovdSubParenOff(a uint64) uint64
+func MovdShiftOff(a uint64) uint64
+func MovdLoadExpr(a uint64) uint64
+func SymAddrCheckExt(a uint64) uint64
+func SymAddrValExt(a uint64) uint64
+func SymPageValExt(a uint64) uint64
 func AliasSVE(a uint64) uint64
 func EarlyReturn(a uint64) uint64
 `
-	const asmSrc = `DATA ·symtbl+0(SB)/8, $0x0123456789abcdef
-GLOBL ·symtbl(SB), 24, $8
+	const goNativeAsm = `DATA ·symtbl+0(SB)/8, $0x0123456789abcdef
+DATA ·symtbl+8(SB)/8, $0xfedcba9876543210
+GLOBL ·symtbl(SB), 24, $8200
 
-TEXT ·SymAddrCheck(SB),4,$0-16
+TEXT ·MovdAddParenOff(SB),4,$0-16
+	MOVD $·symtbl+(4+4)(SB), R5
+	MOVD $·symtbl(SB), R4
+	SUB R4, R5, R1
+	MOVD R1, ret+8(FP)
+	RET
+
+TEXT ·MovdMulOff(SB),4,$0-16
+	MOVD $·symtbl+4*2(SB), R5
+	MOVD $·symtbl(SB), R4
+	SUB R4, R5, R1
+	MOVD R1, ret+8(FP)
+	RET
+
+TEXT ·MovdSubParenOff(SB),4,$0-16
+	MOVD $·symtbl-(2+6)(SB), R5
+	MOVD $·symtbl(SB), R4
+	SUB R4, R5, R1
+	MOVD R1, ret+8(FP)
+	RET
+
+TEXT ·MovdShiftOff(SB),4,$0-16
+	MOVD $·symtbl+(1<<12)(SB), R5
+	MOVD $·symtbl(SB), R4
+	SUB R4, R5, R1
+	MOVD R1, ret+8(FP)
+	RET
+
+TEXT ·MovdLoadExpr(SB),4,$0-16
+	MOVD ·symtbl+(4+4)(SB), R1
+	MOVD R1, ret+8(FP)
+	RET
+`
+	const extAndMiscAsm = `
+TEXT ·MovdBase(SB),4,$0-16
 	MOVD a+0(FP), R0
 	MOVD $8, R3
-	ADR ·symtbl(SB), R5
 	CBZ R0, join
 	PWHILELO R3, ZR, P0.B
 	PCNTP P0.B, P0, R2
 	TBZ $1, R0, join
 	ZBCAX Z0.D, Z0.D, Z1.D, Z1.D
 join:
-	ADR ·symtbl(SB), R6
+	MOVD $·symtbl(SB), R1
+	MOVD R1, ret+8(FP)
+	RET
+
+// plan9asm translator extensions: global (SB) ADR/ADRP across tiers.
+TEXT ·SymAddrCheckExt(SB),4,$0-16
+	MOVD a+0(FP), R0
+	MOVD $8, R3
+	ADR ·symtbl+(4+4)(SB), R5
+	CBZ R0, join
+	PWHILELO R3, ZR, P0.B
+	PCNTP P0.B, P0, R2
+	TBZ $1, R0, join
+	ZBCAX Z0.D, Z0.D, Z1.D, Z1.D
+join:
+	ADR ·symtbl+4*2(SB), R6
 	CMP R5, R6
 	CSET EQ, R1
 	MOVD R1, ret+8(FP)
 	RET
 
-TEXT ·SymAddrVal(SB),4,$0-16
+TEXT ·SymAddrValExt(SB),4,$0-16
 	MOVD a+0(FP), R0
 	MOVD $8, R3
 	CBZ R0, join
@@ -295,7 +503,7 @@ join:
 	MOVD R1, ret+8(FP)
 	RET
 
-TEXT ·SymPageVal(SB),4,$0-16
+TEXT ·SymPageValExt(SB),4,$0-16
 	MOVD a+0(FP), R0
 	MOVD $8, R3
 	CBZ R0, join
@@ -304,7 +512,7 @@ TEXT ·SymPageVal(SB),4,$0-16
 	TBZ $1, R0, join
 	ZBCAX Z0.D, Z0.D, Z1.D, Z1.D
 join:
-	ADRP ·symtbl(SB), R1
+	ADRP ·symtbl+(1<<12)(SB), R1
 	MOVD R1, ret+8(FP)
 	RET
 
@@ -346,7 +554,23 @@ base:
 	MOVD R1, ret+8(FP)
 	RET
 `
-	ir := translateR31GoModule(t, "r33ok", goSrc, asmSrc, "arm64", triple)
+	// Verify Go's native arm64 assembler accepts the Go-native MOVD $sym+expr(SB)
+	// portion verbatim (unlike the plan9asm ADR/ADRP sym(SB) extension).
+	if goExe, err := exec.LookPath("go"); err == nil {
+		asmDir := t.TempDir()
+		asmPath := filepath.Join(asmDir, "native_movd.s")
+		objPath := filepath.Join(asmDir, "native_movd.o")
+		if err := os.WriteFile(asmPath, []byte(goNativeAsm), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(goExe, "tool", "asm", "-p", "r33ok", "-o", objPath, asmPath)
+		cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=arm64")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("go tool asm rejected Go-native MOVD SB expression source: %v\n%s", err, out)
+		}
+	}
+
+	ir := translateR31GoModule(t, "r33ok", goSrc, goNativeAsm+extAndMiscAsm, "arm64", triple)
 	llc, clang := requireLlcAndClang(t)
 	runner := os.Getenv("PLAN9ASM_TEST_ARM64_QEMU")
 	if runner == "" && (runtime.GOOS != "linux" || runtime.GOARCH != "arm64") {
@@ -368,35 +592,51 @@ base:
 
 	harness := fmt.Sprintf(`
 #include <stdint.h>
-extern uint64_t SymAddrCheck(uint64_t);
-extern uint64_t SymAddrVal(uint64_t);
-extern uint64_t SymPageVal(uint64_t);
+extern uint64_t MovdBase(uint64_t);
+extern uint64_t MovdAddParenOff(uint64_t);
+extern uint64_t MovdMulOff(uint64_t);
+extern uint64_t MovdSubParenOff(uint64_t);
+extern uint64_t MovdShiftOff(uint64_t);
+extern uint64_t MovdLoadExpr(uint64_t);
+extern uint64_t SymAddrCheckExt(uint64_t);
+extern uint64_t SymAddrValExt(uint64_t);
+extern uint64_t SymPageValExt(uint64_t);
 extern uint64_t AliasSVE(uint64_t);
 extern uint64_t EarlyReturn(uint64_t);
 
 int main(void) {
-	if (SymAddrCheck(0) != 1) return 1;
-	uint64_t a0 = SymAddrVal(0);
-	uint64_t p0 = SymPageVal(0);
-	if (a0 == 0 || p0 == 0) return 2;
-	if ((a0 & ~4095ULL) != p0) return 3;
-	if (*(const uint64_t *)a0 != 0x0123456789abcdefULL) return 4;
-	if (AliasSVE(0) != 15) return 5;
-	if (AliasSVE(1) != 25) return 6;
-	if (EarlyReturn(0) != 36) return 7;
+	uint64_t b0 = MovdBase(0);
+	if (b0 == 0) return 1;
+	if (*(const uint64_t *)b0 != 0x0123456789abcdefULL) return 2;
+	if (MovdAddParenOff(0) != 8ULL) return 3;
+	if (MovdMulOff(0) != 8ULL) return 4;
+	if (MovdSubParenOff(0) != (uint64_t)(-8LL)) return 5;
+	if (MovdShiftOff(0) != 4096ULL) return 6;
+	if (MovdLoadExpr(0) != 0xfedcba9876543210ULL) return 7;
+
+	if (SymAddrCheckExt(0) != 1) return 8;
+	uint64_t a0 = SymAddrValExt(0);
+	uint64_t p0 = SymPageValExt(0);
+	if (a0 != b0 || p0 == 0) return 9;
+	if (((a0 + 4096ULL) & ~4095ULL) != p0) return 10;
+	if (AliasSVE(0) != 15) return 11;
+	if (AliasSVE(1) != 25) return 12;
+	if (EarlyReturn(0) != 36) return 13;
 
 	if (%d) {
-		if (SymAddrCheck(1) != 1) return 10;
-		if (SymAddrVal(1) != a0) return 11;
-		if (SymPageVal(1) != p0) return 12;
-		if (AliasSVE(3) != 33) return 13;
-		if (EarlyReturn(1) != 37) return 14;
+		if (MovdBase(1) != b0) return 20;
+		if (SymAddrCheckExt(1) != 1) return 21;
+		if (SymAddrValExt(1) != b0) return 22;
+		if (SymPageValExt(1) != p0) return 23;
+		if (AliasSVE(3) != 33) return 24;
+		if (EarlyReturn(1) != 37) return 25;
 	}
 	if (%d) {
-		if (SymAddrCheck(3) != 1) return 20;
-		if (SymAddrVal(3) != a0) return 21;
-		if (SymPageVal(3) != p0) return 22;
-		if (EarlyReturn(3) != 38) return 23;
+		if (MovdBase(3) != b0) return 30;
+		if (SymAddrCheckExt(3) != 1) return 31;
+		if (SymAddrValExt(3) != b0) return 32;
+		if (SymPageValExt(3) != p0) return 33;
+		if (EarlyReturn(3) != 38) return 34;
 	}
 	return 0;
 }

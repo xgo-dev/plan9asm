@@ -1070,6 +1070,26 @@ func ParseMem(s string) (MemRef, bool) {
 		return idx, "", 1, true
 	}
 
+	// Go's x86 assembler permits a static-base symbol (including constant-
+	// expression offsets such as sym+(4+4)(SB)) followed by a scaled register
+	// index, e.g. masks<>+(4+4)(SB)(BX*8). Match (SB) before scanning for the
+	// first '(' so parenthesized offset expressions do not split early.
+	if sbIdx := strings.Index(strings.ToUpper(s), "(SB)"); sbIdx > 0 {
+		sbOffPart := strings.TrimSpace(s[:sbIdx])
+		sbRest := strings.TrimSpace(s[sbIdx+4:])
+		if sbOffPart != "" && sbRest != "" {
+			if !strings.HasPrefix(sbRest, "(") || !strings.HasSuffix(sbRest, ")") {
+				return MemRef{}, false
+			}
+			inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(sbRest, "("), ")"))
+			idx, ext, scale, ok := parseIndexScale(inner)
+			if !ok {
+				return MemRef{}, false
+			}
+			return MemRef{Sym: sbOffPart + "(SB)", Index: idx, IndexExt: ext, Scale: scale}, true
+		}
+	}
+
 	offPart := ""
 	i := strings.IndexByte(s, '(')
 	if i < 0 {
@@ -1103,20 +1123,6 @@ func ParseMem(s string) (MemRef, bool) {
 	rest = strings.TrimSpace(rest[j+1:])
 	isZVector := func(r Reg) bool {
 		return strings.HasPrefix(string(r), "Z") && strings.Contains(string(r), ".")
-	}
-	// Go's x86 assembler permits a static-base symbol followed by an index,
-	// for example masks<>(SB)(BX*8). Keep the symbol as the address base and
-	// let the architecture lowering add the scaled register index.
-	if strings.EqualFold(baseStr, "SB") && offPart != "" && rest != "" {
-		if !strings.HasPrefix(rest, "(") || !strings.HasSuffix(rest, ")") {
-			return MemRef{}, false
-		}
-		inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(rest, "("), ")"))
-		idx, ext, scale, ok := parseIndexScale(inner)
-		if !ok {
-			return MemRef{}, false
-		}
-		return MemRef{Sym: offPart + "(SB)", Index: idx, IndexExt: ext, Scale: scale}, true
 	}
 
 	var off int64

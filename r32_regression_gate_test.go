@@ -639,8 +639,9 @@ int main(void) {
 //   - Local-label and PC-relative ADR / ADRP (named labels, n(PC), cross-helper)
 //     are explicitly rejected with ErrProbeNeedsContext rather than lowered via
 //     LLVM blockaddress (whose equality/alignment/dead-block bits are undefined);
-//   - Global (SB) symbol ADR / ADRP across outer and outlined SVE helpers emit
-//     real symbol pointers with zero blockaddress constants and pass llc at -O0/-O2.
+//   - The plan9asm translator extension for global (SB) symbol ADR / ADRP (Go's
+//     cmd/asm uses MOVD $sym(SB), Rd instead) emits real symbol pointers with
+//     zero blockaddress constants across outer and outlined SVE helpers.
 func TestR32ARM64ADROutlinedHelpers(t *testing.T) {
 	const triple = "aarch64-unknown-linux-gnu"
 	const goSrc = `package r32adr
@@ -764,10 +765,12 @@ base:
 	verifyLLVMWithTargetLLC(t, optIR, triple)
 }
 
-// TestCrossArchARM64ADROutlinedHelpers executes global (SB) symbol ADR/ADRP
-// across outer and outlined SVE helpers under QEMU at -O0 and -O2 across
-// cortex-a53, a64fx, and max, verifying address equality, alignment, exact 4KB
-// page masking, and dereferencing the underlying DATA value.
+// TestCrossArchARM64ADROutlinedHelpers executes the plan9asm global (SB) symbol
+// ADR/ADRP translator extension (Go's cmd/asm uses MOVD $sym(SB), Rd instead;
+// covered separately in TestCrossArchARM64ADRCanonicalEquality) across outer
+// and outlined SVE helpers under QEMU at -O0 and -O2 across cortex-a53, a64fx,
+// and max, verifying address equality, alignment, exact 4KB page masking, and
+// dereferencing the underlying DATA value.
 func TestCrossArchARM64ADROutlinedHelpers(t *testing.T) {
 	const triple = "aarch64-unknown-linux-gnu"
 	const goSrc = `package r32adrsym

@@ -604,19 +604,7 @@ func goReferencedFunc(ins Instr) (base string, tailJump bool, ok bool) {
 }
 
 func goSplitSymPlusOff(s string) (base string, off int64) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return "", 0
-	}
-	sep := strings.LastIndexAny(s, "+-")
-	if sep <= 0 || sep == len(s)-1 {
-		return s, 0
-	}
-	n, err := strconv.ParseInt(strings.TrimSpace(s[sep:]), 0, 64)
-	if err != nil {
-		return s, 0
-	}
-	return strings.TrimSpace(s[:sep]), n
+	return asm.SplitSymPlusOff(s)
 }
 
 func goLookupManualSig(manual func(string) (FuncSig, bool), resolved string) (FuncSig, bool) {
