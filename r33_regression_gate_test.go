@@ -275,7 +275,9 @@ join:
 
 	// Verify final ld.lld link resolves all SB constant-expression relocations
 	// cleanly with zero undefined external symbols (catching symtbl+(4+4) / +4*2).
-	if llc, lld := findLLVM22Tool("llc"), findLLVM22Tool("ld.lld"); llc != "" && lld != "" {
+	// Invoke via clang -target <triple> --ld-path=<lld> so MSYS2 Windows lld
+	// (built with LLD_DEFAULT_LD_LLD_IS_MINGW=ON) receives -m aarch64linux.
+	if llc, clang, lld := findLLVM22Tool("llc"), findLLVM22Tool("clang"), findLLVM22Tool("ld.lld"); llc != "" && clang != "" && lld != "" {
 		dir := t.TempDir()
 		obj := filepath.Join(dir, "sbexpr.o")
 		compile := exec.Command(llc, "-mtriple="+triple, "-O2", "-filetype=obj", "-o", obj, "-")
@@ -284,7 +286,7 @@ join:
 			t.Fatalf("llc obj failed: %v\n%s", err, out)
 		}
 		exe := filepath.Join(dir, "sbexpr.elf")
-		link := exec.Command(lld, "-e", "MovdSBExpr", "--no-dynamic-linker", "-o", exe, obj)
+		link := exec.Command(clang, "-target", triple, "-nostdlib", "-static", "--ld-path="+lld, "-Wl,-e,MovdSBExpr", "-o", exe, obj)
 		if out, err := link.CombinedOutput(); err != nil {
 			t.Fatalf("ld.lld final link failed (unresolved SB offset symbol?): %v\n%s", err, out)
 		}
