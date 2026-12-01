@@ -70,11 +70,13 @@ func (c *armCtx) lowerBranch(bi int, op, cond string, ins asm.Instr, emitBr armE
 			if bi+1 >= len(c.blocks) {
 				return true, false, fmt.Errorf("arm B.%s needs a fallthrough block", cond)
 			}
-			label := "tail_" + c.newTmp()
-			if err := emitCondBr(cond, label, c.blocks[bi+1].name); err != nil {
+			cv, err := c.condValue(cond)
+			if err != nil {
 				return true, false, err
 			}
-			fmt.Fprintf(c.b, "%s:\n", armLLVMBlockName(label))
+			tailLbl := "p9tail_" + c.newTmp()
+			fmt.Fprintf(c.b, "  br i1 %s, label %%%s, label %%%s\n", cv, tailLbl, c.targetLabel(c.blocks[bi+1].name))
+			fmt.Fprintf(c.b, "%s:\n", tailLbl)
 			return true, true, c.tailCallAndRet(ins.Args[0])
 		}
 		if cond != "" {

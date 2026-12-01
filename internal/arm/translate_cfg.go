@@ -108,13 +108,35 @@ func TranslateFuncWithKuserCAS(b *strings.Builder, fn asm.Func, sig asm.FuncSig,
 	return nil
 }
 
+func (c *armCtx) initBlockLabels() {
+	names := make([]string, len(c.blocks))
+	for i, blk := range c.blocks {
+		names[i] = blk.name
+	}
+	c.blockLabels = asm.NewBlockLabelTable(names)
+}
+
+func (c *armCtx) blockLabel(bi int) string {
+	if c.blockLabels == nil {
+		c.initBlockLabels()
+	}
+	return c.blockLabels.Block(bi)
+}
+
+func (c *armCtx) targetLabel(name string) string {
+	if c.blockLabels == nil {
+		c.initBlockLabels()
+	}
+	return c.blockLabels.Target(name)
+}
+
 func (c *armCtx) lowerBlocks(blockFlagsDefIn, blockFlagsTouchedIn []armFlagMask, blockReachable []bool) error {
 	emitBr := func(target string) {
-		fmt.Fprintf(c.b, "  br label %%%s\n", armLLVMBlockName(target))
+		fmt.Fprintf(c.b, "  br label %%%s\n", c.targetLabel(target))
 	}
 	emitCondBr := func(cond string, target string, fall string) error {
 		if c.exclusiveExit != "" {
-			fmt.Fprintf(c.b, "  br i1 %s, label %%%s, label %%%s\n", c.exclusiveExit, armLLVMBlockName(target), armLLVMBlockName(fall))
+			fmt.Fprintf(c.b, "  br i1 %s, label %%%s, label %%%s\n", c.exclusiveExit, c.targetLabel(target), c.targetLabel(fall))
 			c.exclusiveExit = ""
 			return nil
 		}
@@ -122,7 +144,7 @@ func (c *armCtx) lowerBlocks(blockFlagsDefIn, blockFlagsTouchedIn []armFlagMask,
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(c.b, "  br i1 %s, label %%%s, label %%%s\n", cv, armLLVMBlockName(target), armLLVMBlockName(fall))
+		fmt.Fprintf(c.b, "  br i1 %s, label %%%s, label %%%s\n", cv, c.targetLabel(target), c.targetLabel(fall))
 		return nil
 	}
 
@@ -130,7 +152,7 @@ func (c *armCtx) lowerBlocks(blockFlagsDefIn, blockFlagsTouchedIn []armFlagMask,
 		blk := c.blocks[bi]
 		if !blockReachable[bi] {
 			if bi != 0 {
-				fmt.Fprintf(c.b, "\n%s:\n", armLLVMBlockName(blk.name))
+				fmt.Fprintf(c.b, "\n%s:\n", c.blockLabel(bi))
 				c.b.WriteString("  unreachable\n")
 			}
 			continue
@@ -138,7 +160,7 @@ func (c *armCtx) lowerBlocks(blockFlagsDefIn, blockFlagsTouchedIn []armFlagMask,
 		c.flagsDef = blockFlagsDefIn[bi]
 		c.flagsTouched = blockFlagsTouchedIn[bi]
 		if bi != 0 {
-			fmt.Fprintf(c.b, "\n%s:\n", armLLVMBlockName(blk.name))
+			fmt.Fprintf(c.b, "\n%s:\n", c.blockLabel(bi))
 		}
 		terminated := false
 		for _, ins := range blk.instrs {

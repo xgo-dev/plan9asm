@@ -19,7 +19,8 @@ type armCtx struct {
 
 	tmp int
 
-	blocks []armBlock
+	blocks      []armBlock
+	blockLabels *asm.BlockLabelTable
 
 	usedRegs  map[asm.Reg]bool
 	regSlot   map[asm.Reg]string
@@ -149,7 +150,8 @@ func (c *armCtx) emitEntryAllocasAndArgInit() error {
 	}
 	sort.Strings(regs)
 
-	c.b.WriteString(armLLVMBlockName("entry") + ":\n")
+	c.initBlockLabels()
+	c.b.WriteString(c.blockLabel(0) + ":\n")
 	for _, rs := range regs {
 		r := asm.Reg(rs)
 		slot := c.slotName(r)

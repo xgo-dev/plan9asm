@@ -587,22 +587,22 @@ func (c *arm64Ctx) tailCallAndRet(symOp asm.Operand) error {
 		// Keep lowering permissive by emitting a zero return when caller has a
 		// scalar return type but no explicit FP result slots.
 		if c.sig.Ret != asm.Void {
-			fmt.Fprintf(c.b, "  ret %s %s\n", c.sig.Ret, asm.LLVMZeroValue(c.sig.Ret))
+			c.emitFuncRet(asm.LLVMZeroValue(c.sig.Ret))
 			return nil
 		}
-		c.b.WriteString("  ret void\n")
+		c.emitFuncRet("")
 		return nil
 	}
 
 	call := c.newTmp()
 	fmt.Fprintf(c.b, "  %%%s = call %s %s(%s)\n", call, csig.Ret, asm.LLVMGlobal(callee), strings.Join(args, ", "))
 	if c.sig.Ret == asm.Void {
-		c.b.WriteString("  ret void\n")
+		c.emitFuncRet("")
 		return nil
 	}
 	if csig.Ret != c.sig.Ret {
 		return fmt.Errorf("arm64 tailcall return mismatch: caller %s callee %s", c.sig.Ret, csig.Ret)
 	}
-	fmt.Fprintf(c.b, "  ret %s %%%s\n", c.sig.Ret, call)
+	c.emitFuncRet("%" + call)
 	return nil
 }

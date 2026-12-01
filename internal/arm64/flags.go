@@ -379,7 +379,7 @@ func (c *arm64Ctx) branchIf(value, target, fall string) {
 	if c.flagFlow != nil {
 		c.flagFlow.successors = [2]string{target, fall}
 	}
-	fmt.Fprintf(c.b, "  br i1 %s, label %%%s, label %%%s\n", value, asm.LLVMBlockName(target), asm.LLVMBlockName(fall))
+	fmt.Fprintf(c.b, "  br i1 %s, label %%%s, label %%%s\n", value, c.targetLabel(target), c.targetLabel(fall))
 }
 
 func (c *arm64Ctx) validateFlagInputs(flows []flagBlock) error {

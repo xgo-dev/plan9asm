@@ -95,6 +95,28 @@ func (c *arm64Ctx) lowerBlocks() error {
 	return c.validateFlagInputs(flows)
 }
 
+func (c *arm64Ctx) initBlockLabels() {
+	names := make([]string, len(c.blocks))
+	for i, blk := range c.blocks {
+		names[i] = blk.name
+	}
+	c.blockLabels = asm.NewBlockLabelTable(names)
+}
+
+func (c *arm64Ctx) blockLabel(bi int) string {
+	if c.blockLabels == nil {
+		c.initBlockLabels()
+	}
+	return c.blockLabels.Block(bi)
+}
+
+func (c *arm64Ctx) targetLabel(name string) string {
+	if c.blockLabels == nil {
+		c.initBlockLabels()
+	}
+	return c.blockLabels.Target(name)
+}
+
 func (c *arm64Ctx) lowerOuterBlocks() ([]flagBlock, error) {
 	return c.lowerRegionBlocks(false)
 }
@@ -103,7 +125,7 @@ func (c *arm64Ctx) lowerRegionBlocks(emitAllLabels bool) ([]flagBlock, error) {
 	flows := make([]flagBlock, len(c.blocks))
 	emitBr := func(target string) {
 		c.flagFlow.successors[0] = target
-		fmt.Fprintf(c.b, "  br label %%%s\n", asm.LLVMBlockName(target))
+		fmt.Fprintf(c.b, "  br label %%%s\n", c.targetLabel(target))
 	}
 	emitCondBr := func(cond string, target string, fall string) error {
 		cv, err := c.condValue(cond)
@@ -119,6 +141,8 @@ func (c *arm64Ctx) lowerRegionBlocks(emitAllLabels bool) ([]flagBlock, error) {
 			if !c.regionPlan.outerIncluded[bi] {
 				if h := c.regionPlan.frontierHelper[bi]; h != nil {
 					c.emitRegionFrontierStub(bi, h)
+				} else if c.regionPlan.exitStubs[bi] {
+					fmt.Fprintf(c.b, "\n%s:\n  ret i32 %d\n", c.blockLabel(bi), bi)
 				}
 				continue
 			}
@@ -126,7 +150,7 @@ func (c *arm64Ctx) lowerRegionBlocks(emitAllLabels bool) ([]flagBlock, error) {
 		blk := c.blocks[bi]
 		c.flagFlow, c.flagsDefined = &flows[bi], 0
 		if emitAllLabels || bi != 0 {
-			fmt.Fprintf(c.b, "\n%s:\n", asm.LLVMBlockName(blk.name))
+			fmt.Fprintf(c.b, "\n%s:\n", c.blockLabel(bi))
 		}
 
 		if err := c.lowerBlockBody(bi, blk, emitBr, emitCondBr); err != nil {
@@ -140,7 +164,7 @@ func (c *arm64Ctx) lowerBlockSubset(subset map[int]bool) ([]flagBlock, error) {
 	flows := make([]flagBlock, len(c.blocks))
 	emitBr := func(target string) {
 		c.flagFlow.successors[0] = target
-		fmt.Fprintf(c.b, "  br label %%%s\n", asm.LLVMBlockName(target))
+		fmt.Fprintf(c.b, "  br label %%%s\n", c.targetLabel(target))
 	}
 	emitCondBr := func(cond string, target string, fall string) error {
 		cv, err := c.condValue(cond)
@@ -157,7 +181,7 @@ func (c *arm64Ctx) lowerBlockSubset(subset map[int]bool) ([]flagBlock, error) {
 		}
 		blk := c.blocks[bi]
 		c.flagFlow, c.flagsDefined = &flows[bi], 0
-		fmt.Fprintf(c.b, "\n%s:\n", asm.LLVMBlockName(blk.name))
+		fmt.Fprintf(c.b, "\n%s:\n", c.blockLabel(bi))
 		if err := c.lowerBlockBody(bi, blk, emitBr, emitCondBr); err != nil {
 			return nil, err
 		}
@@ -341,6 +365,21 @@ func (c *arm64Ctx) lowerInstr(bi int, ins asm.Instr, emitBr arm64EmitBr, emitCon
 	return false, fmt.Errorf("arm64: unsupported instruction %s", ins.Op)
 }
 
+func (c *arm64Ctx) emitFuncRet(val string) {
+	if c.returnableHelper {
+		if c.sig.Ret != asm.Void {
+			fmt.Fprintf(c.b, "  store %s %s, ptr %s\n", c.sig.Ret, val, c.retSlot)
+		}
+		c.b.WriteString("  ret i32 -1\n")
+		return
+	}
+	if c.sig.Ret == asm.Void {
+		c.b.WriteString("  ret void\n")
+		return
+	}
+	fmt.Fprintf(c.b, "  ret %s %s\n", c.sig.Ret, val)
+}
+
 func (c *arm64Ctx) lowerRET() error {
 	// Prefer classic Go asm return slots if present; many stdlib asm functions
 	// never materialize the return value in R0 and only store to ret+off(FP).
@@ -351,25 +390,25 @@ func (c *arm64Ctx) lowerRET() error {
 		}
 		switch c.sig.Ret {
 		case asm.Void:
-			c.b.WriteString("  ret void\n")
+			c.emitFuncRet("")
 		case asm.I1:
 			t := c.newTmp()
 			fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i1\n", t, r0)
-			fmt.Fprintf(c.b, "  ret i1 %%%s\n", t)
+			c.emitFuncRet("%" + t)
 		case asm.I8:
 			t := c.newTmp()
 			fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i8\n", t, r0)
-			fmt.Fprintf(c.b, "  ret i8 %%%s\n", t)
+			c.emitFuncRet("%" + t)
 		case asm.I16:
 			t := c.newTmp()
 			fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i16\n", t, r0)
-			fmt.Fprintf(c.b, "  ret i16 %%%s\n", t)
+			c.emitFuncRet("%" + t)
 		case asm.I32:
 			t := c.newTmp()
 			fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i32\n", t, r0)
-			fmt.Fprintf(c.b, "  ret i32 %%%s\n", t)
+			c.emitFuncRet("%" + t)
 		default:
-			fmt.Fprintf(c.b, "  ret %s %s\n", c.sig.Ret, r0)
+			c.emitFuncRet(r0)
 		}
 		return nil
 	}
@@ -388,7 +427,7 @@ func (c *arm64Ctx) lowerRET() error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(c.b, "  ret %s %s\n", c.sig.Ret, v)
+		c.emitFuncRet(v)
 		return nil
 	}
 
@@ -411,19 +450,16 @@ func (c *arm64Ctx) lowerRET() error {
 		cur = "%" + name
 		last = cur
 	}
-	fmt.Fprintf(c.b, "  ret %s %s\n", c.sig.Ret, last)
+	c.emitFuncRet(last)
 	return nil
 }
 
 func (c *arm64Ctx) lowerRetZero() {
-	switch c.sig.Ret {
-	case asm.Void:
-		c.b.WriteString("  ret void\n")
-	case asm.I32:
-		c.b.WriteString("  ret i32 0\n")
-	default:
-		fmt.Fprintf(c.b, "  ret %s 0\n", c.sig.Ret)
+	if c.sig.Ret == asm.Void {
+		c.emitFuncRet("")
+		return
 	}
+	c.emitFuncRet(asm.LLVMZeroValue(c.sig.Ret))
 }
 
 func IsTarget(triple string) bool {

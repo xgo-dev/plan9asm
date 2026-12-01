@@ -24,7 +24,8 @@ type amd64Ctx struct {
 
 	tmp int
 
-	blocks []amd64Block
+	blocks      []amd64Block
+	blockLabels *asm.BlockLabelTable
 	// Mapping between linear instruction index and block index. Used to
 	// resolve n(PC) branches which are instruction-relative.
 	blockBase  []int
@@ -383,7 +384,8 @@ func (c *amd64Ctx) emitEntryAllocas() error {
 	}
 	sort.Strings(regs)
 
-	c.b.WriteString(asm.LLVMBlockName("entry") + ":\n")
+	c.initBlockLabels()
+	c.b.WriteString(c.blockLabel(0) + ":\n")
 	for _, rs := range regs {
 		r := asm.Reg(rs)
 		if c.usedX87 && isAMD64MReg(r) {

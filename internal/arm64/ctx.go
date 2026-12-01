@@ -23,7 +23,9 @@ type arm64Ctx struct {
 	tmp int
 	pc  int64
 
-	blocks []arm64Block
+	blocks      []arm64Block
+	blockLabels *asm.BlockLabelTable
+	curFuncSym  string
 
 	usedRegs map[asm.Reg]bool
 	regSlot  map[asm.Reg]string // reg -> alloca name
@@ -66,6 +68,9 @@ type arm64Ctx struct {
 	helperDefs                  strings.Builder
 	cfgSuccs                    [][]int
 	cfgExits                    []bool
+	blockOwnerSym               map[int]string
+	retSlot                     string
+	returnableHelper            bool
 	regionPlan                  *arm64RegionPlan
 }
 
@@ -77,6 +82,7 @@ func newARM64Ctx(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve func(
 		sigs:           sigs,
 		annotate:       annotate,
 		blocks:         arm64SplitBlocks(fn),
+		curFuncSym:     asm.LLVMGlobal(sig.Name),
 		frameSize:      fn.FrameSize,
 		usedRegs:       map[asm.Reg]bool{},
 		regSlot:        map[asm.Reg]string{},
@@ -308,7 +314,8 @@ func (c *arm64Ctx) emitEntryAllocasAndArgInit() error {
 	}
 	sort.Strings(regs)
 
-	c.b.WriteString(asm.LLVMBlockName("entry") + ":\n")
+	c.initBlockLabels()
+	c.b.WriteString(c.blockLabel(0) + ":\n")
 	for _, rs := range regs {
 		r := asm.Reg(rs)
 		name := c.slotName(r)
@@ -405,6 +412,12 @@ func (c *arm64Ctx) emitEntryAllocasAndArgInit() error {
 	}
 
 	if c.regionPlan != nil && len(c.regionPlan.helpers) > 0 {
+		c.scanFPResultWrites()
+		if c.regionPlanNeedsRetSlot() {
+			c.retSlot = "%__arm64_ret"
+			fmt.Fprintf(c.b, "  %s = alloca %s\n", c.retSlot, c.sig.Ret)
+			fmt.Fprintf(c.b, "  store %s %s, ptr %s\n", c.sig.Ret, asm.LLVMZeroValue(c.sig.Ret), c.retSlot)
+		}
 		c.populateRegionStateSlots()
 	}
 

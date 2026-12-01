@@ -34,3 +34,39 @@ func TestUniqueHelperSymbol(t *testing.T) {
 		t.Fatalf("punctuation owners collided with nil map: %s == %s", n1, n2)
 	}
 }
+
+func TestBlockLabelTableAndUniqueEntryName(t *testing.T) {
+	used := map[string]bool{"entry": true, "__p9_entry_0": true}
+	if got := UniqueEntryBlockName(used); got != "__p9_entry_1" {
+		t.Fatalf("UniqueEntryBlockName = %q, want __p9_entry_1", got)
+	}
+	empty := map[string]bool{}
+	if got := UniqueEntryBlockName(empty); got != "entry" {
+		t.Fatalf("UniqueEntryBlockName(empty) = %q, want entry", got)
+	}
+
+	tbl := NewBlockLabelTable([]string{"__p9_entry_0", "甲", "乙", "entry", "t1"})
+	seen := map[string]bool{}
+	for i := 0; i < 5; i++ {
+		lbl := tbl.Block(i)
+		if seen[lbl] {
+			t.Fatalf("duplicate block label %q at idx %d", lbl, i)
+		}
+		seen[lbl] = true
+	}
+	if tbl.Target("甲") == tbl.Target("乙") {
+		t.Fatalf("Unicode targets collided: %q == %q", tbl.Target("甲"), tbl.Target("乙"))
+	}
+	if tbl.Target("entry") == tbl.Block(0) {
+		t.Fatalf("user entry label collided with block 0: %q", tbl.Target("entry"))
+	}
+	if tbl.Target("t1") == "t1" {
+		t.Fatalf("user t1 label was not isolated from SSA temps: %q", tbl.Target("t1"))
+	}
+	if got := tbl.Block(99); got != "p9bb_99" {
+		t.Fatalf("out-of-range Block(99) = %q, want p9bb_99", got)
+	}
+	if got := tbl.Target("missing"); got != "p9bb_u_missing" {
+		t.Fatalf("missing Target = %q, want p9bb_u_missing", got)
+	}
+}

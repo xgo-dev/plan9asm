@@ -46,6 +46,66 @@ func LLVMBlockName(src string) string {
 	return s
 }
 
+// UniqueEntryBlockName returns a synthetic entry block name that does not
+// collide with any source label in used, registering the chosen name in used.
+func UniqueEntryBlockName(used map[string]bool) string {
+	if !used["entry"] {
+		used["entry"] = true
+		return "entry"
+	}
+	for i := 0; ; i++ {
+		cand := fmt.Sprintf("__p9_entry_%d", i)
+		if !used[cand] {
+			used[cand] = true
+			return cand
+		}
+	}
+}
+
+// BlockLabelTable maps Plan 9 / synthetic block names within a single function
+// to unique LLVM basic-block labels that never collide with each other (even
+// for distinct Unicode/punctuation labels like 甲 and 乙), with the function
+// entry block, or with compiler-generated SSA/alloca names (%t1, %reg_R0, etc.).
+type BlockLabelTable struct {
+	byIdx  []string
+	byName map[string]string
+}
+
+// NewBlockLabelTable builds a deterministic, collision-free LLVM basic-block
+// label table for the ordered block names of a function.
+func NewBlockLabelTable(names []string) *BlockLabelTable {
+	t := &BlockLabelTable{
+		byIdx:  make([]string, len(names)),
+		byName: make(map[string]string, len(names)),
+	}
+	for i, name := range names {
+		lbl := fmt.Sprintf("p9bb_%d_%s", i, LLVMBlockName(name))
+		t.byIdx[i] = lbl
+		if _, exists := t.byName[name]; !exists {
+			t.byName[name] = lbl
+		}
+	}
+	return t
+}
+
+// Block returns the LLVM basic-block label for block index idx.
+func (t *BlockLabelTable) Block(idx int) string {
+	if t != nil && idx >= 0 && idx < len(t.byIdx) {
+		return t.byIdx[idx]
+	}
+	return fmt.Sprintf("p9bb_%d", idx)
+}
+
+// Target returns the LLVM basic-block label for a Plan 9 / synthetic block name.
+func (t *BlockLabelTable) Target(name string) string {
+	if t != nil {
+		if lbl, ok := t.byName[name]; ok {
+			return lbl
+		}
+	}
+	return "p9bb_u_" + LLVMBlockName(name)
+}
+
 // UniqueHelperSymbol returns a collision-free LLVM global symbol name derived
 // from prefix, owner, and idx, avoiding any symbol already present in used.
 // A SHA-256 tag over owner ensures distinct non-ASCII or punctuation-bearing

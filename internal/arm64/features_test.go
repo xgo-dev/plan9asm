@@ -184,8 +184,11 @@ func TestARM64FeatureAnalysisAndCFGEdgeCases(t *testing.T) {
 	if sym := emptyCtx.nextHelperSymbol(); !strings.Contains(sym, "__plan9asm_arm64_") {
 		t.Fatalf("nextHelperSymbol() = %q", sym)
 	}
-	if inc, _, _ := emptyCtx.planRegionTier([]int{-1}, nil); inc != nil {
-		t.Fatalf("planRegionTier([-1]) = %v, want nil", inc)
+	if owner := emptyCtx.addressOwnerForBlock(0); owner != "" {
+		t.Fatalf("addressOwnerForBlock(0) = %q, want empty", owner)
+	}
+	if !arm64IsCallOrTrapInstr(asm.Instr{Op: asm.OpWORD, Args: []asm.Operand{{Kind: asm.OpImm, Imm: 0xd4200000}}}) {
+		t.Fatal("expected WORD $0xd4200000 (BRK #0) to be recognized as call/trap boundary")
 	}
 
 	// splitBeforeConditionalFeatures must never split between ZMOVPRFX and its

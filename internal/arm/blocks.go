@@ -33,8 +33,8 @@ var armCondCodes = map[string]bool{
 }
 
 func armSplitBlocks(fn asm.Func) []armBlock {
-	usedNames := map[string]bool{"entry": true}
-	usedLLVMNames := map[string]bool{armLLVMBlockName("entry"): true}
+	usedNames := map[string]bool{}
+	usedLLVMNames := map[string]bool{}
 	for _, ins := range fn.Instrs {
 		if ins.Op == asm.OpLABEL && len(ins.Args) == 1 && ins.Args[0].Kind == asm.OpLabel {
 			lbl := ins.Args[0].Sym
@@ -42,8 +42,10 @@ func armSplitBlocks(fn asm.Func) []armBlock {
 			usedLLVMNames[armLLVMBlockName(lbl)] = true
 		}
 	}
+	entryName := asm.UniqueEntryBlockName(usedNames)
+	usedLLVMNames[armLLVMBlockName(entryName)] = true
 
-	blocks := []armBlock{{name: "entry"}}
+	blocks := []armBlock{{name: entryName}}
 	cur := 0
 	curIsAnon := false
 	anon := 0

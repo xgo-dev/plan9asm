@@ -233,11 +233,12 @@ func (c *arm64Ctx) lowerAddress(op asm.Op, ins asm.Instr) error {
 		}
 		target, _ := arm64BranchTarget(src)
 		for i, b := range c.blocks {
-			if i == 0 {
-				continue
-			}
 			if (target != "" && target == b.name) || (src.Kind == asm.OpMem && src.Mem.Base == asm.PC && b.startPC == c.pc+src.Mem.Off && len(b.instrs) > 0) {
-				addr = fmt.Sprintf("blockaddress(%s, %%%s)", asm.LLVMGlobal(c.sig.Name), asm.LLVMBlockName(b.name))
+				owner := c.addressOwnerForBlock(i)
+				if owner == "" {
+					continue
+				}
+				addr = fmt.Sprintf("blockaddress(%s, %%%s)", owner, c.blockLabel(i))
 				break
 			}
 		}

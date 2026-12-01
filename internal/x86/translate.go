@@ -285,12 +285,34 @@ func TranslateFuncWithFeatureAttrs(b *strings.Builder, fn asm.Func, sig asm.Func
 	return nil
 }
 
+func (c *amd64Ctx) initBlockLabels() {
+	names := make([]string, len(c.blocks))
+	for i, blk := range c.blocks {
+		names[i] = blk.name
+	}
+	c.blockLabels = asm.NewBlockLabelTable(names)
+}
+
+func (c *amd64Ctx) blockLabel(bi int) string {
+	if c.blockLabels == nil {
+		c.initBlockLabels()
+	}
+	return c.blockLabels.Block(bi)
+}
+
+func (c *amd64Ctx) targetLabel(name string) string {
+	if c.blockLabels == nil {
+		c.initBlockLabels()
+	}
+	return c.blockLabels.Target(name)
+}
+
 func (c *amd64Ctx) lowerBlocks() error {
 	emitBr := func(target string) {
-		fmt.Fprintf(c.b, "  br label %%%s\n", asm.LLVMBlockName(target))
+		fmt.Fprintf(c.b, "  br label %%%s\n", c.targetLabel(target))
 	}
 	emitCondBr := func(cond string, target string, fall string) error {
-		fmt.Fprintf(c.b, "  br i1 %s, label %%%s, label %%%s\n", cond, asm.LLVMBlockName(target), asm.LLVMBlockName(fall))
+		fmt.Fprintf(c.b, "  br i1 %s, label %%%s, label %%%s\n", cond, c.targetLabel(target), c.targetLabel(fall))
 		return nil
 	}
 
@@ -304,7 +326,7 @@ func (c *amd64Ctx) lowerBlocks() error {
 		}
 		blk := c.blocks[bi]
 		if bi != 0 {
-			fmt.Fprintf(c.b, "\n%s:\n", asm.LLVMBlockName(blk.name))
+			fmt.Fprintf(c.b, "\n%s:\n", c.blockLabel(bi))
 		}
 
 		terminated := false
