@@ -287,7 +287,18 @@ func (c *arm64Ctx) emitEntryAllocasAndArgInit() error {
 		fmt.Fprintf(c.b, "  store i64 0, ptr %s\n", name)
 	}
 	if c.stack.Size != 0 {
-		fmt.Fprintf(c.b, "  %%local_stack = alloca [%d x i8], align 16\n", c.stack.Size)
+		// Windows ARM64 unwind records cannot encode a static frame of
+		// 256 MiB. Use a variable allocation for the largest Go reflectcall
+		// tiers so the backend probes the stack and unwinds through FP.
+		// Keep the extent opaque to -O2, including for retargetable IR.
+		if c.stack.Size >= 128<<20 {
+			fmt.Fprintln(c.b, "  %stack_extent = alloca i64")
+			fmt.Fprintf(c.b, "  store i64 %d, ptr %%stack_extent\n", c.stack.Size)
+			fmt.Fprintln(c.b, "  %stack_bytes = load volatile i64, ptr %stack_extent")
+			fmt.Fprintln(c.b, "  %local_stack = alloca i8, i64 %stack_bytes, align 16")
+		} else {
+			fmt.Fprintf(c.b, "  %%local_stack = alloca [%d x i8], align 16\n", c.stack.Size)
+		}
 		base := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = getelementptr inbounds i8, ptr %%local_stack, i64 %d\n", base, c.stack.Bias)
 		addr := c.newTmp()

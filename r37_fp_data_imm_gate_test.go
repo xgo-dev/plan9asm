@@ -460,6 +460,19 @@ func TestX86MutablePointerArgument(t *testing.T) {
 	}
 }
 
+func TestARM64LargeGoFrameWindowsUnwind(t *testing.T) {
+	const triple = "aarch64-pc-windows-msvc"
+	const decl = "package framecheck\nfunc F(n uintptr) byte\n"
+	const src = "TEXT ·F(SB),4,$268435456-9\nMOVD n(FP),R0\nMOVB ZR,(RSP)\nMOVD $37,R1\nMOVB R1,(RSP)(R0)\nMOVBU (RSP),R1\nMOVB R1,ret+8(FP)\nRET\n"
+	ir := translateR31GoModule(t, "framecheck", decl, src, "arm64", triple)
+	if !strings.Contains(ir, "alloca i8, i64 %stack_bytes") {
+		t.Fatal("large frame lost variable stack allocation")
+	}
+	for _, opt := range []string{ir, runOptO2(t, ir)} {
+		verifyLLVMWithTargetLLC(t, opt, triple)
+	}
+}
+
 func TestARMv7SplitFrameResult(t *testing.T) {
 	const decl = "package framecheck\nfunc F(a,b uint32) uint64\n"
 	const src = "TEXT ·F(SB),4,$0-16\nMOVW $0x12345678,R1\nMOVW R1,lo+8(FP)\nMOVW $0x11223344,R1\nMOVW R1,hi+12(FP)\nRET\n"
