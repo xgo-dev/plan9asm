@@ -63,24 +63,26 @@ type amd64Ctx struct {
 	x87CWInitInBlock     []bool // CFG-exact software CW init state at entry to each block
 	x87Mode              asm.X87Mode
 
-	flagsZSlot     string
-	flagsSltSlot   string // Sign Flag (SF) — bit 7 of RFLAGS (kept %flags_slt slot name for test compatibility)
-	flagsCFSlot    string // Carry Flag (CF) — bit 0 of RFLAGS
-	flagsOFSlot    string // Overflow Flag (OF) — bit 11 of RFLAGS
-	flagsPFSlot    string // Parity Flag (PF) — bit 2 of RFLAGS
-	flagsAFSlot    string // Auxiliary Carry Flag (AF) — bit 4 of RFLAGS
-	flagsIDSlot    string // CPUID availability bit preserved by PUSHFL/POPFL/PUSHFQ/POPFQ
-	flagsWritten   bool
-	allowSPWrite   bool   // current instruction has an explicitly modeled 386 SP destination
-	directionSlot  string // x86 DF, used by MOVS/STOS/SCAS instructions
-	repeatPrefix   string // pending REP/REPN prefix for the following instruction
-	lockPrefix     bool   // pending LOCK prefix for the following RMW instruction
-	vstackSlot     string // [64 x i64] virtual stack for PUSHQ/POPQ
-	vspSlot        string // i64 virtual stack pointer (next free slot)
-	localStackSlot string // byte-addressable backing storage for x86 SP references
-	classicFrame   string // contiguous classic Go ABI frame used by 386 FP addressing
-	classicSize    int64
-	classicBias    int64
+	flagsZSlot         string
+	flagsSltSlot       string // Sign Flag (SF) — bit 7 of RFLAGS (kept %flags_slt slot name for test compatibility)
+	flagsCFSlot        string // Carry Flag (CF) — bit 0 of RFLAGS
+	flagsOFSlot        string // Overflow Flag (OF) — bit 11 of RFLAGS
+	flagsPFSlot        string // Parity Flag (PF) — bit 2 of RFLAGS
+	flagsAFSlot        string // Auxiliary Carry Flag (AF) — bit 4 of RFLAGS
+	flagsIDSlot        string // CPUID availability bit preserved by PUSHFL/POPFL/PUSHFQ/POPFQ
+	flagsWritten       bool
+	allowSPWrite       bool   // current instruction has an explicitly modeled 386 SP destination
+	directionSlot      string // x86 DF, used by MOVS/STOS/SCAS instructions
+	repeatPrefix       string // pending REP/REPN prefix for the following instruction
+	lockPrefix         bool   // pending LOCK prefix for the following RMW instruction
+	vstackSlot         string // [64 x i64] virtual stack for PUSHQ/POPQ
+	vspSlot            string // i64 virtual stack pointer (next free slot)
+	stackFrame         x86StackFrame
+	classicStackOffset int64
+	localStackSlot     string // byte-addressable backing storage for x86 SP references
+	classicFrame       string // contiguous classic Go ABI frame used by 386 FP addressing
+	classicSize        int64
+	classicBias        int64
 
 	fpParams       map[int64]asm.FrameSlot // off(FP) -> slot
 	fpResults      []asm.FrameSlot
@@ -112,6 +114,7 @@ func newX86Ctx(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve func(st
 		sigs:           sigs,
 		annotate:       annotate,
 		blocks:         amd64SplitBlocks(fn),
+		stackFrame:     layoutX86Stack(fn, sig.Frame, goarch),
 		usedRegs:       map[asm.Reg]bool{},
 		regSlot:        map[asm.Reg]string{},
 		usedXRegs:      map[int]bool{},
@@ -398,7 +401,7 @@ func (c *amd64Ctx) emitEntryAllocas() error {
 		fmt.Fprintf(c.b, "  %s = alloca i64\n", name)
 		fmt.Fprintf(c.b, "  store i64 0, ptr %s\n", name)
 	}
-	if spSlot, ok := c.regSlot[asm.SP]; ok && (c.goarch == "386" || c.hasSPMem()) {
+	if spSlot, ok := c.regSlot[asm.SP]; ok && (c.goarch == "386" || c.stackFrame.shared || c.hasSPMem()) {
 		minOff, maxOff := c.stackOffsetRange()
 		movement, err := c.stackMovementBudget()
 		if err != nil {
@@ -408,6 +411,14 @@ func (c *amd64Ctx) emitEntryAllocas() error {
 		maxOff += movement
 		const guard = int64(64)
 		bias := guard - minOff
+		if c.stackFrame.shared {
+			// classicFrameRange reserves additional room for a 386 operand.
+			end := c.stackFrame.fpBase + c.stackFrame.fpBytes + 16
+			if end > maxOff {
+				maxOff = end
+			}
+			c.classicStackOffset = bias + c.stackFrame.fpBase
+		}
 		size := bias + maxOff + guard
 		if size < 256 {
 			size = 256
@@ -556,13 +567,13 @@ func (c *amd64Ctx) emitEntryAllocas() error {
 	addressed := c.takesFPAddress()
 	mutableParams := false
 	for _, block := range c.blocks {
-		if c.sig.Frame.MovesToParameter(block.instrs, 8) {
+		if c.sig.Frame.MovesToParameter(block.instrs, 8) || c.hasParameterRMW(block.instrs) {
 			mutableParams = true
 			break
 		}
 	}
-	if c.goarch == "386" || addressed || mutableParams {
-		if addressed {
+	if c.goarch == "386" || addressed || mutableParams || c.stackFrame.shared {
+		if addressed || c.stackFrame.shared {
 			// An address based on any frame slot can reach a later result slot.
 			for _, slot := range c.fpResults {
 				c.fpResAddrTaken[slot.Index] = true
@@ -652,6 +663,30 @@ func (c *amd64Ctx) emitEntryAllocas() error {
 	return nil
 }
 
+// Arithmetic and other read-modify-write instructions need mutable FP storage
+// just like MOV, including when the destination is a subword of a parameter.
+func (c *amd64Ctx) hasParameterRMW(instrs []asm.Instr) bool {
+	for _, ins := range instrs {
+		if len(ins.Args) == 0 {
+			continue
+		}
+		dst := ins.Args[len(ins.Args)-1]
+		if dst.Kind != asm.OpFP {
+			continue
+		}
+		spec, ok := OpTable.Lookup(ins.Op)
+		if !ok || spec.Effect != asm.EffectReadWrite {
+			continue
+		}
+		for _, slot := range c.sig.Frame.Params {
+			if slot.Contains(dst.FPOffset, 1, x86ABI0SlotBytes(asm.Ptr, c.goarch)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func x86FrameTypeSize(ty asm.LLVMType) int64 {
 	switch ty {
 	case asm.I1, asm.I8:
@@ -736,7 +771,11 @@ func (c *amd64Ctx) emitClassicFrame() error {
 	c.classicBias = -minOff
 	c.classicSize = maxOff - minOff
 	c.classicFrame = "%classic_frame"
-	fmt.Fprintf(c.b, "  %s = alloca [%d x i8]\n", c.classicFrame, c.classicSize)
+	if c.stackFrame.shared && c.localStackSlot != "" {
+		fmt.Fprintf(c.b, "  %s = getelementptr i8, ptr %s, i64 %d\n", c.classicFrame, c.localStackSlot, c.classicStackOffset+minOff)
+	} else {
+		fmt.Fprintf(c.b, "  %s = alloca [%d x i8]\n", c.classicFrame, c.classicSize)
+	}
 
 	for _, slot := range c.sig.Frame.Params {
 		if slot.Index < 0 || slot.Index >= len(c.sig.Args) {

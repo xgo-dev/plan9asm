@@ -548,13 +548,14 @@ func (c *armCtx) armInstrUpdateFlags(cur, touched armFlagMask, baseOp, cond stri
 //   - in: must-defined NZCV flag mask (intersection across reachable predecessors, 0 at entry),
 //   - touched: may-touched NZCV flag mask (union across reachable predecessors, 0 at entry),
 //   - reachable: whether the block is reachable from entry.
-func (c *armCtx) computeBlockFlagsDefIn() ([]armFlagMask, []armFlagMask, []bool) {
+func (c *armCtx) computeBlockFlagsDefIn() ([]armFlagMask, []armFlagMask, []bool, [][]int) {
 	n := len(c.blocks)
 	in := make([]armFlagMask, n)
 	touched := make([]armFlagMask, n)
 	reachable := make([]bool, n)
+	edges := make([][]int, n)
 	if n == 0 {
-		return in, touched, reachable
+		return in, touched, reachable, edges
 	}
 	blockIdx := make(map[string]int, n)
 	for i, blk := range c.blocks {
@@ -565,10 +566,13 @@ func (c *armCtx) computeBlockFlagsDefIn() ([]armFlagMask, []armFlagMask, []bool)
 	inQueue := make([]bool, n)
 	inQueue[0] = true
 
+	var bi int
 	enqueue := func(s int, outDef, outTouched armFlagMask) {
 		if s < 0 || s >= n {
 			return
 		}
+		// A revisited block contributes the same successors.
+		edges[bi] = append(edges[bi], s)
 		if !reachable[s] {
 			reachable[s] = true
 			in[s] = outDef
@@ -592,7 +596,8 @@ func (c *armCtx) computeBlockFlagsDefIn() ([]armFlagMask, []armFlagMask, []bool)
 	}
 
 	for len(queue) > 0 {
-		bi := queue[0]
+		bi = queue[0]
+		edges[bi] = edges[bi][:0]
 		queue = queue[1:]
 		inQueue[bi] = false
 		cur := in[bi]
@@ -663,5 +668,5 @@ func (c *armCtx) computeBlockFlagsDefIn() ([]armFlagMask, []armFlagMask, []bool)
 			enqueue(bi+1, cur, curTouched)
 		}
 	}
-	return in, touched, reachable
+	return in, touched, reachable, edges
 }

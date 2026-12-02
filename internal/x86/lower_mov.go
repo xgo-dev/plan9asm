@@ -64,13 +64,11 @@ func (c *amd64Ctx) lowerMov(op asm.Op, ins asm.Instr) (ok bool, terminated bool,
 				sv = fmt.Sprintf("%d", int32(src.Imm))
 			}
 		case asm.OpReg, asm.OpFP:
-			v64, err := c.evalI64(src)
+			var err error
+			sv, err = c.evalIntSized(src, srcTy)
 			if err != nil {
 				return true, false, err
 			}
-			tr := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to %s\n", tr, v64, srcTy)
-			sv = "%" + tr
 		case asm.OpMem:
 			p, ptrType, err := c.ptrFromMem(src.Mem)
 			if err != nil {

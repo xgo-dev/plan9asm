@@ -621,12 +621,12 @@ func deriveSimpleABI0SigFromAST(name string, ft *ast.FuncType) (FuncSig, bool) {
 }
 
 func funcUsesPhysicalAMD64SP(fn Func) bool {
-	if fn.FrameSize <= 0 {
-		return false
-	}
 	for _, ins := range fn.Instrs {
 		for _, arg := range ins.Args {
-			if arg.Kind == OpMem && arg.Mem.Base == SP && arg.Mem.Off >= 0 {
+			if arg.Kind == OpReg && (arg.Reg == SP || arg.Reg == Reg("SPB")) {
+				return true
+			}
+			if arg.Kind == OpMem && arg.Mem.Base == SP && (fn.FrameSize > 0 || ins.Op == "LEAQ" || ins.Op == "LEAL") && arg.Mem.Off >= 0 {
 				return true
 			}
 		}

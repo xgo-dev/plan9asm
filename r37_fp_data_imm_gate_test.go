@@ -446,6 +446,46 @@ func TestFrameMoveBoundsAndInitialization(t *testing.T) {
 	}
 }
 
+func TestFrameAliasBoundsAndInitialization(t *testing.T) {
+	for _, tc := range []struct {
+		name, arch, triple, frame, body string
+	}{
+		{"local_unwritten", "amd64", "x86_64-unknown-linux-gnu", "$32-16", "MOVQ SP,BX\nMOVQ 24(BX),AX"},
+		{"control_boundary", "amd64", "x86_64-unknown-linux-gnu", "$32-16", "MOVQ SP,BX\nMOVQ $0,28(BX)"},
+		{"outside", "386", "i386-unknown-linux-gnu", "$32-8", "MOVL SP,BX\nMOVL 44(BX),AX"},
+		{"derived", "amd64", "x86_64-unknown-linux-gnu", "$32-16", "XORQ BX,BX\nADDQ SP,BX\nMOVQ (BX),AX"},
+		{"truncated", "amd64", "x86_64-unknown-linux-gnu", "$32-16", "MOVL SP,BX\nMOVQ 24(BX),AX"},
+		{"indexed_copy", "amd64", "x86_64-unknown-linux-gnu", "$32-16", "MOVQ SP,BX\nMOVQ a(FP),CX\nMOVQ (BX)(CX*1),AX"},
+		{"ambiguous_copy", "386", "i386-unknown-linux-gnu", "$32-8", "MOVL SP,BX\nCMPL a(FP),$0\nJE join\nADDL $4,BX\njoin:\nMOVL 36(BX),AX"},
+		{"conditional_indirect_store", "arm", "armv7-unknown-linux-gnueabihf", "$0-8", "MOVW $ret+4(FP),R2\nCMP $0,R0\nMOVW.NE R0,(R2)\nMOVW ret+4(FP),R0"},
+		{"adjacent_indirect_store", "arm64", "aarch64-unknown-linux-gnu", "$0-16", "MOVD $ret+8(FP),R2\nMOVB R0,1(R2)\nMOVBU ret+8(FP),R0"},
+		{"overwritten_address", "arm64", "aarch64-unknown-linux-gnu", "$0-16", "MOVD $ret+8(FP),R2\nMOVD $a(FP),R2\nMOVD R0,(R2)\nMOVD ret+8(FP),R0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			word, finish := "uint64", "MOVQ $0,ret+8(FP)"
+			switch tc.arch {
+			case "386":
+				word, finish = "uint32", "MOVL $0,ret+4(FP)"
+			case "arm":
+				word, finish = "uint32", "MOVW R0,ret+4(FP)"
+			case "arm64":
+				finish = "MOVD R0,ret+8(FP)"
+			}
+			decl := fmt.Sprintf("package framecheck\nfunc F(a %s) %s\n", word, word)
+			src := "TEXT ·F(SB),4," + tc.frame + "\n" + tc.body + "\n" + finish + "\nRET\n"
+			_, err := translateR31GoModuleErr(t, "framecheck", decl, src, tc.arch, tc.triple)
+			if !errors.Is(err, ErrProbeNeedsContext) {
+				t.Fatalf("TranslateGoModule = %v", err)
+			}
+		})
+	}
+	const decl = "package framecheck\nfunc F()\n"
+	_, err := translateR31GoModuleErr(t, "framecheck", decl, "TEXT ·F(SB),4,$32-0\nMOVQ SP,BX\nMOVQ (BX),AX\nRET\n", "amd64", "x86_64-unknown-linux-gnu")
+	if !errors.Is(err, ErrProbeNeedsContext) {
+		t.Fatalf("void function with uninitialized local: %v", err)
+	}
+}
+
 func TestX86MutablePointerArgument(t *testing.T) {
 	const decl = "package framecheck\nfunc F(a,b *byte) uintptr\n"
 	for _, tc := range []struct {
@@ -592,8 +632,17 @@ func buildR37Sources(goarch string) (goDecls string, asmSrc string, fpFns []stri
 		addFrameCase("SP_param_alias", "$32-24", "MOVD 56(RSP),R1\nMOVD R1,ret+16(FP)")
 		addFrameCase("SP_fp_distance", "$32-24", "MOVD $a(FP),R1\nMOVD $56(RSP),R2\nSUB R2,R1,R1\nMOVD R1,ret+16(FP)")
 		addFrameCase("SP_address", "$128-24", "MOVD $local-120(SP),R1\nMOVD $16(RSP),R2\nSUB R2,R1,R1\nMOVD R1,ret+16(FP)")
+		addFrameCase("rsp_indirect_fp_read", "$32-24", "MOVD RSP, R2\nMOVD 56(R2), R0\nMOVD R0, ret+16(FP)")
+		addFrameCase("rsp_add_fp_read_leaf", "$0-24", "ADD $8, RSP, R2\nMOVD (R2), R0\nMOVD R0, ret+16(FP)")
+		addFrameCase("rsp_indirect_ret_write", "$32-24", "MOVD RSP, R2\nMOVD $42, R1\nMOVD R1, 72(R2)")
+		addFrameCase("rsp_indexed_fp_read", "$32-24", "MOVD $56, R2\nMOVD (RSP)(R2*1), R0\nMOVD R0, ret+16(FP)")
+		addFrameCase("local_sp_addr_to_fp_read", "$32-24", "MOVD $local-8(SP), R2\nMOVD 24(R2), R0\nMOVD R0, ret+16(FP)")
+		addFrameCase("ret_write_ptr_then_read", "$0-24", "MOVD $ret+16(FP), R2\nMOVD $42, R1\nMOVD R1, (R2)\nMOVD ret+16(FP), R0\nADD $1, R0\nMOVD R0, ret+16(FP)")
 		addFrameCase("ScalarVL", frame2, "MOVD $·d_both(SB),R3\nMOVBU (VL*1)(R3),R1\nMOVD R1,ret+16(FP)")
 	} else if goarch == "arm" {
+		addFrameCase("r13_indirect_fp_read", "$32-12", "MOVW R13, R2\nMOVW 40(R2), R0\nMOVW R0, ret+8(FP)")
+		addFrameCase("r13_indirect_ret_write", "$32-12", "MOVW R13, R2\nMOVW $42, R1\nMOVW R1, 48(R2)")
+		addFrameCase("ret_write_then_read", "$0-12", "MOVW $42, R0\nMOVW R0, ret+8(FP)\nMOVW ret+8(FP), R1\nADD $1, R1\nMOVW R1, ret+8(FP)")
 		addFrameCase("SP_local", "$32-12", "MOVW $11,R1\nMOVW R1,28(R13)\nMOVW $37,R1\nMOVW R1,local-8(SP)\nMOVW 28(R13),R0\nMOVW R0,ret+8(FP)")
 		addFrameCase("SP_param_alias", "$32-12", "MOVW 40(R13),R1\nMOVW R1,ret+8(FP)")
 		addFrameCase("SP_fp_distance", "$32-12", "MOVW $a(FP),R1\nMOVW $40(R13),R2\nSUB R2,R1,R1\nMOVW R1,ret+8(FP)")
@@ -610,9 +659,24 @@ func buildR37Sources(goarch string) (goDecls string, asmSrc string, fpFns []stri
 		addFrameCase("FP_branch_param", frame2, fmt.Sprintf("JMP body\nbody:\nMOVB $170,a(FP)\n%s a(FP),BX\n%s BX,%s", movOp, movOp, ret))
 		addFrameCase("FP_partial_result", frame2, fmt.Sprintf("%s $0x12345678,AX\n%s AX,%s\nMOVB $170,%s\nMOVW $14257,ret+%d(FP)", movOp, movOp, ret, ret, 2*w+2))
 		if goarch == "amd64" {
+			addFrameCase("addq_param", "$0-24", "ADDQ $1, a(FP)\nMOVQ a(FP), AX\nMOVQ AX, ret+16(FP)")
+			addFrameCase("incq_param", "$0-24", "INCQ a(FP)\nMOVQ a(FP), AX\nMOVQ AX, ret+16(FP)")
+			addFrameCase("movwqsx_param_interior", "$0-24", "MOVWQSX a+2(FP), AX\nMOVQ AX, ret+16(FP)")
+			addFrameCase("movlqsx_param_interior", "$0-24", "MOVLQSX a+4(FP), AX\nMOVQ AX, ret+16(FP)")
+			addFrameCase("local_sp_to_fp_addr", "$32-24", "LEAQ a(FP), AX\nLEAQ local-8(SP), BX\nSUBQ BX, AX\nMOVQ AX, ret+16(FP)")
 			addFrameCase("FP_high_result", frame2, "MOVQ $0x1122334455667788,AX\nMOVQ AX,ret+16(FP)\nMOVL $0x12345678,BX\nMOVL BX,ret+20(FP)")
 			addFrameCase("FP_partial_low32", frame2, "MOVQ $0x1122334455667788,AX\nMOVQ AX,ret+16(FP)\nMOVL $0x12345678,BX\nMOVL BX,ret+16(FP)")
 		}
+		fpBase := 32 + w
+		if goarch == "amd64" {
+			fpBase += w // saved BP
+		}
+		frame := fmt.Sprintf("$32-%d", 3*w)
+		addFrameCase("SP_copy_local", frame, fmt.Sprintf("%s SP,BX\n%s $37,24(BX)\n%s 24(BX),AX\n%s AX,%s", movOp, movOp, movOp, movOp, ret))
+		addFrameCase("SP_copy_arg", frame, fmt.Sprintf("%s SP,BX\n%s %d(BX),AX\n%s AX,%s", movOp, movOp, fpBase, movOp, ret))
+		addFrameCase("SP_direct_arg", frame, fmt.Sprintf("%s %d(SP),AX\n%s AX,%s", movOp, fpBase, movOp, ret))
+		addFrameCase("SP_inferred_args", "$32", fmt.Sprintf("%s %d(SP),AX\n%s AX,%s", movOp, fpBase, movOp, ret))
+		addFrameCase("SP_copy_offset", frame, fmt.Sprintf("%s SP,BX\n%s BX,CX\nADD%s $%d,CX\n%s (CX),AX\n%s AX,%s", movOp, movOp, movOp[3:], fpBase, movOp, movOp, ret))
 		sfx := strings.TrimPrefix(movOp, "MOV")
 		addFrameCase("FP_distance", frame2, fmt.Sprintf("LEA%s a(FP),AX\nLEA%s b+%d(FP),BX\nSUB%s AX,BX\n%s BX,ret+%d(FP)", sfx, sfx, w, sfx, movOp, 2*w))
 		addFrameCase("FP_indirect_result", frame2, fmt.Sprintf("LEA%s a(FP),AX\n%s $42,%d(AX)", sfx, movOp, 2*w))
@@ -747,12 +811,27 @@ func runR37FPAndDataGoNativeDiff(t *testing.T, ac r37ArchCfg) {
 	llc, clang := requireLlcAndClang(t)
 	lld := findLLVM22Tool("ld.lld")
 	inputs := [][2]uint64{{0, 37}, {1, 38}, {0x123456ff, 40}}
+	if ac.wordSize == 8 {
+		inputs = append(inputs, [2]uint64{0x80000000ff008000, 41})
+	}
 
 	goDecls, asmSrc, fpFns, dataFns := buildR37Sources(ac.goarch)
 	ir := translateR31GoModule(t, "r37"+ac.goarch, goDecls, asmSrc, ac.goarch, ac.triple)
 	optIR := runOptO2(t, ir)
 	verifyLLVMWithTargetLLC(t, ir, ac.triple)
 	verifyLLVMWithTargetLLC(t, optIR, ac.triple)
+
+	memsetSource := filepath.Join(t.TempDir(), "memset.c")
+	if err := os.WriteFile(memsetSource, []byte(`#include <stddef.h>
+// The freestanding link has no libc; LLVM may lower a stack clear to memset.
+void *memset(void *dst, int value, size_t size) {
+	unsigned char *p = dst;
+	while (size--) *p++ = (unsigned char)value;
+	return dst;
+}
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
 
 	// Always verify final ELF link resolution on every host when ld.lld is available.
 	if lld != "" {
@@ -764,7 +843,7 @@ func runR37FPAndDataGoNativeDiff(t *testing.T, ac r37ArchCfg) {
 			t.Fatalf("llc %s obj failed: %v\n%s", ac.goarch, err, out)
 		}
 		exe := filepath.Join(dir, "r37.elf")
-		link := exec.Command(clang, "-target", ac.triple, "-nostdlib", "-static", "--ld-path="+lld, "-Wl,-e,FP_compound", "-o", exe, obj)
+		link := exec.Command(clang, "-target", ac.triple, "-nostdlib", "-static", "--ld-path="+lld, "-Wl,-e,FP_compound", "-ffreestanding", "-o", exe, obj, memsetSource)
 		if out, err := link.CombinedOutput(); err != nil {
 			t.Fatalf("ld.lld %s link failed: %v\n%s", ac.goarch, err, out)
 		}
@@ -856,7 +935,7 @@ func runR37FPAndDataGoNativeDiff(t *testing.T, ac r37ArchCfg) {
 			}
 			exe := filepath.Join(dir, "r37_diff")
 			link := exec.Command(clang, "-target", ac.triple, opt.oFlag, "-fno-pic", "-fno-stack-protector", "-ffreestanding",
-				"-nostdlib", "-static", "--ld-path="+lld, cfile, entry, obj, "-o", exe)
+				"-nostdlib", "-static", "--ld-path="+lld, cfile, entry, obj, memsetSource, "-o", exe)
 			if out, err := link.CombinedOutput(); err != nil {
 				t.Fatalf("clang %s %s link failed: %v\n%s", ac.goarch, opt.oFlag, err, out)
 			}

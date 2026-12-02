@@ -1137,6 +1137,7 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 		}
 		return &ABI0EffectReport{}, nil
 	}
+	frame := layoutX86Stack(fn, sig.Frame, goarch)
 	instrs := fn.Instrs
 	wordMask := uint8(0xff)
 	wordBitMask := ^uint64(0)
@@ -1282,7 +1283,7 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 			}
 			return
 		}
-		if goarch == "386" && inStates[next].spOffset != st.spOffset {
+		if (goarch == "386" || frame.shared) && inStates[next].spOffset != st.spOffset {
 			inconsistentSP = true
 			return
 		}
@@ -2107,9 +2108,16 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 			continue
 		}
 
-		if goarch == "386" || len(st.fpMayAlias) != 0 || (op == "LEAQ" || op == "LEAL" || op == "LEAW") && len(ins.Args) != 0 && ins.Args[0].Kind == asm.OpFP {
+		frameDifference := false
+		if frame.shared && len(ins.Args) == 2 && ins.Args[0].Kind == asm.OpReg && ins.Args[1].Kind == asm.OpReg &&
+			(goarch == "amd64" && op == "SUBQ" || goarch == "386" && op == "SUBL") {
+			_, srcKnown := st.fpAddresses[ins.Args[0].Reg]
+			_, dstKnown := st.fpAddresses[ins.Args[1].Reg]
+			frameDifference = srcKnown && dstKnown
+		}
+		if goarch == "386" || frame.shared || len(st.fpMayAlias) != 0 || (op == "LEAQ" || op == "LEAL" || op == "LEAW") && len(ins.Args) != 0 && ins.Args[0].Kind == asm.OpFP {
 			var err error
-			ins, err = st.resolveFrameOperands(ins, goarch, linuxSyscall)
+			ins, err = st.resolveFrameOperands(ins, goarch, linuxSyscall, frame)
 			if err != nil {
 				return nil, err
 			}
@@ -3745,6 +3753,9 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 				allInputsBitDef = false
 			}
 		}
+		if frameDifference {
+			srcAnyTaint = false
+		}
 		if hardImplicit && (!allInputsInit || !allInputsBitDef) {
 			return nil, fmt.Errorf("%w: %s reads uninitialized or partially-undefined operand", asm.ErrProbeNeedsContext, ins.Raw)
 		}
@@ -3887,7 +3898,7 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 	}
 
 	if inconsistentSP {
-		return nil, fmt.Errorf("%w: inconsistent 386 stack depth at branch join", asm.ErrProbeNeedsContext)
+		return nil, fmt.Errorf("%w: inconsistent %s stack depth at branch join", asm.ErrProbeNeedsContext, goarch)
 	}
 
 	// Verify that on EVERY reachable RET (and any fallthrough end), every byte of
@@ -5047,7 +5058,7 @@ func hasFuncAttr(attrs, name string) bool {
 // resolveFrameOperands follows pointer-width LEA frame addresses through the CFG and
 // rejects untracked indirect dereferences or escapes of FP-derived pointers so
 // uninitialized FP slots and SP-tainted param slots cannot bypass frame checks.
-func (s *abi0State) resolveFrameOperands(ins asm.Instr, goarch string, linuxSyscall bool) (asm.Instr, error) {
+func (s *abi0State) resolveFrameOperands(ins asm.Instr, goarch string, linuxSyscall bool, frame x86StackFrame) (asm.Instr, error) {
 	op := asm.Op(strings.ToUpper(string(ins.Op)))
 	a := ins.Args
 	lea, mov, add, sub, size := asm.Op("LEAQ"), asm.Op("MOVQ"), asm.Op("ADDQ"), asm.Op("SUBQ"), int64(8)
@@ -5060,7 +5071,7 @@ func (s *abi0State) resolveFrameOperands(ins asm.Instr, goarch string, linuxSysc
 	// Step 1: rewrite direct memory operands whose base has an exact known FP
 	// offset into explicit OpFP operands across ALL instructions, and reject
 	// any indirect/indexed dereference of a may-alias FP register.
-	if len(s.fpAddresses) > 0 || len(s.fpMayAlias) > 0 {
+	if frame.shared || len(s.fpAddresses) > 0 || len(s.fpMayAlias) > 0 {
 		for i, arg := range a {
 			if arg.Kind != asm.OpMem {
 				continue
@@ -5069,15 +5080,35 @@ func (s *abi0State) resolveFrameOperands(ins asm.Instr, goarch string, linuxSysc
 			base := canonicalGP(m.Base)
 			idx := canonicalGP(m.Index)
 			if m.Base != "" && m.Index == "" && m.Sym == "" && m.Segment == "" && !m.GoTLSOffset {
-				if off, ok := s.fpAddresses[base]; ok {
+				off, known := s.fpAddresses[base]
+				if frame.shared && base == asm.SP && op != lea && s.spOffset+m.Off >= frame.fpBase {
+					off, known = s.spOffset-frame.fpBase, true
+				}
+				if known {
+					target := off + m.Off
+					resolved := asm.Operand{Kind: asm.OpFP, FPOffset: target}
+					if frame.shared && op != lea {
+						spec, _ := OpTable.Lookup(op)
+						read, write := x86ABI0OpWidths(op, spec, a, goarch)
+						width := read
+						if i == len(a)-1 && write > 0 {
+							width = write
+						}
+						var err error
+						resolved, err = frame.operand(target+frame.fpBase, s.spOffset, width)
+						if err != nil {
+							return ins, fmt.Errorf("%s: %w", ins.Raw, err)
+						}
+					}
 					if &a[0] == &ins.Args[0] {
 						a = append([]asm.Operand(nil), a...)
 					}
-					a[i] = asm.Operand{Kind: asm.OpFP, FPOffset: off + m.Off}
+					a[i] = resolved
 					continue
 				}
 			}
-			if (m.Base != "" && s.fpMayAlias[base]) || (m.Index != "" && s.fpMayAlias[idx]) {
+			if s.fpMayAlias[base] || s.fpMayAlias[idx] ||
+				frame.shared && (s.gpBytesTaintedSP[base] != 0 || s.gpBytesTaintedSP[idx] != 0) {
 				return ins, fmt.Errorf("%w: unproven indirect frame pointer access in %s", asm.ErrProbeNeedsContext, ins.Raw)
 			}
 		}
@@ -5104,6 +5135,9 @@ func (s *abi0State) resolveFrameOperands(ins asm.Instr, goarch string, linuxSysc
 	}
 
 	switch {
+	case frame.shared && op == lea && len(a) == 2 && a[0].Kind == asm.OpMem && a[0].Mem.Base == asm.SP && a[0].Mem.Index == "" && a[0].Mem.Segment == "" && !a[0].Mem.GoTLSOffset &&
+		a[1].Kind == asm.OpReg && a[1].Reg != asm.SP:
+		setFP(a[1].Reg, s.spOffset+a[0].Mem.Off-frame.fpBase)
 	case op == lea && len(a) == 2 && a[0].Kind == asm.OpFP && a[1].Kind == asm.OpReg && canonicalGP(a[1].Reg) != asm.SP:
 		dst := canonicalGP(a[1].Reg)
 		if a[1].Reg == dst {
@@ -5116,9 +5150,11 @@ func (s *abi0State) resolveFrameOperands(ins asm.Instr, goarch string, linuxSysc
 			s.fpMayAlias[dst] = true
 		}
 	case op == mov && len(a) == 2 && a[0].Kind == asm.OpReg && a[1].Kind == asm.OpReg &&
-		a[0].Reg == canonicalGP(a[0].Reg) && a[1].Reg == canonicalGP(a[1].Reg) && a[1].Reg != asm.SP:
+		(a[0].Reg == asm.SP || isX86TLSBaseReg(a[0].Reg, goarch)) && isX86TLSBaseReg(a[1].Reg, goarch):
 		src, dst := a[0].Reg, a[1].Reg
-		if off, ok := s.fpAddresses[src]; ok {
+		if frame.shared && src == asm.SP {
+			setFP(dst, s.spOffset-frame.fpBase)
+		} else if off, ok := s.fpAddresses[src]; ok {
 			setFP(dst, off)
 		} else if s.fpMayAlias[src] {
 			delete(s.fpAddresses, dst)
@@ -5180,6 +5216,9 @@ func (s *abi0State) resolveFrameOperands(ins asm.Instr, goarch string, linuxSysc
 				}
 				for i := 0; i < readEnd && i < len(a); i++ {
 					if a[i].Kind == asm.OpReg && s.fpMayAlias[canonicalGP(a[i].Reg)] {
+						if s.gpBytesTaintedSP[canonicalGP(a[i].Reg)] != 0 {
+							return ins, fmt.Errorf("%w: private frame address escapes via %s in %s", asm.ErrProbeNeedsContext, a[i].Reg, ins.Raw)
+						}
 						return ins, fmt.Errorf("%w: untracked frame pointer escape via %s in %s", asm.ErrProbeNeedsContext, a[i].Reg, ins.Raw)
 					}
 				}

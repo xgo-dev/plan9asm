@@ -708,7 +708,7 @@ func validateAMD64PhysicalFrameLeasesForTarget(file *File, resolve func(string) 
 				}
 			}
 		}
-		if _, err := x86.CheckABI0ResultInitWithOptions(fn, sig, "amd64", resolveCallee, sigs, x87Mode, targetTriple); err != nil {
+		if _, err := x86.CheckPreparedABI0ResultInit(fn, sig, "amd64", resolveCallee, sigs, x87Mode, targetTriple); err != nil {
 			return err
 		}
 	}

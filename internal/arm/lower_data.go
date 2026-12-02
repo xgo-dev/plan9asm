@@ -43,7 +43,7 @@ func (c *armCtx) lowerDataWithFlags(op, cond string, postInc, setFlags bool, ins
 			v, shiftCarry, err = c.evalShiftWithCarry(src, true)
 			carryDef = armRegShiftDefinesCarry(src)
 		} else {
-			v, err = c.eval32(src, false)
+			v, err = c.evalFrameMove32(src, 32)
 		}
 		if err != nil {
 			return true, false, err
@@ -113,15 +113,7 @@ func (c *armCtx) lowerDataWithFlags(op, cond string, postInc, setFlags bool, ins
 				v = "%" + ext
 			}
 		default:
-			if slot, ok := asm.PartialFrameSlot(c.sig.Frame.Params, src.FPOffset, int64(bits/8), 4); src.Kind == asm.OpFP && ok && src.FPOffset != slot.Offset {
-				p, ld, ext := c.newTmp(), c.newTmp(), c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = getelementptr i8, ptr %s, i32 %d\n", p, c.fpParamAlloca[slot.Offset], src.FPOffset-slot.Offset)
-				fmt.Fprintf(c.b, "  %%%s = load i%d, ptr %%%s, align 1\n", ld, bits, p)
-				fmt.Fprintf(c.b, "  %%%s = zext i%d %%%s to i32\n", ext, bits, ld)
-				v = "%" + ext
-			} else {
-				v, err = c.eval32(src, false)
-			}
+			v, err = c.evalFrameMove32(src, bits)
 			if err == nil && dst.Kind == asm.OpReg {
 				tr, ext := c.newTmp(), c.newTmp()
 				fmt.Fprintf(c.b, "  %%%s = trunc i32 %s to i%d\n", tr, v, bits)

@@ -187,64 +187,8 @@ func (c *arm64Ctx) evalFrameMove(op asm.Operand, bits int, postInc bool) (string
 	return c.evalFPValue64(op)
 }
 
-// Check only results actually read by scalar moves. A byte may be read if
-// every reachable predecessor has stored it, including on the first loop trip.
 func (c *arm64Ctx) validateFrameMoveReads() error {
-	var succs [][]int
-	for _, slot := range c.fpResults {
-		read := false
-		for _, block := range c.blocks {
-			for _, ins := range block.instrs {
-				if len(ins.Args) == 2 && ins.Args[0].Kind == asm.OpFP && slot.Contains(ins.Args[0].FPOffset, asm.IntegerMoveBytes(asm.ArchARM64, ins.Op), 8) {
-					read = true
-					break
-				}
-			}
-			if read {
-				break
-			}
-		}
-		if !read {
-			continue
-		}
-		if succs == nil {
-			succs, _ = arm64BuildCFG(c.blocks)
-		}
-		seen := make([]bool, len(c.blocks))
-		missing := make([]uint8, len(c.blocks))
-		seen[0], missing[0] = true, 0xff
-		work := []int{0}
-		for len(work) > 0 {
-			i := work[len(work)-1]
-			work = work[:len(work)-1]
-			out := missing[i]
-			for _, ins := range c.blocks[i].instrs {
-				width := asm.IntegerMoveBytes(asm.ArchARM64, ins.Op)
-				if width == 0 || len(ins.Args) != 2 {
-					continue
-				}
-				for k, op := range ins.Args {
-					if op.Kind != asm.OpFP || !slot.Contains(op.FPOffset, width, 8) {
-						continue
-					}
-					mask := uint8((1<<width)-1) << uint(op.FPOffset-slot.Offset)
-					if k == 0 {
-						if out&mask != 0 {
-							return fmt.Errorf("%w: arm64 read of unwritten result bytes at %s", asm.ErrProbeNeedsContext, op.String())
-						}
-					} else {
-						out &^= mask
-					}
-				}
-			}
-			for _, j := range succs[i] {
-				if !seen[j] || out&^missing[j] != 0 {
-					seen[j] = true
-					missing[j] |= out
-					work = append(work, j)
-				}
-			}
-		}
-	}
-	return nil
+	return asm.ValidateARMFrameReads(asm.ArchARM64, c.fpResults, len(c.blocks),
+		func(i int) []asm.Instr { return c.blocks[i].instrs },
+		func() [][]int { edges, _ := arm64BuildCFG(c.blocks); return edges })
 }

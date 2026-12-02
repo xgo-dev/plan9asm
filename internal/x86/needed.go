@@ -13,6 +13,12 @@ func FuncNeedsCFG(fn asm.Func) bool {
 			return true
 		}
 		op := strings.ToUpper(string(ins.Op))
+		// A value derived from physical SP needs the addressable frame.
+		for _, arg := range ins.Args {
+			if arg.Kind == asm.OpReg && canonicalGP(arg.Reg) == asm.SP {
+				return true
+			}
+		}
 		if op == "JMP" || isX86CondJumpOp(asm.Op(op)) {
 			return true
 		}

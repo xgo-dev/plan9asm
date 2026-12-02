@@ -73,7 +73,11 @@ func TranslateFuncWithKuserCAS(b *strings.Builder, fn asm.Func, sig asm.FuncSig,
 	c.kuserCAS = kuserCAS
 	c.nativeA32 = supportsA32(targetTriple)
 	c.linuxA32 = c.nativeA32 && strings.Contains("-"+targetTriple+"-", "-linux-")
-	blockDef, blockTouched, reachable := c.computeBlockFlagsDefIn()
+	blockDef, blockTouched, reachable, edges := c.computeBlockFlagsDefIn()
+	if err := asm.ValidateARMFrameReads(asm.ArchARM, c.fpResults, len(c.blocks),
+		func(i int) []asm.Instr { return c.blocks[i].instrs }, func() [][]int { return edges }); err != nil {
+		return err
+	}
 	header := func(name string) string {
 		params := make([]string, len(sig.Args))
 		for i, typ := range sig.Args {

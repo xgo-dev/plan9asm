@@ -159,3 +159,41 @@ func (c *armCtx) loadRetSlotFallback(slot asm.FrameSlot) (string, error) {
 		return "", fmt.Errorf("arm: unsupported fallback return type %q", slot.Type)
 	}
 }
+
+func (c *armCtx) evalFrameMove32(src asm.Operand, bits int) (string, error) {
+	if src.Kind == asm.OpFP {
+		if bits == 32 {
+			if _, ok := c.fpParams[src.FPOffset]; ok {
+				return c.evalFPValue32(src)
+			}
+			if slot, ok := c.fpParams[src.FPOffset-4]; ok && slot.Type == asm.I64 {
+				return c.evalFPValue32(src)
+			}
+		}
+		for _, slots := range [][]asm.FrameSlot{c.fpResults, c.sig.Frame.Params} {
+			for _, slot := range slots {
+				if !slot.Contains(src.FPOffset, int64(bits/8), 4) {
+					continue
+				}
+				ptr := c.fpParamAlloca[slot.Offset]
+				if ptr == "" {
+					ptr = c.fpResAllocaIdx[slot.Index]
+				}
+				if delta := src.FPOffset - slot.Offset; delta != 0 {
+					p := c.newTmp()
+					fmt.Fprintf(c.b, "  %%%s = getelementptr i8, ptr %s, i32 %d\n", p, ptr, delta)
+					ptr = "%" + p
+				}
+				v := c.newTmp()
+				fmt.Fprintf(c.b, "  %%%s = load i%d, ptr %s, align 1\n", v, bits, ptr)
+				if bits < 32 {
+					z := c.newTmp()
+					fmt.Fprintf(c.b, "  %%%s = zext i%d %%%s to i32\n", z, bits, v)
+					v = z
+				}
+				return "%" + v, nil
+			}
+		}
+	}
+	return c.eval32(src, false)
+}
