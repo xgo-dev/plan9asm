@@ -513,12 +513,16 @@ func buildR37Sources(goarch string) (goDecls string, asmSrc string, fpFns []stri
 		fmt.Fprintf(&asmBuf, "TEXT ·%s(SB),4,%s\n%s\nRET\n", name, frame, body)
 	}
 	if goarch == "arm64" {
+		addFrameCase("FP_partial_result", frame2, "MOVD $0x12345678,R2\nMOVD R2,ret+16(FP)\nMOVD $0xaa,R2\nMOVB R2,ret+16(FP)\nMOVH R2,ret+18(FP)")
+		addFrameCase("FP_partial_param", frame2, "MOVD $0x12345678,R3\nMOVD R3,a(FP)\nMOVB R3,a+1(FP)\nMOVD a(FP),R3\nMOVD R3,ret+16(FP)")
 		addFrameCase("FP_distance", frame2, "MOVD $a(FP),R2\nMOVD $b+8(FP),R3\nSUB R2,R3,R1\nMOVD R1,ret+16(FP)")
 		addFrameCase("FP_aliaswrite", frame2, "MOVD $a(FP),R2\nMOVD $42,R3\nMOVD R3,(R2)\nMOVD a(FP),R1\nMOVD R1,ret+16(FP)")
 		addFrameCase("FP_indirect_result", frame2, "MOVD $a(FP),R2\nMOVD $42,R3\nMOVD R3,16(R2)")
 		addFrameCase("ScalarVL", frame2, "MOVD $·d_both(SB),R3\nMOVBU (VL*1)(R3),R1\nMOVD R1,ret+16(FP)")
 	} else if goarch == "arm" {
+		addFrameCase("FP_partial_result", frame2, "MOVW $0x12345678,R2\nMOVW R2,ret+8(FP)\nMOVW $0xaa,R2\nMOVB R2,ret+8(FP)\nMOVH R2,ret+10(FP)")
 		addFrameCase("FP_indirect_result", frame2, "MOVW $a(FP),R2\nMOVW $42,R3\nMOVW R3,8(R2)")
+		addFrameCase("FP_partial_param", frame2, "MOVW $0x12345678,R2\nMOVW R2,a(FP)\nMOVW $0xaa,R3\nMOVB R3,a+1(FP)\nMOVW a(FP),R2\nMOVW R2,ret+8(FP)")
 		addFrameCase("FP_distance", frame2, "MOVW $a(FP),R2\nMOVW $b+4(FP),R3\nSUB R2,R3,R1\nMOVW R1,ret+8(FP)")
 		addFrameCase("FP_aliaswrite", frame2, "MOVW $a(FP),R2\nMOVW $42,R3\nMOVW R3,(R2)\nMOVW a(FP),R1\nMOVW R1,ret+8(FP)")
 	} else {
@@ -556,6 +560,33 @@ var r37ARM64Cfg = r37ArchCfg{
 	register uint64_t x8 __asm__("x8") = 64;
 	__asm__ volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x8) : "memory");
 }`,
+}
+
+func TestARMv7AddressedFrameUint64Alignment(t *testing.T) {
+	ir := translateR31GoModule(t, "framealign", "package framealign\nfunc F(a uint32, b uint64) uint32\n",
+		"TEXT ·F(SB),4,$0-16\nMOVW $a(FP),R2\nMOVW b+8(FP),R1\nMOVW R1,ret+12(FP)\nRET\n",
+		"arm", "armv7-unknown-linux-gnueabihf")
+	if !strings.Contains(ir, "%fp_arg_4 = getelementptr i8, ptr %fp_frame, i32 4") {
+		t.Fatal("uint64 argument must begin at byte 4 of the Go frame")
+	}
+	var loads, stores int
+	for _, line := range strings.Split(ir, "\n") {
+		if !strings.Contains(line, "ptr %fp_arg_4") {
+			continue
+		}
+		if !strings.Contains(line, "align 1") {
+			t.Fatalf("over-aligned access to uint64 argument: %s", line)
+		}
+		if strings.Contains(line, "load i64") {
+			loads++
+		}
+		if strings.Contains(line, "store i64") {
+			stores++
+		}
+	}
+	if loads == 0 || stores == 0 {
+		t.Fatalf("expected uint64 loads and stores, got %d and %d", loads, stores)
+	}
 }
 
 func TestCrossArchARMv7FrameGoNativeDiff(t *testing.T) {

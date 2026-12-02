@@ -318,43 +318,20 @@ func (c *arm64Ctx) evalF64(op asm.Operand) (string, error) {
 		if !ok {
 			return "", fmt.Errorf("arm64: unsupported FP param slot: %s", op.String())
 		}
-		idx := slot.Index
-		if idx < 0 || idx >= len(c.sig.Args) {
-			return "", fmt.Errorf("arm64: FP slot %s invalid arg index %d", op.String(), idx)
+		bits, err := c.evalFPValue64(op)
+		if err != nil {
+			return "", err
 		}
-		arg := fmt.Sprintf("%%arg%d", idx)
-		if slot.Field >= 0 {
-			aggTy := c.sig.Args[idx]
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = extractvalue %s %s, %d\n", t, aggTy, arg, slot.Field)
-			arg = "%" + t
+		t := c.newTmp()
+		if slot.Type == "float" {
+			lo, f := c.newTmp(), c.newTmp()
+			fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i32\n", lo, bits)
+			fmt.Fprintf(c.b, "  %%%s = bitcast i32 %%%s to float\n", f, lo)
+			fmt.Fprintf(c.b, "  %%%s = fpext float %%%s to double\n", t, f)
+		} else {
+			fmt.Fprintf(c.b, "  %%%s = bitcast i64 %s to double\n", t, bits)
 		}
-		switch slot.Type {
-		case asm.LLVMType("double"):
-			return arg, nil
-		case asm.LLVMType("float"):
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = fpext float %s to double\n", t, arg)
-			return "%" + t, nil
-		case asm.I64:
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = bitcast i64 %s to double\n", t, arg)
-			return "%" + t, nil
-		case asm.I32, asm.I16, asm.I8, asm.I1:
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = zext %s %s to i64\n", t, slot.Type, arg)
-			b := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = bitcast i64 %%%s to double\n", b, t)
-			return "%" + b, nil
-		case asm.Ptr:
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %s to i64\n", t, arg)
-			b := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = bitcast i64 %%%s to double\n", b, t)
-			return "%" + b, nil
-		default:
-			return "", fmt.Errorf("arm64: unsupported FP slot type %s", slot.Type)
-		}
+		return "%" + t, nil
 	default:
 		return "", fmt.Errorf("arm64: unsupported f64 operand %s", op.String())
 	}

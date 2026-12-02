@@ -381,7 +381,7 @@ func (c *armCtx) evalFPValue32(op asm.Operand) (string, error) {
 			full := c.newTmp()
 			hi := c.newTmp()
 			word := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = load i64, ptr %s\n", full, p)
+			fmt.Fprintf(c.b, "  %%%s = load i64, ptr %s, align 1\n", full, p)
 			fmt.Fprintf(c.b, "  %%%s = lshr i64 %%%s, 32\n", hi, full)
 			fmt.Fprintf(c.b, "  %%%s = trunc i64 %%%s to i32\n", word, hi)
 			return "%" + word, nil
@@ -394,7 +394,7 @@ func (c *armCtx) evalFPValue32(op asm.Operand) (string, error) {
 	arg := fmt.Sprintf("%%arg%d", slot.Index)
 	if p := c.fpParamAlloca[op.FPOffset]; p != "" {
 		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = load %s, ptr %s\n", t, slot.Type, p)
+		fmt.Fprintf(c.b, "  %%%s = load %s, ptr %s, align 1\n", t, slot.Type, p)
 		arg = "%" + t
 	} else if slot.Field >= 0 {
 		aggTy := c.sig.Args[slot.Index]
@@ -444,7 +444,7 @@ func (c *armCtx) evalFPValue64(op asm.Operand) (string, error) {
 		return "", fmt.Errorf("arm: missing FP param alloca for +%d(FP)", op.FPOffset)
 	}
 	ld := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = load %s, ptr %s\n", ld, slot.Type, p)
+	fmt.Fprintf(c.b, "  %%%s = load %s, ptr %s, align 1\n", ld, slot.Type, p)
 	switch slot.Type {
 	case asm.I64:
 		return "%" + ld, nil

@@ -215,7 +215,7 @@ func (c *armCtx) emitEntryAllocasAndArgInit() error {
 		} else {
 			fmt.Fprintf(c.b, "  %s = alloca %s\n", name, p.Type)
 		}
-		fmt.Fprintf(c.b, "  store %s %s, ptr %s\n", p.Type, value, name)
+		fmt.Fprintf(c.b, "  store %s %s, ptr %s, align 1\n", p.Type, value, name)
 	}
 
 	for _, r := range c.fpResults {
@@ -229,7 +229,7 @@ func (c *armCtx) emitEntryAllocasAndArgInit() error {
 		} else {
 			fmt.Fprintf(c.b, "  %s = alloca %s\n", name, r.Type)
 		}
-		fmt.Fprintf(c.b, "  store %s %s, ptr %s\n", r.Type, asm.LLVMZeroValue(r.Type), name)
+		fmt.Fprintf(c.b, "  store %s %s, ptr %s, align 1\n", r.Type, asm.LLVMZeroValue(r.Type), name)
 	}
 
 	if len(c.sig.ArgRegs) > 0 {

@@ -137,7 +137,7 @@ func (c *arm64Ctx) storeF32(dst asm.Operand, v string) error {
 	case asm.OpReg:
 		return c.storeReg(dst.Reg, "%"+ext)
 	case asm.OpFP:
-		return c.storeFPResult64(dst.FPOffset, "%"+ext)
+		return c.storeFPNarrow(dst.FPOffset, 32, "%"+ext)
 	default:
 		return fmt.Errorf("arm64: unsupported f32 dst operand %s", dst.String())
 	}
@@ -464,7 +464,7 @@ func (c *arm64Ctx) lowerFPDeclarative(op asm.Op, postInc bool, ins asm.Instr) (o
 			fmt.Fprintf(c.b, "  store i32 %%%s, ptr %s\n", tr, p)
 			return true, false, nil
 		case asm.OpFP:
-			return true, false, c.storeFPResult64(dst.FPOffset, bits)
+			return true, false, c.storeFPNarrow(dst.FPOffset, 32, bits)
 		default:
 			return true, false, fmt.Errorf("arm64 FMOVS unsupported dst: %q", ins.Raw)
 		}

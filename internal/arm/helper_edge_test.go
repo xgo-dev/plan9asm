@@ -712,16 +712,16 @@ func TestARMFPAndRetCoverage(t *testing.T) {
 		if _, ok := c.fpResultSlotByOffset(99); ok {
 			t.Fatalf("fpResultSlotByOffset(99) unexpectedly found")
 		}
-		if err := c.storeFPResult32(8, "11"); err != nil {
+		if err := c.storeFPMove(8, 32, "11"); err != nil {
 			t.Fatalf("storeFPResult32(i32) error = %v", err)
 		}
-		if err := c.storeFPResult32(16, "1"); err != nil {
+		if err := c.storeFPMove(16, 32, "1"); err != nil {
 			t.Fatalf("storeFPResult32(i1) error = %v", err)
 		}
-		if err := c.storeFPResult32(24, "12"); err != nil {
+		if err := c.storeFPMove(24, 32, "12"); err != nil {
 			t.Fatalf("storeFPResult32(ptr) error = %v", err)
 		}
-		if err := c.storeFPResult32(32, "13"); err != nil {
+		if err := c.storeFPMove(32, 32, "13"); err != nil {
 			t.Fatalf("storeFPResult32(i64) error = %v", err)
 		}
 		if _, err := c.loadFPResult(asm.FrameSlot{Index: 3, Type: asm.I64}); err != nil {
@@ -739,7 +739,7 @@ func TestARMFPAndRetCoverage(t *testing.T) {
 			"store i32 11, ptr %fp_ret_0",
 			"trunc i32 1 to i1",
 			"inttoptr i32 12 to ptr",
-			"zext i32 13 to i64",
+			"store i32 13, ptr %fp_ret_3, align 1",
 			"load i64, ptr %fp_ret_3",
 		} {
 			if !strings.Contains(out, want) {
@@ -776,7 +776,7 @@ func TestARMFPAndRetCoverage(t *testing.T) {
 				Results: []asm.FrameSlot{{Offset: 8, Type: asm.I32, Index: 0}},
 			},
 		}, nil)
-		if err := c1.storeFPResult32(8, "99"); err != nil {
+		if err := c1.storeFPMove(8, 32, "99"); err != nil {
 			t.Fatalf("storeFPResult32() error = %v", err)
 		}
 		if err := c1.lowerRET(); err != nil {
@@ -796,7 +796,7 @@ func TestARMFPAndRetCoverage(t *testing.T) {
 				},
 			},
 		}, nil)
-		if err := c2.storeFPResult32(8, "5"); err != nil {
+		if err := c2.storeFPMove(8, 32, "5"); err != nil {
 			t.Fatalf("storeFPResult32(tuple) error = %v", err)
 		}
 		c2.markFPResultAddrTaken(16)
@@ -822,10 +822,10 @@ func TestARMFPAndRetCoverage(t *testing.T) {
 				{Offset: 4, Type: asm.I32, Index: 1},
 			}},
 		}, nil)
-		if err := c4.storeFPResult32(0, "1"); err != nil {
+		if err := c4.storeFPMove(0, 32, "1"); err != nil {
 			t.Fatal(err)
 		}
-		if err := c4.storeFPResult32(4, "2"); err != nil {
+		if err := c4.storeFPMove(4, 32, "2"); err != nil {
 			t.Fatal(err)
 		}
 		if err := c4.lowerRET(); err != nil {
@@ -842,16 +842,16 @@ func TestARMFPAndRetCoverage(t *testing.T) {
 			Ret:   asm.I64,
 			Frame: asm.FrameLayout{Results: []asm.FrameSlot{{Offset: 0, Type: asm.I64, Index: 0}}},
 		}, nil)
-		if err := c5.storeFPResult32(0, "1"); err != nil {
+		if err := c5.storeFPMove(0, 32, "1"); err != nil {
 			t.Fatal(err)
 		}
-		if err := c5.storeFPResult32(4, "2"); err != nil {
+		if err := c5.storeFPMove(4, 32, "2"); err != nil {
 			t.Fatal(err)
 		}
 		if err := c5.lowerRET(); err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{"and i64", "shl i64", "or i64", "ret i64"} {
+		for _, want := range []string{"store i32 1, ptr %fp_ret_0", "getelementptr i8, ptr %fp_ret_0, i32 4", "store i32 2,", "ret i64"} {
 			if !strings.Contains(b5.String(), want) {
 				t.Fatalf("split i64 writes missing %q in:\n%s", want, b5.String())
 			}

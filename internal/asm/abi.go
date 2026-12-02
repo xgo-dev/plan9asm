@@ -86,24 +86,61 @@ type FrameSlot struct {
 	Name string
 }
 
+func (s FrameSlot) storageBytes(pointerBytes int64) int64 {
+	switch s.Type {
+	case I1, I8:
+		return 1
+	case I16:
+		return 2
+	case I32, "float":
+		return 4
+	case I64, "double":
+		return 8
+	case Ptr:
+		return pointerBytes
+	}
+	return 0
+}
+
+// PartialFrameSlot locates a store narrower than its enclosing ABI0 value.
+func PartialFrameSlot(slots []FrameSlot, off, bytes, pointerBytes int64) (FrameSlot, bool) {
+	for _, slot := range slots {
+		size := slot.storageBytes(pointerBytes)
+		if slot.Offset >= 0 && off >= slot.Offset && bytes > 0 && bytes < size && off-slot.Offset <= size-bytes {
+			return slot, true
+		}
+	}
+	return FrameSlot{}, false
+}
+
+// MovesToParameter identifies direct writes to the Go argument area, including
+// writes to the interior of a parameter. The linear path models immutable SSA arguments.
+func (f FrameLayout) MovesToParameter(insns []Instr, pointerBytes int64) bool {
+	for _, ins := range insns {
+		if len(ins.Args) != 2 || ins.Args[1].Kind != OpFP {
+			continue
+		}
+		op, _, _ := strings.Cut(string(ins.Op), ".")
+		switch op {
+		case "MOVB", "MOVBS", "MOVBU", "MOVH", "MOVHS", "MOVHU", "MOVW", "MOVWU", "MOVD", "MOVF", "FMOVS", "FMOVD":
+			off := ins.Args[1].FPOffset
+			for _, s := range f.Params {
+				if s.Offset >= 0 && off >= s.Offset && off-s.Offset < s.storageBytes(pointerBytes) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // StorageSize computes the byte extent of a statically described ABI0 frame.
 func (f FrameLayout) StorageSize(pointerBytes int64) (int64, error) {
 	var end int64
 	for _, slots := range [][]FrameSlot{f.Params, f.Results} {
 		for _, s := range slots {
-			var n int64
-			switch s.Type {
-			case I1, I8:
-				n = 1
-			case I16:
-				n = 2
-			case I32, "float":
-				n = 4
-			case I64, "double":
-				n = 8
-			case Ptr:
-				n = pointerBytes
-			default:
+			n := s.storageBytes(pointerBytes)
+			if n == 0 {
 				return 0, fmt.Errorf("%w: invalid ABI0 frame slot type %q", ErrProbeNeedsContext, s.Type)
 			}
 			if s.Offset < 0 || s.Offset > math.MaxInt64-n {

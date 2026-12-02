@@ -26,84 +26,63 @@ func (c *armCtx) markFPResultAddrTaken(off int64) {
 	}
 }
 
-func (c *armCtx) storeFPResult32(off int64, v32 string) error {
-	for _, meta := range c.fpResults {
-		if meta.Type != asm.I64 || (off != meta.Offset && off != meta.Offset+4) {
-			continue
-		}
-		slot := c.fpResAllocaIdx[meta.Index]
-		if slot == "" {
-			return fmt.Errorf("arm: missing FP result alloca for index %d", meta.Index)
-		}
-		old := c.newTmp()
-		word := c.newTmp()
-		cleared := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = load i64, ptr %s\n", old, slot)
-		fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", word, v32)
-		inserted := "%" + word
-		if off == meta.Offset {
-			fmt.Fprintf(c.b, "  %%%s = and i64 %%%s, -4294967296\n", cleared, old)
-		} else {
-			fmt.Fprintf(c.b, "  %%%s = and i64 %%%s, 4294967295\n", cleared, old)
-			shifted := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = shl i64 %%%s, 32\n", shifted, word)
-			inserted = "%" + shifted
-		}
-		merged := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = or i64 %%%s, %s\n", merged, cleared, inserted)
-		fmt.Fprintf(c.b, "  store i64 %%%s, ptr %s\n", merged, slot)
-		c.fpResWritten[meta.Index] = true
-		return nil
-	}
-	slot, ok := c.fpResAllocaOff[off]
+// A byte, halfword, or word written inside a wider value leaves all other bytes intact.
+func (c *armCtx) storeFPMove(off int64, bits int, value string) error {
+	slot, ok := asm.PartialFrameSlot(c.sig.Frame.Params, off, int64(bits/8), 4)
+	ptr := c.fpParamAlloca[slot.Offset]
 	if !ok {
-		return fmt.Errorf("arm: unsupported FP result slot +%d(FP)", off)
+		slot, ok = asm.PartialFrameSlot(c.fpResults, off, int64(bits/8), 4)
+		if !ok {
+			if param, found := c.fpParams[off]; found {
+				return c.storeFPScalar32(param.Type, c.fpParamAlloca[off], value)
+			}
+			result, found := c.fpResultSlotByOffset(off)
+			if !found {
+				return fmt.Errorf("arm: unsupported FP result slot +%d(FP)", off)
+			}
+			if err := c.storeFPScalar32(result.Type, c.fpResAllocaIdx[result.Index], value); err != nil {
+				return err
+			}
+			c.fpResWritten[result.Index] = true
+			return nil
+		}
+		ptr = c.fpResAllocaIdx[slot.Index]
+		c.fpResWritten[slot.Index] = true
 	}
-	meta, found := c.fpResultSlotByOffset(off)
-	if !found {
-		return fmt.Errorf("arm: missing FP result metadata for +%d(FP)", off)
+	if off != slot.Offset {
+		t := c.newTmp()
+		fmt.Fprintf(c.b, "  %%%s = getelementptr i8, ptr %s, i32 %d\n", t, ptr, off-slot.Offset)
+		ptr = "%" + t
 	}
-	if err := c.storeFPScalar32(meta.Type, slot, v32); err != nil {
-		return fmt.Errorf("arm: unsupported FP result slot type %q", meta.Type)
+	if bits < 32 {
+		t := c.newTmp()
+		fmt.Fprintf(c.b, "  %%%s = trunc i32 %s to i%d\n", t, value, bits)
+		value = "%" + t
 	}
-	c.markFPResultWritten(off)
+	fmt.Fprintf(c.b, "  store i%d %s, ptr %s, align 1\n", bits, value, ptr)
 	return nil
-}
-
-func (c *armCtx) storeFP32(off int64, v32 string) error {
-	if meta, ok := c.fpParams[off]; ok {
-		slot := c.fpParamAlloca[off]
-		if slot == "" {
-			return fmt.Errorf("arm: missing FP param alloca for +%d(FP)", off)
-		}
-		if err := c.storeFPScalar32(meta.Type, slot, v32); err != nil {
-			return fmt.Errorf("arm: unsupported FP param slot type %q", meta.Type)
-		}
-		return nil
-	}
-	return c.storeFPResult32(off, v32)
 }
 
 func (c *armCtx) storeFPScalar32(typ asm.LLVMType, slot, v32 string) error {
 	switch typ {
 	case asm.I32:
-		fmt.Fprintf(c.b, "  store i32 %s, ptr %s\n", v32, slot)
+		fmt.Fprintf(c.b, "  store i32 %s, ptr %s, align 1\n", v32, slot)
 	case asm.LLVMType("float"):
 		t := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = bitcast i32 %s to float\n", t, v32)
-		fmt.Fprintf(c.b, "  store float %%%s, ptr %s\n", t, slot)
+		fmt.Fprintf(c.b, "  store float %%%s, ptr %s, align 1\n", t, slot)
 	case asm.I16, asm.I8, asm.I1:
 		t := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = trunc i32 %s to %s\n", t, v32, typ)
-		fmt.Fprintf(c.b, "  store %s %%%s, ptr %s\n", typ, t, slot)
+		fmt.Fprintf(c.b, "  store %s %%%s, ptr %s, align 1\n", typ, t, slot)
 	case asm.Ptr:
 		t := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = inttoptr i32 %s to ptr\n", t, v32)
-		fmt.Fprintf(c.b, "  store ptr %%%s, ptr %s\n", t, slot)
+		fmt.Fprintf(c.b, "  store ptr %%%s, ptr %s, align 1\n", t, slot)
 	case asm.I64:
 		t := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", t, v32)
-		fmt.Fprintf(c.b, "  store i64 %%%s, ptr %s\n", t, slot)
+		fmt.Fprintf(c.b, "  store i64 %%%s, ptr %s, align 1\n", t, slot)
 	default:
 		return fmt.Errorf("unsupported type %q", typ)
 	}
@@ -114,11 +93,11 @@ func (c *armCtx) storeFP64(off int64, v64 string) error {
 	storeOne := func(typ asm.LLVMType, slot string) error {
 		switch typ {
 		case asm.I64:
-			fmt.Fprintf(c.b, "  store i64 %s, ptr %s\n", v64, slot)
+			fmt.Fprintf(c.b, "  store i64 %s, ptr %s, align 1\n", v64, slot)
 		case asm.LLVMType("double"):
 			t := c.newTmp()
 			fmt.Fprintf(c.b, "  %%%s = bitcast i64 %s to double\n", t, v64)
-			fmt.Fprintf(c.b, "  store double %%%s, ptr %s\n", t, slot)
+			fmt.Fprintf(c.b, "  store double %%%s, ptr %s, align 1\n", t, slot)
 		default:
 			return fmt.Errorf("unsupported 64-bit FP slot type %q", typ)
 		}
@@ -145,7 +124,7 @@ func (c *armCtx) loadFPResult(slot asm.FrameSlot) (string, error) {
 		return "", fmt.Errorf("arm: missing FP result alloca for index %d", slot.Index)
 	}
 	t := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = load %s, ptr %s\n", t, slot.Type, p)
+	fmt.Fprintf(c.b, "  %%%s = load %s, ptr %s, align 1\n", t, slot.Type, p)
 	return "%" + t, nil
 }
 

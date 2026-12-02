@@ -142,7 +142,7 @@ func translateIRText(file *File, opt Options) (string, error) {
 			return "", fmt.Errorf("%s: %w", name, err)
 		}
 		useX86CFG := file.Arch == ArchAMD64 && (opt.Goarch == "386" || (opt.Goarch == "amd64" && x86.FuncNeedsCFG(*fn)))
-		useARM64CFG := file.Arch == ArchARM64 && arm64.FuncNeedsCFG(*fn)
+		useARM64CFG := file.Arch == ArchARM64 && (arm64.FuncNeedsCFG(*fn) || sig.Frame.MovesToParameter(fn.Instrs, 8))
 		outerFeatures := allFeatures
 		if useX86CFG {
 			outerFeatures = x86.AlwaysExecutedFeatures(opt.Goarch, *fn)
@@ -154,7 +154,7 @@ func translateIRText(file *File, opt Options) (string, error) {
 			return "", fmt.Errorf("%s: %w", name, err)
 		}
 
-		if file.Arch == ArchARM && arm.FuncNeedsCFG(*fn) {
+		if file.Arch == ArchARM && (arm.FuncNeedsCFG(*fn) || sig.Frame.MovesToParameter(fn.Instrs, 4)) {
 			if err := arm.TranslateFuncWithKuserCAS(&body, *fn, sig, resolve, opt.Sigs, kuserCAS, opt.TargetTriple, opt.AnnotateSource); err != nil {
 				return "", fmt.Errorf("%s: %w", name, err)
 			}

@@ -445,8 +445,7 @@ func (c *arm64Ctx) lowerNarrowMove(op asm.Op, ins asm.Instr, bits int, signed, p
 		fmt.Fprintf(c.b, "  store i%d %%%s, ptr %s\n", bits, t, ptr)
 		return nil
 	case asm.OpFP:
-		value = c.arm64ExtendNarrow(value, bits, signed)
-		return c.storeFPResult64(dst.FPOffset, value)
+		return c.storeFPNarrow(dst.FPOffset, bits, value)
 	default:
 		return fmt.Errorf("arm64 %s unsupported destination: %q", op, ins.Raw)
 	}

@@ -202,7 +202,7 @@ func (c *armCtx) storeARMValue(dst asm.Operand, v string, bits int, cond string,
 		if cond != "" {
 			return fmt.Errorf("arm conditional store to FP slot unsupported: %q", raw)
 		}
-		return c.storeFP32(dst.FPOffset, v)
+		return c.storeFPMove(dst.FPOffset, bits, v)
 	case asm.OpSym:
 		if cond != "" {
 			return fmt.Errorf("arm conditional store to symbol unsupported: %q", raw)

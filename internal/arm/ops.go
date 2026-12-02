@@ -1202,7 +1202,7 @@ func (c *armCtx) lowerARMMOVFOrD(op, cond string, postInc bool, ins asm.Instr) e
 		return c.storeMem(dst.Mem, bits, postInc, val)
 	case dst.Kind == asm.OpFP:
 		if bits == 32 {
-			return c.storeFP32(dst.FPOffset, val)
+			return c.storeFPMove(dst.FPOffset, bits, val)
 		}
 		return c.storeFP64(dst.FPOffset, val)
 	case dst.Kind == asm.OpSym:

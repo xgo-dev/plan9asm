@@ -78,11 +78,11 @@ func translateModuleDirect(file *File, opt Options) (llvm.Module, error) {
 			mod.Dispose()
 			return llvm.Module{}, directUnsupportedf("%s: %v", name, err)
 		}
-		if file.Arch == ArchARM && arm.FuncNeedsCFG(*fn) {
+		if file.Arch == ArchARM && (arm.FuncNeedsCFG(*fn) || sig.Frame.MovesToParameter(fn.Instrs, 4)) {
 			mod.Dispose()
 			return llvm.Module{}, directUnsupportedf("arm CFG lowering required for %s", name)
 		}
-		if file.Arch == ArchARM64 && arm64.FuncNeedsCFG(*fn) {
+		if file.Arch == ArchARM64 && (arm64.FuncNeedsCFG(*fn) || sig.Frame.MovesToParameter(fn.Instrs, 8)) {
 			mod.Dispose()
 			return llvm.Module{}, directUnsupportedf("arm64 CFG lowering required for %s", name)
 		}

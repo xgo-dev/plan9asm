@@ -406,6 +406,12 @@ func (c *arm64Ctx) emitEntryAllocasAndArgInit() error {
 		if err != nil {
 			return err
 		}
+		if n == 0 && c.fpFrameBytes == 0 && c.sig.Frame.MovesToParameter(block.instrs, 8) {
+			n, err = c.sig.Frame.StorageSize(8)
+			if err != nil {
+				return err
+			}
+		}
 		if n != 0 {
 			c.fpFrameBytes = n
 		}

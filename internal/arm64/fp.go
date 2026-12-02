@@ -26,15 +26,43 @@ func (c *arm64Ctx) markFPResultAddrTaken(off int64) {
 	}
 }
 
+func (c *arm64Ctx) storeFPNarrow(off int64, bits int, value string) error {
+	slot, ok := asm.PartialFrameSlot(c.fpResults, off, int64(bits/8), 8)
+	var ptr string
+	if ok {
+		ptr = c.fpResAllocaIdx[slot.Index]
+		c.fpResWritten[slot.Index] = true
+	} else if c.fpFrameBytes != 0 {
+		if _, param := asm.PartialFrameSlot(c.sig.Frame.Params, off, int64(bits/8), 8); param {
+			ptr = c.framePtr(off)
+		}
+	}
+	if ptr == "" {
+		return c.storeFPResult64(off, value)
+	}
+	if ok && off != slot.Offset {
+		t := c.newTmp()
+		fmt.Fprintf(c.b, "  %%%s = getelementptr i8, ptr %s, i64 %d\n", t, ptr, off-slot.Offset)
+		ptr = "%" + t
+	}
+	t := c.newTmp()
+	fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i%d\n", t, value, bits)
+	fmt.Fprintf(c.b, "  store i%d %%%s, ptr %s, align 1\n", bits, t, ptr)
+	return nil
+}
+
 func (c *arm64Ctx) storeFPResult64(off int64, v64 string) error {
 	slot, ok := c.fpResAllocaOff[off]
-	if !ok {
-		return fmt.Errorf("arm64: unsupported FP result slot +%d(FP)", off)
-	}
-	// Find the element type via FrameSlot.
 	meta, found := c.fpResultSlotByOffset(off)
+	if !ok {
+		meta, found = c.fpParams[off]
+		if !found || c.fpFrameBytes == 0 {
+			return fmt.Errorf("arm64: unsupported FP result slot +%d(FP)", off)
+		}
+		slot = c.framePtr(off)
+	}
 	if !found {
-		return fmt.Errorf("arm64: missing FP result metadata for +%d(FP)", off)
+		return fmt.Errorf("arm64: missing FP slot metadata for +%d(FP)", off)
 	}
 	ty := meta.Type
 
