@@ -88,21 +88,18 @@ func PrepareFile(file *asm.File, goarch, triple string) (*asm.File, error) {
 			localBase = 0
 		}
 		for j := 0; j < len(fn.Instrs); {
-			ins := fn.Instrs[j]
-			normalized, namedSlot := normalizeExprAddress(ins, localBase)
-			if namedSlot {
-				ins = normalized
+			ins, changed, err := normalizeGoAddress(fn.Instrs[j], goarch)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", fn.Sym, err)
 			}
-			if len(ins.Args) == 2 && ins.Args[0].Kind == asm.OpFPAddr && ins.Args[1].Kind == asm.OpReg &&
-				((ins.Op == "MOVL" && goarch == "386") || (ins.Op == "MOVQ" && goarch != "386")) {
-				ins.Op = "LEA" + asm.Op(ins.Op[3:])
-				ins.Args = append([]asm.Operand(nil), ins.Args...)
-				ins.Args[0].Kind = asm.OpFP
-				namedSlot = true
+			ins, normalized := normalizeExprAddress(ins, localBase)
+			if j > 0 {
+				var folded bool
+				ins, folded = foldStackIndex(ins, fn.Instrs[j-1], goarch)
+				changed = changed || folded
 			}
 			end := j + 1
 			var replacement []asm.Instr
-			var err error
 			if isRawDataDirective(ins.Op) {
 				for end < len(fn.Instrs) && isRawDataDirective(fn.Instrs[end].Op) {
 					end++
@@ -114,7 +111,7 @@ func PrepareFile(file *asm.File, goarch, triple string) (*asm.File, error) {
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", fn.Sym, err)
 			}
-			if replacement == nil && namedSlot {
+			if replacement == nil && (changed || normalized) {
 				replacement = []asm.Instr{ins}
 			}
 			if replacement != nil {
@@ -146,6 +143,45 @@ func PrepareFile(file *asm.File, goarch, triple string) (*asm.File, error) {
 		}
 	}
 	return result, nil
+}
+
+// Go assembles pointer-width MOV of a register-relative address as LEA.
+// Preserve the memory operand so register discovery, frame layout and the
+// ABI0 checker all see its base, index and pseudo-SP name before lowering.
+func normalizeGoAddress(ins asm.Instr, goarch string) (asm.Instr, bool, error) {
+	for i, arg := range ins.Args {
+		switch arg.Kind {
+		case asm.OpFPAddr:
+			arg.Kind = asm.OpFP
+		case asm.OpSym:
+			address, ok := strings.CutPrefix(arg.Sym, "$")
+			if !ok {
+				continue
+			}
+			mem, ok := asm.ParseMem(address)
+			if !ok || mem.Sym != "" || mem.Segment != "" || mem.GoTLSOffset ||
+				(mem.Base != asm.SP && !isX86TLSBaseReg(mem.Base, goarch)) {
+				continue
+			}
+			if mem.OffRaw != "" {
+				return ins, false, fmt.Errorf("%w: unresolved address in %s", asm.ErrProbeNeedsContext, ins.Raw)
+			}
+			arg = asm.Operand{Kind: asm.OpMem, Mem: mem}
+		default:
+			continue
+		}
+		if i == 0 && len(ins.Args) == 2 && ins.Args[1].Kind == asm.OpReg &&
+			(ins.Op == "MOVQ" && goarch != "386" || ins.Op == "MOVL" && goarch == "386") {
+			ins.Op = "LEA" + asm.Op(ins.Op[3:])
+			ins.Args = append([]asm.Operand(nil), ins.Args...)
+			ins.Args[0] = arg
+			return ins, true, nil
+		}
+		if arg.Kind == asm.OpMem && arg.Mem.Base == asm.SP {
+			return ins, false, fmt.Errorf("%w: unsupported stack address in %s", asm.ErrProbeNeedsContext, ins.Raw)
+		}
+	}
+	return ins, false, nil
 }
 
 // cmd/internal/obj/x86 adjusts NAME_AUTO displacements in source order.
@@ -187,17 +223,7 @@ func normalizeExprAddress(ins asm.Instr, frameSize int64) (asm.Instr, bool) {
 			ins.Args[i] = arg
 			continue
 		}
-		if arg.Kind == asm.OpSym && strings.HasPrefix(arg.Sym, "$") {
-			if mem, ok := asm.ParseMem(strings.TrimPrefix(arg.Sym, "$")); ok && mem.LocalName != "" && mem.OffRaw == "" && mem.Index == "" {
-				if !changed {
-					ins.Args = append([]asm.Operand(nil), ins.Args...)
-					changed = true
-				}
-				ins.Args[i].Sym = fmt.Sprintf("$%d(SP)", mem.Off+frameSize)
-			}
-			continue
-		}
-		if arg.Kind != asm.OpSym || !strings.HasSuffix(arg.Sym, ")") {
+		if arg.Kind != asm.OpSym || strings.HasPrefix(arg.Sym, "$") || !strings.HasSuffix(arg.Sym, ")") {
 			continue
 		}
 		at := strings.LastIndexByte(arg.Sym, '(')

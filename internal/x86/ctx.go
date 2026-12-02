@@ -424,7 +424,7 @@ func (c *amd64Ctx) emitEntryAllocas() error {
 			size = 256
 		}
 		c.localStackSlot = "%local_stack"
-		fmt.Fprintf(c.b, "  %s = alloca [%d x i8]\n", c.localStackSlot, size)
+		fmt.Fprintf(c.b, "  %s = alloca [%d x i8], align 16\n", c.localStackSlot, size)
 		if size <= 4096 {
 			fmt.Fprintf(c.b, "  store [%d x i8] zeroinitializer, ptr %s\n", size, c.localStackSlot)
 		} else {
@@ -565,14 +565,14 @@ func (c *amd64Ctx) emitEntryAllocas() error {
 	fmt.Fprintf(c.b, "  store i64 1, ptr %s\n", c.vspSlot)
 
 	addressed := c.takesFPAddress()
-	mutableParams := false
+	mutableFrame := false
 	for _, block := range c.blocks {
-		if c.sig.Frame.MovesToParameter(block.instrs, 8) || c.hasParameterRMW(block.instrs) {
-			mutableParams = true
+		if c.sig.Frame.MovesToParameter(block.instrs, 8) || c.hasFrameRMW(block.instrs) {
+			mutableFrame = true
 			break
 		}
 	}
-	if c.goarch == "386" || addressed || mutableParams || c.stackFrame.shared {
+	if c.goarch == "386" || addressed || mutableFrame || c.stackFrame.shared {
 		if addressed || c.stackFrame.shared {
 			// An address based on any frame slot can reach a later result slot.
 			for _, slot := range c.fpResults {
@@ -663,10 +663,17 @@ func (c *amd64Ctx) emitEntryAllocas() error {
 	return nil
 }
 
-// Arithmetic and other read-modify-write instructions need mutable FP storage
-// just like MOV, including when the destination is a subword of a parameter.
-func (c *amd64Ctx) hasParameterRMW(instrs []asm.Instr) bool {
+// Parameter updates and memory XCHG need byte-addressable frame storage.
+func (c *amd64Ctx) hasFrameRMW(instrs []asm.Instr) bool {
 	for _, ins := range instrs {
+		switch ins.Op {
+		case "XCHGB", "XCHGW", "XCHGL", "XCHGQ":
+			for _, arg := range ins.Args {
+				if arg.Kind == asm.OpFP {
+					return true
+				}
+			}
+		}
 		if len(ins.Args) == 0 {
 			continue
 		}
@@ -774,7 +781,7 @@ func (c *amd64Ctx) emitClassicFrame() error {
 	if c.stackFrame.shared && c.localStackSlot != "" {
 		fmt.Fprintf(c.b, "  %s = getelementptr i8, ptr %s, i64 %d\n", c.classicFrame, c.localStackSlot, c.classicStackOffset+minOff)
 	} else {
-		fmt.Fprintf(c.b, "  %s = alloca [%d x i8]\n", c.classicFrame, c.classicSize)
+		fmt.Fprintf(c.b, "  %s = alloca [%d x i8], align 16\n", c.classicFrame, c.classicSize)
 	}
 
 	for _, slot := range c.sig.Frame.Params {

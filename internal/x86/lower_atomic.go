@@ -249,10 +249,6 @@ func (c *amd64Ctx) lowerAtomic(op asm.Op, ins asm.Instr) (ok bool, terminated bo
 		case "XCHGQ":
 			ty = asm.I64
 		}
-		src64, err := c.loadReg(srcReg.Reg)
-		if err != nil {
-			return true, false, err
-		}
 		if dstArg.Kind == asm.OpReg {
 			dstReg := dstArg.Reg
 			srcT, err := c.evalIntSized(srcReg, ty)
@@ -271,21 +267,17 @@ func (c *amd64Ctx) lowerAtomic(op asm.Op, ins asm.Instr) (ok bool, terminated bo
 		if dstArg.Kind != asm.OpMem && dstArg.Kind != asm.OpSym && dstArg.Kind != asm.OpFP {
 			return true, false, fmt.Errorf("amd64 %s expects srcReg, mem/reg: %q", op, ins.Raw)
 		}
-		src, err := c.amd64AtomicTruncFromI64(src64, ty)
+		src, err := c.evalIntSized(srcReg, ty)
 		if err != nil {
 			return true, false, err
 		}
-		ptr, err := c.amd64AtomicPtrFromOp(dstArg)
+		ptr, err := c.exchangePtr(dstArg, x86ABI0SlotBytes(ty, c.goarch))
 		if err != nil {
 			return true, false, err
 		}
 		old := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = atomicrmw xchg ptr %s, %s %s seq_cst\n", old, ptr, ty, src)
-		old64, err := c.amd64AtomicExtendToI64("%"+old, ty)
-		if err != nil {
-			return true, false, err
-		}
-		return true, false, c.storeReg(srcReg.Reg, old64)
+		return true, false, c.storeRegSized(srcReg.Reg, ty, "%"+old)
 
 	case "ORB", "ANDB", "ORW", "ANDW", "ORL", "ANDL", "ORQ", "ANDQ":
 		if len(ins.Args) != 2 || (!isX86MemOp(ins.Args[1]) && ins.Args[1].Kind != asm.OpFP) {
@@ -326,6 +318,33 @@ func (c *amd64Ctx) lowerAtomic(op asm.Op, ins asm.Instr) (ok bool, terminated bo
 		return true, false, nil
 	}
 	return false, false, nil
+}
+
+// An implicit-lock XCHG on an FP operand must access the live bytes of the
+// frame. LLVM's naturally aligned atomicrmw lowers to native memory XCHG.
+func (c *amd64Ctx) exchangePtr(op asm.Operand, width int64) (string, error) {
+	if op.Kind != asm.OpFP {
+		return c.amd64AtomicPtrFromOp(op)
+	}
+	base := c.classicBias
+	if c.stackFrame.shared {
+		base = c.classicStackOffset
+	}
+	if (base+op.FPOffset)%width != 0 {
+		return "", fmt.Errorf("%w: unaligned XCHG at %v", asm.ErrProbeNeedsContext, op)
+	}
+	if c.classicFrame != "" {
+		ptrBytes := x86ABI0SlotBytes(asm.Ptr, c.goarch)
+		for _, slots := range [][]asm.FrameSlot{c.sig.Frame.Params, c.fpResults} {
+			for _, slot := range slots {
+				if slot.Contains(op.FPOffset, width, ptrBytes) {
+					c.markFPResultRangeAddrTaken(op.FPOffset, width)
+					return c.classicFramePtr(op.FPOffset), nil
+				}
+			}
+		}
+	}
+	return "", fmt.Errorf("%w: unbound XCHG frame access at %v", asm.ErrProbeNeedsContext, op)
 }
 
 func (c *amd64Ctx) amd64AtomicPtrFromOp(op asm.Operand) (string, error) {

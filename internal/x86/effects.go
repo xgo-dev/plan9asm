@@ -2117,7 +2117,11 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 		}
 		if goarch == "386" || frame.shared || len(st.fpMayAlias) != 0 || (op == "LEAQ" || op == "LEAL" || op == "LEAW") && len(ins.Args) != 0 && ins.Args[0].Kind == asm.OpFP {
 			var err error
-			ins, err = st.resolveFrameOperands(ins, goarch, linuxSyscall, frame)
+			var prev asm.Instr
+			if pc > 0 {
+				prev = instrs[pc-1]
+			}
+			ins, err = st.resolveFrameOperands(ins, prev, goarch, linuxSyscall, frame)
 			if err != nil {
 				return nil, err
 			}
@@ -5058,7 +5062,7 @@ func hasFuncAttr(attrs, name string) bool {
 // resolveFrameOperands follows pointer-width LEA frame addresses through the CFG and
 // rejects untracked indirect dereferences or escapes of FP-derived pointers so
 // uninitialized FP slots and SP-tainted param slots cannot bypass frame checks.
-func (s *abi0State) resolveFrameOperands(ins asm.Instr, goarch string, linuxSyscall bool, frame x86StackFrame) (asm.Instr, error) {
+func (s *abi0State) resolveFrameOperands(ins, prev asm.Instr, goarch string, linuxSyscall bool, frame x86StackFrame) (asm.Instr, error) {
 	op := asm.Op(strings.ToUpper(string(ins.Op)))
 	a := ins.Args
 	lea, mov, add, sub, size := asm.Op("LEAQ"), asm.Op("MOVQ"), asm.Op("ADDQ"), asm.Op("SUBQ"), int64(8)
@@ -5135,6 +5139,12 @@ func (s *abi0State) resolveFrameOperands(ins asm.Instr, goarch string, linuxSysc
 	}
 
 	switch {
+	case frame.shared && op == add && len(a) == 2 && a[0].Kind == asm.OpReg && a[0].Reg == asm.SP && a[1].Kind == asm.OpReg:
+		if off, known := immediateRegisterValue(prev, a[1].Reg, goarch); known {
+			setFP(a[1].Reg, s.spOffset+off-frame.fpBase)
+		} else {
+			delete(s.fpAddresses, a[1].Reg)
+		}
 	case frame.shared && op == lea && len(a) == 2 && a[0].Kind == asm.OpMem && a[0].Mem.Base == asm.SP && a[0].Mem.Index == "" && a[0].Mem.Segment == "" && !a[0].Mem.GoTLSOffset &&
 		a[1].Kind == asm.OpReg && a[1].Reg != asm.SP:
 		setFP(a[1].Reg, s.spOffset+a[0].Mem.Off-frame.fpBase)

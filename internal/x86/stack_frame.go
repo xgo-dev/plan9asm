@@ -78,3 +78,49 @@ func (f x86StackFrame) operand(off, sp, width int64) (asm.Operand, error) {
 	}
 	return asm.Operand{}, fmt.Errorf("%w: access outside Go stack slots at SP displacement %d (width %d)", asm.ErrProbeNeedsContext, off, width)
 }
+
+// PC-relative branches have already been bound to explicit labels. An
+// immediately preceding MOV therefore defines the index on every incoming
+// edge. Do not fold across a label or an intervening register/flag operation.
+func immediateRegisterValue(prev asm.Instr, reg asm.Reg, goarch string) (int64, bool) {
+	if len(prev.Args) != 2 || prev.Args[0].Kind != asm.OpImm || prev.Args[0].ImmRaw != "" ||
+		prev.Args[1].Kind != asm.OpReg || prev.Args[1].Reg != reg || !isX86TLSBaseReg(reg, goarch) {
+		return 0, false
+	}
+	switch prev.Op {
+	case "MOVQ":
+		return prev.Args[0].Imm, goarch != "386"
+	case "MOVL":
+		v := uint32(prev.Args[0].Imm)
+		if goarch == "386" {
+			return int64(int32(v)), true
+		}
+		return int64(v), true
+	}
+	return 0, false
+}
+
+func foldStackIndex(ins, prev asm.Instr, goarch string) (asm.Instr, bool) {
+	for i, arg := range ins.Args {
+		m := arg.Mem
+		if arg.Kind != asm.OpMem || m.Base != asm.SP || m.Index == "" || m.Segment != "" || m.GoTLSOffset || m.OffRaw != "" {
+			continue
+		}
+		index, ok := immediateRegisterValue(prev, m.Index, goarch)
+		if !ok || index < math.MinInt32 || index > math.MaxInt32 || m.Off < math.MinInt32 || m.Off > math.MaxInt32 {
+			continue
+		}
+		if m.Scale != 1 && m.Scale != 2 && m.Scale != 4 && m.Scale != 8 {
+			continue
+		}
+		off := m.Off + index*m.Scale
+		if off < math.MinInt32 || off > math.MaxInt32 {
+			continue
+		}
+		m.Off, m.Index, m.Scale = off, "", 0
+		ins.Args = append([]asm.Operand(nil), ins.Args...)
+		ins.Args[i].Mem = m
+		return ins, true
+	}
+	return ins, false
+}

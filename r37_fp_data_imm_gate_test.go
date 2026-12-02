@@ -451,6 +451,12 @@ func TestFrameAliasBoundsAndInitialization(t *testing.T) {
 		name, arch, triple, frame, body string
 	}{
 		{"local_unwritten", "amd64", "x86_64-unknown-linux-gnu", "$32-16", "MOVQ SP,BX\nMOVQ 24(BX),AX"},
+		{"address_literal_unwritten", "amd64", "x86_64-unknown-linux-gnu", "$32-16", "MOVQ $local-8(SP),BX\nMOVQ (BX),AX"},
+		{"address_literal_control", "386", "i386-unknown-linux-gnu", "$32-8", "MOVL $32(SP),BX\nMOVL $37,(BX)"},
+		{"address_literal_truncate", "amd64", "x86_64-unknown-linux-gnu", "$32-16", "MOVL $24(SP),BX"},
+		{"exchange_unaligned", "amd64", "x86_64-unknown-linux-gnu", "$0-16", "MOVQ $42,AX\nXCHGW AX,a+1(FP)"},
+		{"branch_over_index", "amd64", "x86_64-unknown-linux-gnu", "$32-16", "MOVQ a(FP),CX\nJMP use\nMOVQ $48,CX\nuse:\nMOVQ (SP)(CX*1),AX\nMOVQ (AX),BX"},
+		{"branch_over_displacement", "amd64", "x86_64-unknown-linux-gnu", "$32-16", "MOVQ a(FP),BX\nJMP use\nMOVQ $48,BX\nuse:\nADDQ SP,BX\nMOVQ (BX),AX"},
 		{"control_boundary", "amd64", "x86_64-unknown-linux-gnu", "$32-16", "MOVQ SP,BX\nMOVQ $0,28(BX)"},
 		{"outside", "386", "i386-unknown-linux-gnu", "$32-8", "MOVL SP,BX\nMOVL 44(BX),AX"},
 		{"derived", "amd64", "x86_64-unknown-linux-gnu", "$32-16", "XORQ BX,BX\nADDQ SP,BX\nMOVQ (BX),AX"},
@@ -676,6 +682,19 @@ func buildR37Sources(goarch string) (goDecls string, asmSrc string, fpFns []stri
 		}
 		frame := fmt.Sprintf("$32-%d", 3*w)
 		addFrameCase("SP_copy_local", frame, fmt.Sprintf("%s SP,BX\n%s $37,24(BX)\n%s 24(BX),AX\n%s AX,%s", movOp, movOp, movOp, movOp, ret))
+		for _, addr := range []struct{ name, expr string }{
+			{"named", "$local-8(SP)"}, {"physical", "$24(SP)"},
+		} {
+			addFrameCase("SP_addr_local_"+addr.name, frame, fmt.Sprintf("%[1]s %[2]s,BX\n%[1]s $37,(BX)\n%[1]s (BX),AX\n%[1]s AX,%[3]s", movOp, addr.expr, ret))
+			addFrameCase("SP_addr_arg_"+addr.name, frame, fmt.Sprintf("%[1]s %[2]s,BX\n%[1]s %[3]d(BX),AX\n%[1]s AX,%[4]s", movOp, addr.expr, fpBase-24, ret))
+			addFrameCase("SP_addr_ret_"+addr.name, frame, fmt.Sprintf("%s %s,BX\n%s $42,%d(BX)", movOp, addr.expr, movOp, fpBase+2*w-24))
+		}
+		addFrameCase("SP_derived_address", frame, fmt.Sprintf("%[1]s $local-8(SP),BX\n%[1]s $%[2]d(BX),DX\n%[1]s (DX),AX\n%[1]s AX,%[3]s", movOp, fpBase-24, ret))
+		addFrameCase("SP_addr_after_push", frame, fmt.Sprintf("PUSH%[1]s $7\n%[2]s $local-(4+4)(SP),BX\n%[2]s $37,(BX)\nPOP%[1]s AX\n%[2]s 24(SP),AX\n%[2]s AX,%[3]s", movOp[3:], movOp, ret))
+		addFrameCase("SP_index_literal", frame, fmt.Sprintf("%[1]s $%[2]d,CX\n%[1]s (SP)(CX*4),AX\n%[1]s AX,%[3]s", movOp, fpBase/4, ret))
+		addFrameCase("SP_add_literal", frame, fmt.Sprintf("%[1]s $%[2]d,BX\nADD%[3]s SP,BX\n%[1]s (BX),AX\n%[1]s AX,%[4]s", movOp, fpBase, movOp[3:], ret))
+		addFrameCase("FP_param_exchange", frame, fmt.Sprintf("%[1]s $42,AX\nXCHG%[2]s AX,a(FP)\n%[1]s a(FP),BX\nADD%[2]s AX,BX\n%[1]s BX,%[3]s", movOp, movOp[3:], ret))
+		addFrameCase("FP_param_word_exchange", frame, fmt.Sprintf("%[1]s a(FP),AX\nXCHGW b+%[2]d(FP),AX\n%[1]s AX,%[3]s", movOp, w, ret))
 		addFrameCase("SP_copy_arg", frame, fmt.Sprintf("%s SP,BX\n%s %d(BX),AX\n%s AX,%s", movOp, movOp, fpBase, movOp, ret))
 		addFrameCase("SP_direct_arg", frame, fmt.Sprintf("%s %d(SP),AX\n%s AX,%s", movOp, fpBase, movOp, ret))
 		addFrameCase("SP_inferred_args", "$32", fmt.Sprintf("%s %d(SP),AX\n%s AX,%s", movOp, fpBase, movOp, ret))
