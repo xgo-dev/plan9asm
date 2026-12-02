@@ -175,6 +175,27 @@ func TestTLSOperandRepresentations(t *testing.T) {
 	}
 }
 
+func TestAMD64StackFollowsSourceAssembler(t *testing.T) {
+	file, err := asm.Parse(asm.ArchAMD64, "TEXT f(SB),NOSPLIT,$0-8\nCALL leaf(SB)\nMOVQ SP,BX\nRET")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		version string
+		want    int64
+	}{{"go1.20.14", 8}, {"go1.21.0", 16}, {"go1.27.3", 16}} {
+		file.SourceGoVersion = tc.version
+		prepared, err := PrepareFile(file, "amd64", "x86_64-unknown-linux-gnu")
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame := layoutX86Stack(prepared.Funcs[0], asm.FrameLayout{}, "amd64")
+		if frame.fpBase != tc.want {
+			t.Errorf("%s: FP base = %d, want %d", tc.version, frame.fpBase, tc.want)
+		}
+	}
+}
+
 func TestWindows386TLSFollowsSourceAssembler(t *testing.T) {
 	src, err := asm.Parse(asm.ArchAMD64, "TEXT f(SB),4,$0\nMOVL TLS,AX\nRET")
 	if err != nil {

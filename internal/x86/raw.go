@@ -58,6 +58,15 @@ func PrepareFile(file *asm.File, goarch, triple string) (*asm.File, error) {
 			}
 		}
 	}
+	legacyNoSplitFrame := false
+	if goarch == "amd64" || goarch == "" {
+		version := file.SourceGoVersion
+		if version == "" {
+			version = runtime.Version()
+		}
+		minor, ok := goversion.ParseMinor(version)
+		legacyNoSplitFrame = ok && minor <= 20
+	}
 	for i, fn := range file.Funcs {
 		if target == "windows" && goarch == "386" && (matchesVEHBody(fn, vehDispatchBody) || matchesVEHBody(fn, legacyVEHBody)) {
 			continue
@@ -119,13 +128,21 @@ func PrepareFile(file *asm.File, goarch, triple string) (*asm.File, error) {
 			localBase += pseudoSPAdjustment(ins)
 			j = end
 		}
-		if out != nil {
+		omitBP := legacyNoSplitFrame && fn.FrameSize == 0 && len(fn.Instrs) > 0 &&
+			fn.Instrs[0].Op == asm.OpTEXT && asm.TextHasFlag(fn.Instrs[0], "NOSPLIT", 4)
+		if file.SourceGoVersion == "" && fn.OmitAMD64FramePointer {
+			omitBP = true // a previously prepared function passed without its file
+		}
+		if out != nil || omitBP != fn.OmitAMD64FramePointer {
 			if result == file {
 				copyFile := *file
 				copyFile.Funcs = append([]asm.Func(nil), file.Funcs...)
 				result = &copyFile
 			}
-			result.Funcs[i].Instrs = out
+			if out != nil {
+				result.Funcs[i].Instrs = out
+			}
+			result.Funcs[i].OmitAMD64FramePointer = omitBP
 		}
 	}
 	return result, nil

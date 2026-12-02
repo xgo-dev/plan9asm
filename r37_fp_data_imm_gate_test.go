@@ -659,6 +659,9 @@ func buildR37Sources(goarch string) (goDecls string, asmSrc string, fpFns []stri
 		addFrameCase("FP_branch_param", frame2, fmt.Sprintf("JMP body\nbody:\nMOVB $170,a(FP)\n%s a(FP),BX\n%s BX,%s", movOp, movOp, ret))
 		addFrameCase("FP_partial_result", frame2, fmt.Sprintf("%s $0x12345678,AX\n%s AX,%s\nMOVB $170,%s\nMOVW $14257,ret+%d(FP)", movOp, movOp, ret, ret, 2*w+2))
 		if goarch == "amd64" {
+			goBuf.WriteString("func frameLeaf()\n")
+			asmBuf.WriteString("TEXT ·frameLeaf(SB),4,$0-0\nRET\n")
+			addFrameCase("SP_nosplit_nonleaf", "$0-24", "CALL ·frameLeaf(SB)\nMOVQ SP,BX\nLEAQ a(FP),AX\nSUBQ BX,AX\nMOVQ AX,ret+16(FP)")
 			addFrameCase("addq_param", "$0-24", "ADDQ $1, a(FP)\nMOVQ a(FP), AX\nMOVQ AX, ret+16(FP)")
 			addFrameCase("incq_param", "$0-24", "INCQ a(FP)\nMOVQ a(FP), AX\nMOVQ AX, ret+16(FP)")
 			addFrameCase("movwqsx_param_interior", "$0-24", "MOVWQSX a+2(FP), AX\nMOVQ AX, ret+16(FP)")
@@ -862,12 +865,8 @@ void *memset(void *dst, int value, size_t size) {
 
 	var mainGo strings.Builder
 	mainGo.WriteString("package main\n\nimport \"fmt\"\n\n")
-	for _, fn := range fpFns {
-		fmt.Fprintf(&mainGo, "func %s(a, b %s) %s\n", fn, ac.wordType, ac.wordType)
-	}
-	for _, fn := range dataFns {
-		fmt.Fprintf(&mainGo, "func %s(a %s) %s\n", fn, ac.wordType, ac.wordType)
-	}
+	_, declarations, _ := strings.Cut(goDecls, "\n")
+	mainGo.WriteString(declarations)
 	mainGo.WriteString("\nfunc main() {\n")
 	for _, fn := range fpFns {
 		for idx, pair := range inputs {

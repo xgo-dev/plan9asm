@@ -23,11 +23,11 @@ func layoutX86Stack(fn asm.Func, frame asm.FrameLayout, goarch string) x86StackF
 	if f.locals < 0 {
 		f.locals = 0
 	}
-	noFrame, hasCall := fn.FrameSize < 0, false
+	noFrame, hasCall := fn.FrameSize < 0 || fn.OmitAMD64FramePointer, false
 	for _, ins := range fn.Instrs {
 		switch ins.Op {
 		case asm.OpTEXT:
-			noFrame = noFrame || asm.TextHasNoFrame(ins)
+			noFrame = noFrame || asm.TextHasFlag(ins, "NOFRAME", 512)
 		case "CALL", "DUFFCOPY", "DUFFZERO":
 			hasCall = true
 		}

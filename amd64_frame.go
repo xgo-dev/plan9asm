@@ -408,7 +408,11 @@ func (s *GoAMD64FrameSource) BindFixedLocal(ctx context.Context, pkg GoPackage, 
 	leaseCheck := func() error { return s.Verify(context.Background()) }
 
 	resolveCallee := func(s string) string { return resolve(goStripABISuffix(s)) }
-	for _, fn := range file.Funcs {
+	prepared, err := x86.PrepareFile(file, "amd64", opt.TargetTriple)
+	if err != nil {
+		return Options{}, err
+	}
+	for _, fn := range prepared.Funcs {
 		name := resolve(goTextSymbolForResolution(fn.Sym))
 		sig, ok := out.Sigs[name]
 		if !ok {
@@ -433,7 +437,7 @@ func (s *GoAMD64FrameSource) BindFixedLocal(ctx context.Context, pkg GoPackage, 
 			out.Sigs[callee] = csig
 		}
 		// Verify register initialization, private SP confinement, outgoing CALLs, and result init.
-		if _, err := x86.CheckABI0ResultInitWithOptions(fn, sig, "amd64", resolveCallee, out.Sigs, out.X87Mode, out.TargetTriple); err != nil {
+		if _, err := x86.CheckPreparedABI0ResultInit(fn, sig, "amd64", resolveCallee, out.Sigs, out.X87Mode, out.TargetTriple); err != nil {
 			return Options{}, err
 		}
 		sig.FrameLease = leaseCheck

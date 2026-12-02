@@ -45,18 +45,18 @@ func ARMStackOperand(a Operand, hardwareSP Reg) (MemRef, bool) {
 	return MemRef{}, false
 }
 
-// TextHasNoFrame recognizes the symbolic and preprocessed numeric TEXT flag.
-func TextHasNoFrame(ins Instr) bool {
+// TextHasFlag recognizes a symbolic or preprocessed numeric TEXT flag.
+func TextHasFlag(ins Instr, name string, bit uint64) bool {
 	parts := strings.Split(ins.Raw, ",")
 	if len(parts) != 3 {
 		return false
 	}
 	flags := strings.TrimSpace(parts[1])
 	if mask, ok := ParseImmExpr(flags); ok {
-		return mask&512 != 0
+		return mask&bit != 0
 	}
 	for _, flag := range strings.Split(flags, "|") {
-		if strings.TrimSpace(flag) == "NOFRAME" {
+		if strings.TrimSpace(flag) == name {
 			return true
 		}
 	}
@@ -70,7 +70,7 @@ func LayoutARMStack(fn Func, frame FrameLayout, hardwareSP Reg, word int64) (ARM
 		op, _, _ := strings.Cut(string(ins.Op), ".")
 		switch op {
 		case "TEXT":
-			noFrame = noFrame || TextHasNoFrame(ins)
+			noFrame = noFrame || TextHasFlag(ins, "NOFRAME", 512)
 		case "BL", "CALL":
 			hasCall = true
 		case "BX", "DIV", "DIVU", "MOD", "MODU", "DUFFCOPY", "DUFFZERO":

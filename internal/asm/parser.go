@@ -47,6 +47,10 @@ type Func struct {
 	FrameSize int64
 	ArgSize   int64
 
+	// OmitAMD64FramePointer records the source SDK's zero-local NOSPLIT
+	// prologue convention after x86 operand preparation.
+	OmitAMD64FramePointer bool
+
 	Instrs []Instr
 }
 
