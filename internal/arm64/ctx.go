@@ -292,10 +292,10 @@ func (c *arm64Ctx) emitEntryAllocasAndArgInit() error {
 		// tiers so the backend probes the stack and unwinds through FP.
 		// Keep the extent opaque to -O2, including for retargetable IR.
 		if c.stack.Size >= 128<<20 {
-			fmt.Fprintln(c.b, "  %stack_extent = alloca i64")
+			c.b.WriteString("  %stack_extent = alloca i64\n")
 			fmt.Fprintf(c.b, "  store i64 %d, ptr %%stack_extent\n", c.stack.Size)
-			fmt.Fprintln(c.b, "  %stack_bytes = load volatile i64, ptr %stack_extent")
-			fmt.Fprintln(c.b, "  %local_stack = alloca i8, i64 %stack_bytes, align 16")
+			c.b.WriteString("  %stack_bytes = load volatile i64, ptr %stack_extent\n")
+			c.b.WriteString("  %local_stack = alloca i8, i64 %stack_bytes, align 16\n")
 		} else {
 			fmt.Fprintf(c.b, "  %%local_stack = alloca [%d x i8], align 16\n", c.stack.Size)
 		}
