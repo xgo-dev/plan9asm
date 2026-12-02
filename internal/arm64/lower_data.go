@@ -44,7 +44,7 @@ func (c *arm64Ctx) lowerData(op asm.Op, postInc bool, ins asm.Instr) (ok bool, t
 			return true, false, fmt.Errorf("arm64 MOVD expects 2 operands: %q", ins.Raw)
 		}
 		src, dst := ins.Args[0], ins.Args[1]
-		v, err := c.eval64(src, postInc)
+		v, err := c.evalFrameMove(src, 64, postInc)
 		if err != nil {
 			return true, false, err
 		}
@@ -420,7 +420,7 @@ func (c *arm64Ctx) lowerNarrowMove(op asm.Op, ins asm.Instr, bits int, signed, p
 			value = "%" + z
 		}
 	default:
-		value, err = c.eval64(src, false)
+		value, err = c.evalFrameMove(src, bits, false)
 	}
 	if err != nil {
 		return err

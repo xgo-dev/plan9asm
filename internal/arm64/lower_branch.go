@@ -300,7 +300,7 @@ func (c *arm64Ctx) callSym(symOp asm.Operand) error {
 	}
 	callee = asm.FuncSigSymbol(callee, csig)
 	args := make([]string, 0, len(csig.Args))
-	useStackABI0 := c.localStackSlot != "" && len(csig.ArgRegs) == 0 && len(csig.Frame.Params) > 0 && c.hasOutgoingSPArgs()
+	useStackABI0 := c.stack.Size != 0 && len(csig.ArgRegs) == 0 && len(csig.Frame.Params) > 0 && c.hasOutgoingSPArgs()
 	if useStackABI0 {
 		spVal, err := c.loadReg(asm.SP)
 		if err != nil {

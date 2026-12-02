@@ -554,7 +554,14 @@ func (c *amd64Ctx) emitEntryAllocas() error {
 	fmt.Fprintf(c.b, "  store i64 1, ptr %s\n", c.vspSlot)
 
 	addressed := c.takesFPAddress()
-	if c.goarch == "386" || addressed {
+	mutableParams := false
+	for _, block := range c.blocks {
+		if c.sig.Frame.MovesToParameter(block.instrs, 8) {
+			mutableParams = true
+			break
+		}
+	}
+	if c.goarch == "386" || addressed || mutableParams {
 		if addressed {
 			// An address based on any frame slot can reach a later result slot.
 			for _, slot := range c.fpResults {
@@ -1616,66 +1623,27 @@ func (c *amd64Ctx) storeFPResult(off int64, ty asm.LLVMType, v string) error {
 		// the natural alignment required by the value stored in a slot.
 		align = ", align 1"
 	}
-	if slot, ok := c.fpParams[off]; ok && c.classicFrame != "" {
-		// 386 ABIInternal stubs write register arguments back into the
-		// caller-provided FP argument area before tail-calling an ABI0
-		// handler (for example runtime.panicIndex). The classic frame is
-		// deliberately mutable, unlike an LLVM SSA argument.
-		value := v
-		switch {
-		case ty == slot.Type:
-		case ty == asm.I32 && slot.Type == asm.Ptr:
+	// An FP move addresses bytes, including a low or high word of a wider
+	// result. LLVM opaque pointers allow the machine-width store directly.
+	width := x86ABI0SlotBytes(ty, c.goarch)
+	ptrBytes := x86ABI0SlotBytes(asm.Ptr, c.goarch)
+	if slot, ok := asm.PartialFrameSlot(c.fpResults, off, width, ptrBytes); ok {
+		ptr := c.fpResAllocaIdx[slot.Index]
+		if off != slot.Offset {
 			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = inttoptr i32 %s to ptr\n", t, v)
-			value = "%" + t
-		case ty == asm.Ptr && slot.Type == asm.I32:
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %s to i32\n", t, v)
-			value = "%" + t
-		default:
-			return fmt.Errorf("FP parameter write type mismatch: have %s want %s at +%d(FP)", ty, slot.Type, off)
+			fmt.Fprintf(c.b, "  %%%s = getelementptr i8, ptr %s, i64 %d\n", t, ptr, off-slot.Offset)
+			ptr = "%" + t
 		}
-		fmt.Fprintf(c.b, "  store %s %s, ptr %s%s\n", slot.Type, value, c.classicFramePtr(off), align)
+		fmt.Fprintf(c.b, "  store %s %s, ptr %s, align 1\n", ty, v, ptr)
+		c.fpResWritten[slot.Index] = true
 		return nil
 	}
-	if c.goarch == "386" && ty == asm.I32 {
-		for _, slot := range c.fpResults {
-			if !isSplit64FrameType(slot.Type) ||
-				(off != slot.Offset && off != slot.Offset+4) {
-				continue
+	if c.classicFrame != "" {
+		for _, param := range c.sig.Frame.Params {
+			if param.Contains(off, width, ptrBytes) {
+				fmt.Fprintf(c.b, "  store %s %s, ptr %s, align 1\n", ty, v, c.classicFramePtr(off))
+				return nil
 			}
-			alloca := c.fpResAllocaIdx[slot.Index]
-			old := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = load %s, ptr %s%s\n", old, slot.Type, alloca, align)
-			bits := "%" + old
-			if slot.Type == asm.LLVMType("double") {
-				cast := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = bitcast double %%%s to i64\n", cast, old)
-				bits = "%" + cast
-			}
-			cleared := c.newTmp()
-			word := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", word, v)
-			inserted := "%" + word
-			if off == slot.Offset {
-				fmt.Fprintf(c.b, "  %%%s = and i64 %s, -4294967296\n", cleared, bits)
-			} else {
-				fmt.Fprintf(c.b, "  %%%s = and i64 %s, 4294967295\n", cleared, bits)
-				shifted := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = shl i64 %%%s, 32\n", shifted, word)
-				inserted = "%" + shifted
-			}
-			merged := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = or i64 %%%s, %s\n", merged, cleared, inserted)
-			if slot.Type == asm.LLVMType("double") {
-				cast := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = bitcast i64 %%%s to double\n", cast, merged)
-				fmt.Fprintf(c.b, "  store double %%%s, ptr %s%s\n", cast, alloca, align)
-			} else {
-				fmt.Fprintf(c.b, "  store i64 %%%s, ptr %s%s\n", merged, alloca, align)
-			}
-			c.fpResWritten[slot.Index] = true
-			return nil
 		}
 	}
 	alloca, slotTy, ok := c.fpResultAlloca(off)

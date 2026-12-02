@@ -1444,13 +1444,12 @@ func TestTranslateFuncLinearReturnCastCoverage(t *testing.T) {
 		})
 	}
 
-	t.Run("AggregateZeroAndIgnoredWrite", func(t *testing.T) {
+	t.Run("AggregateZero", func(t *testing.T) {
 		var b strings.Builder
 		err := translateFuncLinear(&b, ArchAMD64, Func{
 			Sym: "·aggzero",
 			Instrs: []Instr{
 				{Op: OpTEXT, Raw: "TEXT ·aggzero(SB),NOSPLIT,$0-0"},
-				{Op: OpMOVQ, Args: []Operand{{Kind: OpImm, Imm: 1}, {Kind: OpFP, FPOffset: 99}}, Raw: "MOVQ $1, ignored+99(FP)"},
 				{Op: OpRET, Raw: "RET"},
 			},
 		}, FuncSig{

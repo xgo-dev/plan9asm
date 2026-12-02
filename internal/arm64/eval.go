@@ -19,7 +19,7 @@ func (c *arm64Ctx) addrI64(mem asm.MemRef, postInc bool) (addr string, base asm.
 	if err != nil {
 		return "", "", 0, err
 	}
-	off := mem.Off
+	off := c.stack.Displacement(mem)
 	if postInc {
 		inc = off
 		off = 0

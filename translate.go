@@ -141,8 +141,8 @@ func translateIRText(file *File, opt Options) (string, error) {
 		if err := attrRegistry.checkConflicts(sig.Attrs, allFeatures); err != nil {
 			return "", fmt.Errorf("%s: %w", name, err)
 		}
-		useX86CFG := file.Arch == ArchAMD64 && (opt.Goarch == "386" || (opt.Goarch == "amd64" && x86.FuncNeedsCFG(*fn)))
-		useARM64CFG := file.Arch == ArchARM64 && (arm64.FuncNeedsCFG(*fn) || sig.Frame.MovesToParameter(fn.Instrs, 8))
+		useX86CFG := file.Arch == ArchAMD64 && (opt.Goarch == "386" || (opt.Goarch == "amd64" && x86.FuncNeedsCFG(*fn)) || sig.Frame.NeedsFrameMoves(fn.Instrs, file.Arch))
+		useARM64CFG := file.Arch == ArchARM64 && (arm64.FuncNeedsCFG(*fn) || sig.Frame.NeedsFrameMoves(fn.Instrs, file.Arch))
 		outerFeatures := allFeatures
 		if useX86CFG {
 			outerFeatures = x86.AlwaysExecutedFeatures(opt.Goarch, *fn)
@@ -154,7 +154,7 @@ func translateIRText(file *File, opt Options) (string, error) {
 			return "", fmt.Errorf("%s: %w", name, err)
 		}
 
-		if file.Arch == ArchARM && (arm.FuncNeedsCFG(*fn) || sig.Frame.MovesToParameter(fn.Instrs, 4)) {
+		if file.Arch == ArchARM && (arm.FuncNeedsCFG(*fn) || sig.Frame.NeedsFrameMoves(fn.Instrs, file.Arch)) {
 			if err := arm.TranslateFuncWithKuserCAS(&body, *fn, sig, resolve, opt.Sigs, kuserCAS, opt.TargetTriple, opt.AnnotateSource); err != nil {
 				return "", fmt.Errorf("%s: %w", name, err)
 			}
@@ -1154,10 +1154,7 @@ func translateFuncLinear(b *strings.Builder, arch Arch, fn Func, sig FuncSig, an
 	setResult := func(off int64, v ssaVal) error {
 		idx, ty, ok := fpResultIndex(off)
 		if !ok {
-			if off < 0 {
-				return fmt.Errorf("%w: unbound negative FP write at offset %d", ErrProbeNeedsContext, off)
-			}
-			return nil
+			return fmt.Errorf("%w: unbound FP write at offset %d", ErrProbeNeedsContext, off)
 		}
 		if v.typ != ty {
 			var err error

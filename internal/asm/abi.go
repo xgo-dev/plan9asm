@@ -102,11 +102,17 @@ func (s FrameSlot) storageBytes(pointerBytes int64) int64 {
 	return 0
 }
 
+// Contains reports whether the complete byte range belongs to this slot.
+func (s FrameSlot) Contains(off, bytes, pointerBytes int64) bool {
+	size := s.storageBytes(pointerBytes)
+	return s.Offset >= 0 && off >= s.Offset && bytes > 0 && off-s.Offset <= size-bytes
+}
+
 // PartialFrameSlot locates a store narrower than its enclosing ABI0 value.
 func PartialFrameSlot(slots []FrameSlot, off, bytes, pointerBytes int64) (FrameSlot, bool) {
 	for _, slot := range slots {
 		size := slot.storageBytes(pointerBytes)
-		if slot.Offset >= 0 && off >= slot.Offset && bytes > 0 && bytes < size && off-slot.Offset <= size-bytes {
+		if bytes < size && slot.Contains(off, bytes, pointerBytes) {
 			return slot, true
 		}
 	}
@@ -122,12 +128,71 @@ func (f FrameLayout) MovesToParameter(insns []Instr, pointerBytes int64) bool {
 		}
 		op, _, _ := strings.Cut(string(ins.Op), ".")
 		switch op {
-		case "MOVB", "MOVBS", "MOVBU", "MOVH", "MOVHS", "MOVHU", "MOVW", "MOVWU", "MOVD", "MOVF", "FMOVS", "FMOVD":
+		case "MOVB", "MOVBS", "MOVBU", "MOVH", "MOVHS", "MOVHU", "MOVW", "MOVWU", "MOVQ", "MOVL", "MOVD", "MOVF", "FMOVS", "FMOVD":
 			off := ins.Args[1].FPOffset
 			for _, s := range f.Params {
 				if s.Offset >= 0 && off >= s.Offset && off-s.Offset < s.storageBytes(pointerBytes) {
 					return true
 				}
+			}
+		}
+	}
+	return false
+}
+
+// IntegerMoveBytes is the memory width of a scalar integer move. MOVW is
+// a halfword on x86 and a full word on ARM.
+func IntegerMoveBytes(arch Arch, op Op) int64 {
+	switch op {
+	case "MOVB", "MOVBU", "MOVBS":
+		return 1
+	case "MOVH", "MOVHU", "MOVHS":
+		return 2
+	case "MOVW", "MOVWU":
+		if arch == ArchAMD64 {
+			return 2
+		}
+		return 4
+	case "MOVL":
+		return 4
+	case "MOVD", "MOVQ":
+		return 8
+	}
+	return 0
+}
+
+// NeedsFrameMoves selects addressable lowering for moves that cannot use an
+// immutable SSA parameter or replace an entire SSA result.
+func (f FrameLayout) NeedsFrameMoves(insns []Instr, arch Arch) bool {
+	ptrBytes := int64(8)
+	if arch == ArchARM {
+		ptrBytes = 4
+	}
+	if f.MovesToParameter(insns, ptrBytes) {
+		return true
+	}
+	for _, ins := range insns {
+		if len(ins.Args) != 2 {
+			continue
+		}
+		width := IntegerMoveBytes(arch, ins.Op)
+		if width == 0 {
+			continue
+		}
+		src, dst := ins.Args[0], ins.Args[1]
+		for _, r := range f.Results {
+			if src.Kind == OpFP && src.FPOffset >= r.Offset && src.FPOffset-r.Offset < r.storageBytes(ptrBytes) {
+				return true
+			}
+		}
+		if dst.Kind == OpFP {
+			if _, ok := PartialFrameSlot(f.Results, dst.FPOffset, width, ptrBytes); ok {
+				return true
+			}
+		}
+		if src.Kind == OpFP {
+			if slot, ok := PartialFrameSlot(f.Params, src.FPOffset, width, ptrBytes); ok && src.FPOffset != slot.Offset {
+				return true
 			}
 		}
 	}

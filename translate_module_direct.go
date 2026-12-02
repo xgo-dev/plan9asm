@@ -78,15 +78,15 @@ func translateModuleDirect(file *File, opt Options) (llvm.Module, error) {
 			mod.Dispose()
 			return llvm.Module{}, directUnsupportedf("%s: %v", name, err)
 		}
-		if file.Arch == ArchARM && (arm.FuncNeedsCFG(*fn) || sig.Frame.MovesToParameter(fn.Instrs, 4)) {
+		if file.Arch == ArchARM && (arm.FuncNeedsCFG(*fn) || sig.Frame.NeedsFrameMoves(fn.Instrs, file.Arch)) {
 			mod.Dispose()
 			return llvm.Module{}, directUnsupportedf("arm CFG lowering required for %s", name)
 		}
-		if file.Arch == ArchARM64 && (arm64.FuncNeedsCFG(*fn) || sig.Frame.MovesToParameter(fn.Instrs, 8)) {
+		if file.Arch == ArchARM64 && (arm64.FuncNeedsCFG(*fn) || sig.Frame.NeedsFrameMoves(fn.Instrs, file.Arch)) {
 			mod.Dispose()
 			return llvm.Module{}, directUnsupportedf("arm64 CFG lowering required for %s", name)
 		}
-		if file.Arch == ArchAMD64 && (opt.Goarch == "386" || (opt.Goarch == "amd64" && x86.FuncNeedsCFG(*fn))) {
+		if file.Arch == ArchAMD64 && (opt.Goarch == "386" || (opt.Goarch == "amd64" && x86.FuncNeedsCFG(*fn)) || sig.Frame.NeedsFrameMoves(fn.Instrs, file.Arch)) {
 			mod.Dispose()
 			return llvm.Module{}, directUnsupportedf("x86 CFG lowering required for %s", name)
 		}

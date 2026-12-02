@@ -61,9 +61,16 @@ func TranslateFuncWithFeatureAttrs(b *strings.Builder, fn asm.Func, sig asm.Func
 		c.blocks = arm64SplitBlocks(lowered)
 	}
 
+	if err := c.validateFrameMoveReads(); err != nil {
+		return err
+	}
 	c.nativeAArch64 = IsTarget(targetTriple)
 	c.targetTriple = strings.ToLower(targetTriple)
 	c.initFeatureOutlining(fn, featureAttrRef, usedSymbols)
+	c.stack, err = asm.LayoutARMStack(fn, sig.Frame, "RSP", 8)
+	if err != nil {
+		return err
+	}
 	if err := c.emitEntryAllocasAndArgInit(); err != nil {
 		return err
 	}

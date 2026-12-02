@@ -309,7 +309,7 @@ func TestAMD64CtxHelperEdges(t *testing.T) {
 		"inttoptr i64 12 to ptr",
 		"bitcast i64 13 to double",
 		"store float %f",
-		"zext i8 15 to i16",
+		"store i8 15, ptr %fp_ret_",
 		"extractelement <2 x i64>",
 		"extractelement <4 x i32>",
 	} {

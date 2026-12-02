@@ -17,7 +17,7 @@ func (c *armCtx) addrI32(mem asm.MemRef, postInc bool) (addr string, base asm.Re
 	if err != nil {
 		return "", "", 0, err
 	}
-	off := mem.Off
+	off := c.stack.Displacement(mem)
 	if c.curSubOff && off > 0 {
 		off = -off
 	}

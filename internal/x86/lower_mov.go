@@ -154,13 +154,11 @@ func (c *amd64Ctx) lowerMov(op asm.Op, ins asm.Instr) (ok bool, terminated bool,
 			fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to %s\n", tr, v64, widthTy)
 			small = "%" + tr
 		case asm.OpFP:
-			v64, err := c.evalFPToI64(src.FPOffset)
+			value, err := c.evalIntSized(src, widthTy)
 			if err != nil {
 				return true, false, err
 			}
-			tr := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to %s\n", tr, v64, widthTy)
-			small = "%" + tr
+			small = value
 		case asm.OpMem:
 			p, ptrType, err := c.ptrFromMem(src.Mem)
 			if err != nil {
@@ -313,18 +311,6 @@ func (c *amd64Ctx) lowerMov(op asm.Op, ins asm.Instr) (ok bool, terminated bool,
 
 	case "MOVL":
 		// MOVL src, dst
-		if c.goarch != "386" && dst.Kind == asm.OpFP {
-			// Preserve the established amd64 ABI result-slot lowering.
-			if src.Kind != asm.OpReg {
-				return true, false, fmt.Errorf("amd64 MOVL expects reg, fp for stores: %q", ins.Raw)
-			}
-			v64, err := c.loadReg(src.Reg)
-			if err != nil {
-				return true, false, err
-			}
-			return true, false, c.storeFPResult(dst.FPOffset, asm.I64, v64)
-		}
-
 		i32v, err := c.evalIntSized(src, asm.I32)
 		if err != nil {
 			if (src.Kind == asm.OpIdent && isX86SystemOrSegIdent(src.Ident)) || (src.Kind == asm.OpReg && isX86SystemOrSegIdent(string(src.Reg))) {

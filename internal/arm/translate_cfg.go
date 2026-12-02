@@ -97,6 +97,10 @@ func TranslateFuncWithKuserCAS(b *strings.Builder, fn asm.Func, sig asm.FuncSig,
 	} else {
 		fmt.Fprintf(b, "define %s %s {\n", header(sig.Name), sig.Attrs)
 	}
+	c.stack, err = asm.LayoutARMStack(fn, sig.Frame, "R13", 4)
+	if err != nil {
+		return err
+	}
 	if err := c.emitEntryAllocasAndArgInit(); err != nil {
 		return err
 	}

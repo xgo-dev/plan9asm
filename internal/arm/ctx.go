@@ -22,6 +22,7 @@ type armCtx struct {
 	blocks      []armBlock
 	blockLabels *asm.BlockLabelTable
 
+	stack     asm.ARMStackFrame
 	usedRegs  map[asm.Reg]bool
 	regSlot   map[asm.Reg]string
 	usedFRegs map[asm.Reg]bool
@@ -101,6 +102,9 @@ func (c *armCtx) scanUsedRegs() {
 		if r == "" {
 			return
 		}
+		if r == asm.SP {
+			r = "R13"
+		}
 		if isFReg(r) {
 			c.usedFRegs[r] = true
 		} else {
@@ -160,6 +164,15 @@ func (c *armCtx) emitEntryAllocasAndArgInit() error {
 		fmt.Fprintf(c.b, "  %s = alloca i32\n", slot)
 		fmt.Fprintf(c.b, "  store i32 0, ptr %s\n", slot)
 	}
+	c.regSlot[asm.SP] = c.regSlot["R13"]
+	if c.stack.Size != 0 {
+		fmt.Fprintf(c.b, "  %%local_stack = alloca [%d x i8], align 16\n", c.stack.Size)
+		base := c.newTmp()
+		fmt.Fprintf(c.b, "  %%%s = getelementptr inbounds i8, ptr %%local_stack, i32 %d\n", base, c.stack.Bias)
+		addr := c.newTmp()
+		fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %%%s to i32\n", addr, base)
+		fmt.Fprintf(c.b, "  store i32 %%%s, ptr %s\n", addr, c.regSlot[asm.SP])
+	}
 	fregs := make([]string, 0, len(c.usedFRegs))
 	for r := range c.usedFRegs {
 		fregs = append(fregs, string(r))
@@ -195,8 +208,15 @@ func (c *armCtx) emitEntryAllocasAndArgInit() error {
 			c.fpFrameBytes = n
 		}
 	}
+	if c.stack.FPBytes != 0 {
+		c.fpFrameBytes = c.stack.FPBytes
+	}
 	if c.fpFrameBytes != 0 {
-		fmt.Fprintf(c.b, "  %%fp_frame = alloca i8, i32 %d, align 8\n", c.fpFrameBytes)
+		if c.stack.FPBytes != 0 {
+			fmt.Fprintf(c.b, "  %%fp_frame = getelementptr inbounds i8, ptr %%local_stack, i32 %d\n", c.stack.Bias+c.stack.FPBase)
+		} else {
+			fmt.Fprintf(c.b, "  %%fp_frame = alloca i8, i32 %d, align 8\n", c.fpFrameBytes)
+		}
 	}
 	for _, p := range c.sig.Frame.Params {
 		if p.Index < 0 || p.Index >= len(c.sig.Args) {

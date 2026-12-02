@@ -100,9 +100,24 @@ func (c *amd64Ctx) evalIntSized(op asm.Operand, ty asm.LLVMType) (string, error)
 		fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to %s\n", t, v64, ty)
 		return "%" + t, nil
 	case asm.OpFP:
-		v64, err := c.evalFPToI64(op.FPOffset)
+		off := op.FPOffset
+		width, pointerBytes := x86ABI0SlotBytes(ty, c.goarch), x86ABI0SlotBytes(asm.Ptr, c.goarch)
+		var delta int64
+		for _, slots := range [][]asm.FrameSlot{c.sig.Frame.Params, c.fpResults} {
+			if slot, ok := asm.PartialFrameSlot(slots, off, width, pointerBytes); ok {
+				delta = off - slot.Offset
+				off = slot.Offset
+				break
+			}
+		}
+		v64, err := c.evalFPToI64(off)
 		if err != nil {
 			return "", err
+		}
+		if delta != 0 {
+			t := c.newTmp()
+			fmt.Fprintf(c.b, "  %%%s = lshr i64 %s, %d\n", t, v64, delta*8)
+			v64 = "%" + t
 		}
 		if ty == asm.I64 {
 			return v64, nil

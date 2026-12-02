@@ -40,6 +40,9 @@ func FuncNeedsCFG(fn asm.Func) bool {
 		case asm.OpMOVD:
 			// Linear arm64 lowering only supports immediate/reg/FP value moves.
 			for _, a := range ins.Args {
+				if _, ok := asm.ARMStackOperand(a, "RSP"); ok {
+					return true
+				}
 				switch a.Kind {
 				case asm.OpImm, asm.OpReg, asm.OpFP:
 					// ok

@@ -146,3 +146,105 @@ func (c *arm64Ctx) loadRetSlotFallback(slot asm.FrameSlot) (string, error) {
 		return "", fmt.Errorf("arm64: unsupported fallback return type %q", slot.Type)
 	}
 }
+
+// A scalar move may read an interior parameter or an already-written result.
+// A result is addressable independently of whether a frame address escapes.
+func (c *arm64Ctx) evalFrameMove(op asm.Operand, bits int, postInc bool) (string, error) {
+	if op.Kind != asm.OpFP {
+		return c.eval64(op, postInc)
+	}
+	bytes := int64(bits / 8)
+	for _, r := range c.fpResults {
+		if !r.Contains(op.FPOffset, bytes, 8) {
+			continue
+		}
+		ptr := c.fpResAllocaIdx[r.Index]
+		if op.FPOffset != r.Offset {
+			t := c.newTmp()
+			fmt.Fprintf(c.b, "  %%%s = getelementptr i8, ptr %s, i64 %d\n", t, ptr, op.FPOffset-r.Offset)
+			ptr = "%" + t
+		}
+		t := c.newTmp()
+		fmt.Fprintf(c.b, "  %%%s = load i%d, ptr %s, align 1\n", t, bits, ptr)
+		if bits == 64 {
+			return "%" + t, nil
+		}
+		z := c.newTmp()
+		fmt.Fprintf(c.b, "  %%%s = zext i%d %%%s to i64\n", z, bits, t)
+		return "%" + z, nil
+	}
+	if slot, ok := asm.PartialFrameSlot(c.sig.Frame.Params, op.FPOffset, bytes, 8); ok && slot.Offset != op.FPOffset {
+		delta := op.FPOffset - slot.Offset
+		op.FPOffset = slot.Offset
+		value, err := c.evalFPValue64(op)
+		if err != nil {
+			return "", err
+		}
+		t := c.newTmp()
+		fmt.Fprintf(c.b, "  %%%s = lshr i64 %s, %d\n", t, value, delta*8)
+		return "%" + t, nil
+	}
+	return c.evalFPValue64(op)
+}
+
+// Check only results actually read by scalar moves. A byte may be read if
+// every reachable predecessor has stored it, including on the first loop trip.
+func (c *arm64Ctx) validateFrameMoveReads() error {
+	var succs [][]int
+	for _, slot := range c.fpResults {
+		read := false
+		for _, block := range c.blocks {
+			for _, ins := range block.instrs {
+				if len(ins.Args) == 2 && ins.Args[0].Kind == asm.OpFP && slot.Contains(ins.Args[0].FPOffset, asm.IntegerMoveBytes(asm.ArchARM64, ins.Op), 8) {
+					read = true
+					break
+				}
+			}
+			if read {
+				break
+			}
+		}
+		if !read {
+			continue
+		}
+		if succs == nil {
+			succs, _ = arm64BuildCFG(c.blocks)
+		}
+		seen := make([]bool, len(c.blocks))
+		missing := make([]uint8, len(c.blocks))
+		seen[0], missing[0] = true, 0xff
+		work := []int{0}
+		for len(work) > 0 {
+			i := work[len(work)-1]
+			work = work[:len(work)-1]
+			out := missing[i]
+			for _, ins := range c.blocks[i].instrs {
+				width := asm.IntegerMoveBytes(asm.ArchARM64, ins.Op)
+				if width == 0 || len(ins.Args) != 2 {
+					continue
+				}
+				for k, op := range ins.Args {
+					if op.Kind != asm.OpFP || !slot.Contains(op.FPOffset, width, 8) {
+						continue
+					}
+					mask := uint8((1<<width)-1) << uint(op.FPOffset-slot.Offset)
+					if k == 0 {
+						if out&mask != 0 {
+							return fmt.Errorf("%w: arm64 read of unwritten result bytes at %s", asm.ErrProbeNeedsContext, op.String())
+						}
+					} else {
+						out &^= mask
+					}
+				}
+			}
+			for _, j := range succs[i] {
+				if !seen[j] || out&^missing[j] != 0 {
+					seen[j] = true
+					missing[j] |= out
+					work = append(work, j)
+				}
+			}
+		}
+	}
+	return nil
+}
