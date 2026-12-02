@@ -190,6 +190,18 @@ TEXT tailbody<>(SB),NOSPLIT,$0-0
 		t.Fatalf("missing SB or local_stack in arm64 IR:\n%s", ir)
 	}
 
+	// A tail-bound helper does not supply a signature for a second local TEXT.
+	orphan := asmSrc + "\nTEXT other<>(SB),NOSPLIT,$0-0\nRET\n"
+	if result, err := TranslateGoModule(pkg, []byte(orphan), GoModuleOptions{
+		GOOS: "darwin", GOARCH: "arm64", TargetTriple: "arm64-apple-darwin",
+		SourcePreprocessed: true, ResolveSym: testResolveSym("example.com/p"),
+	}); err == nil {
+		result.Module.Dispose()
+		t.Fatal("translated an unrelated local function without a signature")
+	} else if !strings.Contains(err.Error(), "missing signature for file-local assembly") {
+		t.Fatal(err)
+	}
+
 	// Tampered SourceSelection must be rejected with ErrProbeNeedsContext.
 	badPkg := pkg
 	badPkg.SourceSelection = &GoSourceSelection{

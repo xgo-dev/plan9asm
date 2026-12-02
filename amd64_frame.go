@@ -51,7 +51,8 @@ type GoAMD64FrameSource struct {
 	goos         string
 	goarch       string
 	environment  []string
-	snapshots    map[string][32]byte // relative path -> SHA256 digest at capture
+	snapshots    map[string][32]byte // absolute path -> SHA256 digest at capture
+	includePaths map[string]string   // include name -> resolved path; empty for generated go_asm.h
 	asmBytes     []byte
 }
 
@@ -143,7 +144,11 @@ func captureGoAMD64FrameSource(ctx context.Context, pkg GoPackage, request GoAMD
 			continue
 		}
 		fullPath := filepath.Join(dir, name)
-		data, err := os.ReadFile(fullPath)
+		resolved, err := safeResolveWithin(dir, name)
+		if err != nil {
+			return nil, fmt.Errorf("%w: capture source %q: %v", ErrProbeNeedsContext, name, err)
+		}
+		data, err := os.ReadFile(resolved)
 		if err != nil {
 			return nil, fmt.Errorf("%w: read %s: %v", ErrProbeNeedsContext, name, err)
 		}
@@ -165,6 +170,7 @@ func captureGoAMD64FrameSource(ctx context.Context, pkg GoPackage, request GoAMD
 		goarch:       goarch,
 		environment:  append([]string(nil), request.Environment...),
 		snapshots:    snapshots,
+		includePaths: make(map[string]string),
 		asmBytes:     asmBytes,
 	}
 	// Hash any headers included by the captured assembly file (confined to the
@@ -187,7 +193,7 @@ func resolveAMD64FrameGOROOT(ctx context.Context, dir string, env []string, goBi
 			return gr
 		}
 	}
-	return filepath.Dir(filepath.Dir(goBinary))
+	return ""
 }
 
 func resolveAMD64FrameModCache(ctx context.Context, dir string, env []string, goBinary string) string {
@@ -282,28 +288,51 @@ func escapeGoModulePath(s string) string {
 	return b.String()
 }
 
-func (s *GoAMD64FrameSource) readConfinedInclude(pkg GoPackage, name string, recordHash bool) (string, []byte, error) {
-	includeDir := filepath.Join(s.goroot, "pkg", "include")
-	for _, dir := range []string{s.directory, includeDir} {
-		candidate, err := safeResolveWithin(dir, name)
-		if err != nil {
-			continue
-		}
-		data, err := os.ReadFile(candidate)
+func (s *GoAMD64FrameSource) resolveInclude(name string) (string, error) {
+	dirs := []string{s.directory}
+	if s.goroot != "" {
+		dirs = append(dirs, filepath.Join(s.goroot, "pkg", "include"))
+	}
+	for _, dir := range dirs {
+		path, err := safeResolveWithin(dir, name)
 		if err == nil {
-			if recordHash {
-				s.snapshots[candidate] = sha256.Sum256(data)
-			}
-			return candidate, data, nil
+			return path, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
 		}
 	}
-	if name == "go_asm.h" && pkg.Types != nil {
+	if name == "go_asm.h" {
+		return "", nil // generated from the selected Go declarations
+	}
+	return "", fmt.Errorf("include %q not found within allowed directories", name)
+}
+
+func (s *GoAMD64FrameSource) readConfinedInclude(pkg GoPackage, name string, capture bool) (string, []byte, error) {
+	path, err := s.resolveInclude(name)
+	if err != nil {
+		return "", nil, err
+	}
+	if capture {
+		s.includePaths[name] = path
+	} else if want, ok := s.includePaths[name]; !ok || want != path {
+		return "", nil, fmt.Errorf("%w: include %q changed since capture", ErrProbeNeedsContext, name)
+	}
+	if path == "" {
 		data, err := GoAssemblyHeader(pkg, "amd64")
-		if err == nil {
-			return filepath.Join(s.directory, "go_asm.h"), data, nil
-		}
+		return filepath.Join(s.directory, name), data, err
 	}
-	return "", nil, fmt.Errorf("include %q not found within allowed directories", name)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", nil, err
+	}
+	digest := sha256.Sum256(data)
+	if capture {
+		s.snapshots[path] = digest
+	} else if want, ok := s.snapshots[path]; !ok || want != digest {
+		return "", nil, fmt.Errorf("%w: captured include %q changed", ErrProbeNeedsContext, name)
+	}
+	return path, data, nil
 }
 
 func (s *GoAMD64FrameSource) snapshotIncludedHeaders(pkg GoPackage) error {
@@ -329,8 +358,6 @@ func (s *GoAMD64FrameSource) snapshotIncludedHeaders(pkg GoPackage) error {
 	return nil
 }
 
-// Verify checks that the source owner has not been closed and that no captured
-// Go/assembly/header file (including resolved includes) has changed since capture.
 // CheckX86ABI0ResultInitialization proves via forward CFG dataflow and
 // byte-level FP slot tracking that every reachable RET initializes all result
 // bytes and preserves ABI0 register/stack invariants.
@@ -339,6 +366,7 @@ func CheckX86ABI0ResultInitialization(fn Func, sig FuncSig, goarch string) error
 	return err
 }
 
+// Verify checks the owner, included paths, and captured source digests.
 func (s *GoAMD64FrameSource) Verify(ctx context.Context) error {
 	if s == nil {
 		return fmt.Errorf("%w: nil AMD64 frame source", ErrProbeNeedsContext)
@@ -351,7 +379,19 @@ func (s *GoAMD64FrameSource) Verify(ctx context.Context) error {
 	if s.closed {
 		return fmt.Errorf("%w: AMD64 frame source lease has been revoked", ErrProbeNeedsContext)
 	}
+	for name, want := range s.includePaths {
+		if path, err := s.resolveInclude(name); err != nil || path != want {
+			s.closed = true
+			return fmt.Errorf("%w: captured include %q changed location", ErrProbeNeedsContext, name)
+		}
+	}
 	for fullPath, want := range s.snapshots {
+		if filepath.Dir(fullPath) == s.directory {
+			if _, err := safeResolveWithin(s.directory, filepath.Base(fullPath)); err != nil {
+				s.closed = true
+				return fmt.Errorf("%w: captured source %q: %v", ErrProbeNeedsContext, fullPath, err)
+			}
+		}
 		data, err := os.ReadFile(fullPath)
 		if err != nil {
 			s.closed = true

@@ -235,6 +235,29 @@ TEXT ·Copy(SB),NOSPLIT,$32-32
 	}
 	defer dlFS.Close()
 
+	t.Run("SDK include shadowed after capture", func(t *testing.T) {
+		dir, sdk := t.TempDir(), t.TempDir()
+		if err := os.MkdirAll(filepath.Join(sdk, "pkg", "include"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sdk, "pkg", "include", "defs.h"), []byte("#define K 1\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		owner := &GoAMD64FrameSource{directory: dir, goroot: sdk, snapshots: make(map[string][32]byte), includePaths: make(map[string]string)}
+		if _, _, err := owner.readConfinedInclude(pkg, "defs.h", true); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "defs.h"), []byte("#define K 2\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := owner.readConfinedInclude(pkg, "defs.h", false); !errors.Is(err, ErrProbeNeedsContext) {
+			t.Fatalf("rebind with shadowed SDK header: %v", err)
+		}
+		if err := owner.Verify(ctx); !errors.Is(err, ErrProbeNeedsContext) {
+			t.Fatalf("live lease with shadowed SDK header: %v", err)
+		}
+	})
+
 	// Verify included header tampering after capture is detected by Verify.
 	tamperModDir := filepath.Join(modCache, "example.com", "tamper@v1.0.0")
 	if err := os.MkdirAll(filepath.Join(tamperModDir, "sub"), 0o755); err != nil {

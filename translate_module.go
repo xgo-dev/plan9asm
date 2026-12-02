@@ -15,6 +15,10 @@ import (
 //
 // Caller owns the returned module and should call Dispose when finished.
 func TranslateModule(file *File, opt Options) (llvm.Module, error) {
+	return translateModule(file, opt, nil)
+}
+
+func translateModule(file *File, opt Options, checkedFrameLeases map[string]bool) (llvm.Module, error) {
 	if !opt.X87Mode.Valid() {
 		return llvm.Module{}, fmt.Errorf("invalid x87 mode %d", opt.X87Mode)
 	}
@@ -34,7 +38,7 @@ func TranslateModule(file *File, opt Options) (llvm.Module, error) {
 			if opt.ResolveSym != nil {
 				name = opt.ResolveSym(name)
 			}
-			if lease := opt.Sigs[name].FrameLease; lease != nil {
+			if lease := opt.Sigs[name].FrameLease; lease != nil && !checkedFrameLeases[name] {
 				if err := lease(); err != nil {
 					return llvm.Module{}, fmt.Errorf("%s: %w", name, err)
 				}

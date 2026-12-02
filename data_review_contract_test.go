@@ -162,3 +162,27 @@ func TestWindowsRelativeBranchSkipsTLSExpansion(t *testing.T) {
 		t.Fatalf("branch landed inside TLS expansion:\n%s", ir)
 	}
 }
+
+func TestIndependentPhysicalFrameLeaseCallbacks(t *testing.T) {
+	file, err := Parse(ArchAMD64, "TEXT a(SB),4,$8-0\nMOVQ $1, 0(SP)\nRET\nTEXT b(SB),4,$8-0\nMOVQ $2, 0(SP)\nRET\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolve := func(s string) string { return s }
+	expired := errors.New("second owner revoked")
+	calls := 0
+	sigs := make(map[string]FuncSig)
+	for _, name := range []string{"a", "b"} {
+		owner := name
+		sigs[name] = FuncSig{Ret: Void, FrameLease: func() error {
+			calls++
+			if owner == "b" {
+				return expired
+			}
+			return nil
+		}}
+	}
+	if err := validateAMD64PhysicalFrameLeases(file, resolve, sigs); !errors.Is(err, expired) || calls != 2 {
+		t.Fatalf("validated %d callbacks, got %v", calls, err)
+	}
+}

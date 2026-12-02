@@ -147,7 +147,7 @@ func TranslateGoModule(pkg GoPackage, src []byte, opt GoModuleOptions) (*GoModul
 			return nil, fmt.Errorf("%s: arm64 tail %s: %w", pkgPath, asmName, err)
 		}
 		for _, fn := range file.Funcs {
-			if !strings.HasSuffix(goStripABISuffix(fn.Sym), "<>") {
+			if !strings.HasSuffix(goTextSymbolForResolution(fn.Sym), "<>") {
 				continue
 			}
 			resolved := resolve(goTextSymbolForResolution(fn.Sym))
@@ -182,12 +182,14 @@ func TranslateGoModule(pkg GoPackage, src []byte, opt GoModuleOptions) (*GoModul
 			}
 		}
 	}
+	var checkedFrameLeases map[string]bool
 	if opt.GOARCH == "amd64" {
-		if err := validateAMD64PhysicalFrameLeasesForTarget(file, resolve, sigs, opt.X87Mode, opt.TargetTriple); err != nil {
+		checkedFrameLeases = make(map[string]bool)
+		if err := validateAMD64PhysicalFrameLeasesForTarget(file, resolve, sigs, opt.X87Mode, opt.TargetTriple, checkedFrameLeases); err != nil {
 			return nil, fmt.Errorf("%s: frame %s: %w", pkgPath, asmName, err)
 		}
 	}
-	mod, err := TranslateModule(file, Options{
+	mod, err := translateModule(file, Options{
 		TargetTriple:    opt.TargetTriple,
 		ResolveSym:      resolve,
 		Sigs:            sigs,
@@ -197,7 +199,7 @@ func TranslateGoModule(pkg GoPackage, src []byte, opt GoModuleOptions) (*GoModul
 		X87Mode:         opt.X87Mode,
 		AnnotateSource:  opt.AnnotateSource,
 		VolatileGlobals: volatileGlobals,
-	})
+	}, checkedFrameLeases)
 	if err != nil {
 		return nil, fmt.Errorf("%s: translate %s: %w", pkgPath, asmName, err)
 	}
@@ -648,15 +650,14 @@ func DeriveGoFuncABI0Signature(name string, fn *types.Func, goarch string, sz ty
 }
 
 func validateAMD64PhysicalFrameLeases(file *File, resolve func(string) string, sigs map[string]FuncSig) error {
-	return validateAMD64PhysicalFrameLeasesForTarget(file, resolve, sigs, X87Auto, "")
+	return validateAMD64PhysicalFrameLeasesForTarget(file, resolve, sigs, X87Auto, "", nil)
 }
 
-func validateAMD64PhysicalFrameLeasesForTarget(file *File, resolve func(string) string, sigs map[string]FuncSig, x87Mode X87Mode, targetTriple string) error {
+func validateAMD64PhysicalFrameLeasesForTarget(file *File, resolve func(string) string, sigs map[string]FuncSig, x87Mode X87Mode, targetTriple string, checked map[string]bool) error {
 	prepared, err := x86.PrepareFile(file, "amd64", targetTriple)
 	if err != nil {
 		return err
 	}
-	checkedLeases := make(map[uintptr]bool)
 	resolveCallee := func(s string) string { return resolve(goStripABISuffix(s)) }
 	for _, fn := range prepared.Funcs {
 		name := resolve(goTextSymbolForResolution(fn.Sym))
@@ -676,15 +677,13 @@ func validateAMD64PhysicalFrameLeasesForTarget(file *File, resolve func(string) 
 		if !ok {
 			return fmt.Errorf("%w: missing signature for physical AMD64 frame %q", ErrProbeNeedsContext, name)
 		}
-		// If a live lease was attached by GoAMD64FrameSource.BindFixedLocal, verify it is still live
-		// (deduplicated per shared lease closure so multi-function files hash snapshots once).
+		// Different captures may use closures with the same code address.
 		if sig.FrameLease != nil {
-			leasePtr := reflect.ValueOf(sig.FrameLease).Pointer()
-			if !checkedLeases[leasePtr] {
-				if err := sig.FrameLease(); err != nil {
-					return err
-				}
-				checkedLeases[leasePtr] = true
+			if err := sig.FrameLease(); err != nil {
+				return err
+			}
+			if checked != nil {
+				checked[name] = true
 			}
 			if x86.FuncUsesNativeStateOps(fn) || x87Mode == X87Software && x86.FuncUsesX87OrMMX(fn) {
 				if _, err := x86.CheckPreparedABI0ResultInit(fn, sig, "amd64", resolveCallee, sigs, x87Mode, targetTriple); err != nil {
