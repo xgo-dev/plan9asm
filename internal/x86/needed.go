@@ -9,7 +9,7 @@ import (
 
 func FuncNeedsCFG(fn asm.Func) bool {
 	for _, ins := range fn.Instrs {
-		if ins.Op == asm.OpLABEL || readsCallerPC(ins, "amd64") {
+		if ins.Op == asm.OpLABEL || ReadsCallerPC(ins, "amd64") {
 			return true
 		}
 		op := strings.ToUpper(string(ins.Op))

@@ -224,7 +224,7 @@ func TranslateFuncWithFeatureAttrs(b *strings.Builder, fn asm.Func, sig asm.Func
 		b.WriteString(" " + sig.Attrs)
 	}
 	for _, ins := range fn.Instrs {
-		if readsCallerPC(ins, opt.Goarch) {
+		if ReadsCallerPC(ins, opt.Goarch) {
 			b.WriteString(" noinline")
 			break
 		}

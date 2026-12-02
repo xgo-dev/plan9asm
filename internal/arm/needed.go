@@ -30,7 +30,7 @@ func FuncNeedsCFG(fn asm.Func) bool {
 				return true
 			}
 			for _, arg := range ins.Args {
-				if arg.Kind == asm.OpTLSOffset || arg.Kind == asm.OpMem || arg.Kind == asm.OpRegShift || arg.Kind == asm.OpIdent ||
+				if arg.Kind == asm.OpFPAddr || arg.Kind == asm.OpTLSOffset || arg.Kind == asm.OpMem || arg.Kind == asm.OpRegShift || arg.Kind == asm.OpIdent ||
 					(arg.Kind == asm.OpReg && (arg.Reg == "R15" || arg.Reg == asm.PC)) ||
 					(arg.Kind == asm.OpSym && strings.HasSuffix(arg.Sym, "(SB)")) ||
 					(arg.Kind == asm.OpReg && strings.HasPrefix(string(arg.Reg), "F")) {

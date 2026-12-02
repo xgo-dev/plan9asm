@@ -27,8 +27,11 @@ func translateModuleDirect(file *File, opt Options) (llvm.Module, error) {
 	if file == nil {
 		return llvm.Module{}, fmt.Errorf("nil file")
 	}
-	if len(file.Funcs) == 0 && len(file.Data) == 0 && len(file.Globl) == 0 {
+	if len(file.Funcs) == 0 && len(file.Data) == 0 && len(file.Globl) == 0 && len(opt.Sigs) == 0 {
 		return llvm.Module{}, fmt.Errorf("empty file")
+	}
+	if len(opt.Sigs) > len(file.Funcs) {
+		return llvm.Module{}, directUnsupportedf("external declarations require textual lowering")
 	}
 	if opt.AnnotateSource {
 		return llvm.Module{}, directUnsupportedf("source annotation requires textual lowering")

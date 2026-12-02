@@ -412,7 +412,7 @@ func ProbeInstructionWith(arch Arch, goarch string, ins Instr, translateFn func(
 			if arg.Mem.Base == PC {
 				return fmt.Errorf("%w: %s uses a PC-relative target", ErrProbeNeedsContext, ins.Raw)
 			}
-			if arg.Mem.OffRaw != "" && !(arch == ArchARM64 && IsSVEVLOffset(arg.Mem.OffRaw)) {
+			if arg.Mem.OffRaw != "" && !(arch == ArchARM64 && UsesSVEVLAddress(ins.Op) && IsSVEVLOffset(arg.Mem.OffRaw)) {
 				return fmt.Errorf("%w: %s uses a symbolic memory offset", ErrProbeNeedsContext, ins.Raw)
 			}
 		case OpIdent:

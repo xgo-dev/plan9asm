@@ -1231,6 +1231,9 @@ func (c *arm64Ctx) populateRegionStateSlots() {
 	}
 
 	c.regionPlan.stateSlots = append(c.regionPlan.stateSlots, c.flagsNSlot, c.flagsZSlot, c.flagsCSlot, c.flagsVSlot)
+	if c.fpFrameBytes != 0 {
+		c.regionPlan.stateSlots = append(c.regionPlan.stateSlots, "%fp_frame")
+	}
 	for _, r := range c.fpResults {
 		c.regionPlan.stateSlots = append(c.regionPlan.stateSlots, c.fpResAllocaIdx[r.Index])
 	}
@@ -1385,6 +1388,7 @@ func (c *arm64Ctx) newRegionHelperCtx(b *strings.Builder, features string, retur
 		flagsZSlot:                  c.flagsZSlot,
 		flagsCSlot:                  c.flagsCSlot,
 		flagsVSlot:                  c.flagsVSlot,
+		fpFrameBytes:                c.fpFrameBytes,
 		fpParams:                    c.fpParams,
 		fpResults:                   c.fpResults,
 		fpResAllocaOff:              map[int64]string{},
@@ -1548,6 +1552,9 @@ func (c *arm64Ctx) emitSingleRegionHelper(h *arm64RegionHelper, combinedFlows []
 	loadStatePtr(hc.flagsZSlot)
 	loadStatePtr(hc.flagsCSlot)
 	loadStatePtr(hc.flagsVSlot)
+	if hc.fpFrameBytes != 0 {
+		loadStatePtr("%fp_frame")
+	}
 	for _, r := range c.fpResults {
 		name := c.fpResAllocaIdx[r.Index]
 		hc.fpResAllocaIdx[r.Index] = name

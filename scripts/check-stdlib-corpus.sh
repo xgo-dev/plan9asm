@@ -183,10 +183,11 @@ if parse_errs:
     raise SystemExit(f"{target}: parse errors remain: {top}")
 PY
 
+  native_frame=$(paste -sd, scripts/stdlib-native-frame-functions.txt)
   echo "==> transpile+compile $target_label"
   out_dir="$tmp_root/$target_name-ll"
   meta="$tmp_root/$target_name-meta.json"
-  env "${target_env[@]}" GOTOOLCHAIN=local "$plan9asm_cmd" transpile -goos="$goos" -goarch="$goarch" -dir "$out_dir" -meta "$meta" std >/dev/null
+  env "${target_env[@]}" GOTOOLCHAIN=local "$plan9asm_cmd" transpile -external "$native_frame" -goos="$goos" -goarch="$goarch" -dir "$out_dir" -meta "$meta" std >/dev/null
 
   ll_count=$(find "$out_dir" -name '*.ll' | wc -l | tr -d ' ')
   if [ "$ll_count" -eq 0 ]; then

@@ -74,11 +74,22 @@ func PrepareFile(file *asm.File, goarch, triple string) (*asm.File, error) {
 			fn.Instrs = bound
 			out = make([]asm.Instr, 0, len(bound))
 		}
+		localBase := fn.FrameSize
+		if localBase < 0 {
+			localBase = 0
+		}
 		for j := 0; j < len(fn.Instrs); {
 			ins := fn.Instrs[j]
-			normalized, namedSlot := normalizeExprAddress(ins, fn.FrameSize)
+			normalized, namedSlot := normalizeExprAddress(ins, localBase)
 			if namedSlot {
 				ins = normalized
+			}
+			if len(ins.Args) == 2 && ins.Args[0].Kind == asm.OpFPAddr && ins.Args[1].Kind == asm.OpReg &&
+				((ins.Op == "MOVL" && goarch == "386") || (ins.Op == "MOVQ" && goarch != "386")) {
+				ins.Op = "LEA" + asm.Op(ins.Op[3:])
+				ins.Args = append([]asm.Operand(nil), ins.Args...)
+				ins.Args[0].Kind = asm.OpFP
+				namedSlot = true
 			}
 			end := j + 1
 			var replacement []asm.Instr
@@ -105,6 +116,7 @@ func PrepareFile(file *asm.File, goarch, triple string) (*asm.File, error) {
 			} else if out != nil {
 				out = append(out, ins)
 			}
+			localBase += pseudoSPAdjustment(ins)
 			j = end
 		}
 		if out != nil {
@@ -119,12 +131,55 @@ func PrepareFile(file *asm.File, goarch, triple string) (*asm.File, error) {
 	return result, nil
 }
 
+// cmd/internal/obj/x86 adjusts NAME_AUTO displacements in source order.
+func pseudoSPAdjustment(ins asm.Instr) int64 {
+	switch ins.Op {
+	case "PUSHQ", "PUSHFQ":
+		return 8
+	case "PUSHL", "PUSHFL":
+		return 4
+	case "PUSHW", "PUSHFW":
+		return 2
+	case "POPQ", "POPFQ":
+		return -8
+	case "POPL", "POPFL":
+		return -4
+	case "POPW", "POPFW":
+		return -2
+	case "ADJSP":
+		if len(ins.Args) == 1 && ins.Args[0].Kind == asm.OpImm {
+			return ins.Args[0].Imm
+		}
+	}
+	return 0
+}
+
 // A named SP slot refers to the top of the virtual Go frame. Resolve a
 // parenthesized constant expression that the generic memory parser kept as
 // a symbol (e.g. r15-(14*8+8)(SP) in runtime.debugCallV2).
 func normalizeExprAddress(ins asm.Instr, frameSize int64) (asm.Instr, bool) {
 	changed := false
 	for i, arg := range ins.Args {
+		if arg.Kind == asm.OpMem && arg.Mem.LocalName != "" && arg.Mem.OffRaw == "" {
+			if !changed {
+				ins.Args = append([]asm.Operand(nil), ins.Args...)
+				changed = true
+			}
+			arg.Mem.Off += frameSize
+			arg.Mem.LocalName = ""
+			ins.Args[i] = arg
+			continue
+		}
+		if arg.Kind == asm.OpSym && strings.HasPrefix(arg.Sym, "$") {
+			if mem, ok := asm.ParseMem(strings.TrimPrefix(arg.Sym, "$")); ok && mem.LocalName != "" && mem.OffRaw == "" && mem.Index == "" {
+				if !changed {
+					ins.Args = append([]asm.Operand(nil), ins.Args...)
+					changed = true
+				}
+				ins.Args[i].Sym = fmt.Sprintf("$%d(SP)", mem.Off+frameSize)
+			}
+			continue
+		}
 		if arg.Kind != asm.OpSym || !strings.HasSuffix(arg.Sym, ")") {
 			continue
 		}

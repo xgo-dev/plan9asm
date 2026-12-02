@@ -23,6 +23,13 @@ func TranslateModule(file *File, opt Options) (llvm.Module, error) {
 	}
 	if file != nil {
 		for _, fn := range file.Funcs {
+			for _, ins := range fn.Instrs {
+				for _, a := range ins.Args {
+					if (a.Kind == OpFP || a.Kind == OpFPAddr) && a.FPOffset < 0 && !(file.Arch == ArchAMD64 && x86.ReadsCallerPC(ins, opt.Goarch)) {
+						return llvm.Module{}, fmt.Errorf("%s: %w: unbound negative FP offset %d", fn.Sym, ErrProbeNeedsContext, a.FPOffset)
+					}
+				}
+			}
 			name := fn.Sym
 			if opt.ResolveSym != nil {
 				name = opt.ResolveSym(name)

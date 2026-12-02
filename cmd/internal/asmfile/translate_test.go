@@ -1,6 +1,7 @@
 package asmfile
 
 import (
+	"errors"
 	"go/token"
 	"go/types"
 	"os"
@@ -311,24 +312,17 @@ func TestTranslatePackageFileABI(t *testing.T) {
 	if err := os.WriteFile(rtPath, []byte(rtSrc), 0600); err != nil {
 		t.Fatal(err)
 	}
-	rtMod, rtFuncs, err := TranslatePackageFile(plan9asm.GoPackage{Path: "runtime", Types: rtPkg}, types.SizesFor("gc", "amd64"), rtPath, "linux", "amd64", "x86_64-unknown-linux-gnu", false)
+	_, _, rtErr := TranslatePackageFile(plan9asm.GoPackage{Path: "runtime", Types: rtPkg}, types.SizesFor("gc", "amd64"), rtPath, "linux", "amd64", "x86_64-unknown-linux-gnu", false)
+	if !errors.Is(rtErr, plan9asm.ErrProbeNeedsContext) {
+		t.Fatalf("unbound runtime caller frame: %v", rtErr)
+	}
+	mod, bodies, err := TranslatePackageFile(plan9asm.GoPackage{Path: "runtime", Types: rtPkg}, types.SizesFor("gc", "amd64"), rtPath, "linux", "amd64", "x86_64-unknown-linux-gnu", false, "amd64:runtime.debugCallV2")
 	if err != nil {
-		t.Fatalf("TranslatePackageFile(runtime negative FP reads) err = %v", err)
+		t.Fatal(err)
 	}
-	defer rtMod.Dispose()
-	if len(rtFuncs) != 2 || len(rtFuncs[0].Args) != 2 || len(rtFuncs[1].Args) != 0 {
-		t.Fatalf("runtime negative FP metadata = %#v, want [2 args, 0 args]", rtFuncs)
-	}
-	rt32Sig := bindRuntimeNegativeFPReads(
-		plan9asm.Func{Instrs: []plan9asm.Instr{
-			{Op: "MOVL", Args: []plan9asm.Operand{{Kind: plan9asm.OpFP, FPName: "inargc", FPOffset: -4}, {Kind: plan9asm.OpReg, Reg: plan9asm.AX}}},
-			{Op: "MOVL", Args: []plan9asm.Operand{{Kind: plan9asm.OpReg, Reg: plan9asm.AX}, {Kind: plan9asm.OpFP, FPName: "skip", FPOffset: -8}}},
-		}},
-		plan9asm.FuncSig{Name: "runtime.rt0", Args: []plan9asm.LLVMType{plan9asm.I32}, Frame: plan9asm.FrameLayout{Params: []plan9asm.FrameSlot{{Offset: 0, Type: plan9asm.I32, Index: 0, Field: -1}}}},
-		"386",
-	)
-	if len(rt32Sig.Args) != 2 || rt32Sig.Args[1] != plan9asm.I32 {
-		t.Fatalf("bindRuntimeNegativeFPReads(386) = %#v, want 2 i32 args", rt32Sig)
+	defer mod.Dispose()
+	if len(bodies) != 1 || bodies[0].Resolved != "runtime.noop" || !strings.Contains(mod.String(), "declare void @runtime.debugCallV2()") {
+		t.Fatalf("unexpected external ABI: %v\n%s", bodies, mod.String())
 	}
 }
 

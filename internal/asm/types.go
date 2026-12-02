@@ -269,6 +269,7 @@ type Operand struct {
 }
 
 type MemRef struct {
+	LocalName   string // named pseudo-SP slot, relative to the top of the Go frame
 	Base        Reg
 	Sym         string // optional symbol-based address, including the (SB) suffix
 	Off         int64
@@ -324,6 +325,9 @@ func (o Operand) String() string {
 			return fmt.Sprintf("%s(%s*%d)%s", o.Mem.Sym, o.Mem.Index, o.Mem.Scale, segment)
 		}
 		offset := fmt.Sprintf("%d", o.Mem.Off)
+		if o.Mem.LocalName != "" {
+			offset = fmt.Sprintf("%s%+d", o.Mem.LocalName, o.Mem.Off)
+		}
 		if o.Mem.OffRaw != "" {
 			offset = o.Mem.OffRaw
 		}
@@ -508,7 +512,7 @@ func parseAsmIdentPrefix(s string) (ident, rest string, ok bool) {
 	if r0 == utf8.RuneError && w0 == 1 {
 		return "", "", false
 	}
-	if !(r0 == '_' || r0 == '·' || unicode.IsLetter(r0)) {
+	if !(r0 == '_' || r0 == '·' || r0 == '∕' || unicode.IsLetter(r0)) {
 		return "", "", false
 	}
 	i := w0
@@ -517,7 +521,7 @@ func parseAsmIdentPrefix(s string) (ident, rest string, ok bool) {
 		if r == utf8.RuneError && w == 1 {
 			break
 		}
-		if r == '_' || r == '·' || unicode.IsLetter(r) || unicode.IsDigit(r) {
+		if r == '_' || r == '·' || r == '∕' || unicode.IsLetter(r) || unicode.IsDigit(r) {
 			i += w
 			continue
 		}
@@ -1191,6 +1195,7 @@ func parseMemWithErr(s string) (MemRef, bool, error) {
 		return strings.HasPrefix(string(r), "Z") && strings.Contains(string(r), ".")
 	}
 
+	localName := ""
 	evalOffPart := func(base Reg) (int64, string, error) {
 		if offPart == "" {
 			return 0, "", nil
@@ -1209,7 +1214,8 @@ func parseMemWithErr(s string) (MemRef, bool, error) {
 		// them (e.g. g_m(g), NO_SUCH(R3), NO_SUCH+8(R3)) preserves OffRaw for
 		// preprocessing or explicit rejection during translation.
 		if base == SP {
-			if _, tail, identOK := parseAsmIdentPrefix(offPart); identOK {
+			if name, tail, identOK := parseAsmIdentPrefix(offPart); identOK {
+				localName = name
 				if tail == "" {
 					return 0, "", nil
 				}
@@ -1294,7 +1300,7 @@ func parseMemWithErr(s string) (MemRef, bool, error) {
 	if err != nil {
 		return MemRef{}, false, err
 	}
-	mem := MemRef{Base: base, Off: off, OffRaw: offRaw, Segment: prefixSeg}
+	mem := MemRef{LocalName: localName, Base: base, Off: off, OffRaw: offRaw, Segment: prefixSeg}
 	if base == FS || base == GS {
 		if mem.Segment != "" {
 			return MemRef{}, false, nil

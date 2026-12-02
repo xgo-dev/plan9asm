@@ -6,12 +6,33 @@ import (
 	"strings"
 )
 
+func (c *amd64Ctx) fpAddress(off int64) (string, error) {
+	ptrBytes := int64(8)
+	if c.goarch == "386" {
+		ptrBytes = 4
+	}
+	extent, err := c.sig.Frame.StorageSize(ptrBytes)
+	if err != nil {
+		return "", err
+	}
+	if c.classicFrame == "" || off < 0 || off >= extent {
+		return "", fmt.Errorf("%w: x86 FP address %d requires a bound frame", asm.ErrProbeNeedsContext, off)
+	}
+	c.markFPResultAddrTaken(off)
+	ptr := c.classicFramePtr(off)
+	v := c.newTmp()
+	fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %s to i64\n", v, ptr)
+	return "%" + v, nil
+}
+
 func (c *amd64Ctx) evalI64(op asm.Operand) (string, error) {
 	switch op.Kind {
 	case asm.OpImm:
 		return fmt.Sprintf("%d", op.Imm), nil
 	case asm.OpReg:
 		return c.loadReg(op.Reg)
+	case asm.OpFPAddr:
+		return c.fpAddress(op.FPOffset)
 	case asm.OpFP:
 		return c.evalFPToI64(op.FPOffset)
 	case asm.OpMem:

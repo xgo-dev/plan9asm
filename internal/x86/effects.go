@@ -2107,9 +2107,9 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 			continue
 		}
 
-		if goarch == "386" {
+		if goarch == "386" || len(st.fpMayAlias) != 0 || (op == "LEAQ" || op == "LEAL" || op == "LEAW") && len(ins.Args) != 0 && ins.Args[0].Kind == asm.OpFP {
 			var err error
-			ins, err = st.resolve386FrameOperands(ins, linuxSyscall)
+			ins, err = st.resolveFrameOperands(ins, goarch, linuxSyscall)
 			if err != nil {
 				return nil, err
 			}
@@ -5044,12 +5044,19 @@ func hasFuncAttr(attrs, name string) bool {
 	return false
 }
 
-// resolve386FrameOperands follows LEAL frame addresses through the CFG and
+// resolveFrameOperands follows pointer-width LEA frame addresses through the CFG and
 // rejects untracked indirect dereferences or escapes of FP-derived pointers so
 // uninitialized FP slots and SP-tainted param slots cannot bypass frame checks.
-func (s *abi0State) resolve386FrameOperands(ins asm.Instr, linuxSyscall bool) (asm.Instr, error) {
+func (s *abi0State) resolveFrameOperands(ins asm.Instr, goarch string, linuxSyscall bool) (asm.Instr, error) {
 	op := asm.Op(strings.ToUpper(string(ins.Op)))
 	a := ins.Args
+	lea, mov, add, sub, size := asm.Op("LEAQ"), asm.Op("MOVQ"), asm.Op("ADDQ"), asm.Op("SUBQ"), int64(8)
+	if goarch == "386" {
+		lea, mov, add, sub, size = "LEAL", "MOVL", "ADDL", "SUBL", 4
+	}
+	if (op == "LEAW" || op == "LEAL") && op != lea && len(a) == 2 && a[0].Kind == asm.OpFP {
+		return ins, fmt.Errorf("%w: truncated address of a frame slot in %s", asm.ErrProbeNeedsContext, ins.Raw)
+	}
 	// Step 1: rewrite direct memory operands whose base has an exact known FP
 	// offset into explicit OpFP operands across ALL instructions, and reject
 	// any indirect/indexed dereference of a may-alias FP register.
@@ -5097,7 +5104,7 @@ func (s *abi0State) resolve386FrameOperands(ins asm.Instr, linuxSyscall bool) (a
 	}
 
 	switch {
-	case op == "LEAL" && len(a) == 2 && a[0].Kind == asm.OpFP && a[1].Kind == asm.OpReg && canonicalGP(a[1].Reg) != asm.SP:
+	case op == lea && len(a) == 2 && a[0].Kind == asm.OpFP && a[1].Kind == asm.OpReg && canonicalGP(a[1].Reg) != asm.SP:
 		dst := canonicalGP(a[1].Reg)
 		if a[1].Reg == dst {
 			setFP(dst, a[0].FPOffset)
@@ -5108,7 +5115,7 @@ func (s *abi0State) resolve386FrameOperands(ins asm.Instr, linuxSyscall bool) (a
 			}
 			s.fpMayAlias[dst] = true
 		}
-	case op == "MOVL" && len(a) == 2 && a[0].Kind == asm.OpReg && a[1].Kind == asm.OpReg &&
+	case op == mov && len(a) == 2 && a[0].Kind == asm.OpReg && a[1].Kind == asm.OpReg &&
 		a[0].Reg == canonicalGP(a[0].Reg) && a[1].Reg == canonicalGP(a[1].Reg) && a[1].Reg != asm.SP:
 		src, dst := a[0].Reg, a[1].Reg
 		if off, ok := s.fpAddresses[src]; ok {
@@ -5122,11 +5129,20 @@ func (s *abi0State) resolve386FrameOperands(ins asm.Instr, linuxSyscall bool) (a
 		} else {
 			clearFull(dst)
 		}
-	case (op == "ADDL" || op == "SUBL") && len(a) == 2 && a[0].Kind == asm.OpImm && a[0].ImmRaw == "" &&
+	case op == sub && len(a) == 2 && a[0].Kind == asm.OpReg && a[1].Kind == asm.OpReg &&
+		s.fpMayAlias[a[0].Reg] && s.fpMayAlias[a[1].Reg]:
+		// Only exact offsets in this same frame yield a non-pointer difference.
+		_, srcOK := s.fpAddresses[a[0].Reg]
+		_, dstOK := s.fpAddresses[a[1].Reg]
+		if !srcOK || !dstOK {
+			return ins, fmt.Errorf("%w: ambiguous frame address difference in %s", asm.ErrProbeNeedsContext, ins.Raw)
+		}
+		clearFull(a[1].Reg)
+	case (op == add || op == sub) && len(a) == 2 && a[0].Kind == asm.OpImm && a[0].ImmRaw == "" &&
 		a[1].Kind == asm.OpReg && a[1].Reg == canonicalGP(a[1].Reg) && a[1].Reg != asm.SP:
 		dst := a[1].Reg
 		if off, ok := s.fpAddresses[dst]; ok {
-			if op == "ADDL" {
+			if op == add {
 				s.fpAddresses[dst] = off + a[0].Imm
 			} else {
 				s.fpAddresses[dst] = off - a[0].Imm
@@ -5135,10 +5151,10 @@ func (s *abi0State) resolve386FrameOperands(ins asm.Instr, linuxSyscall bool) (a
 	case op == asm.OpTEXT || op == asm.OpLABEL || op == "RET" || op == "JMP" || op == "NOP" ||
 		op == "PCALIGN" || op == "PCDATA" || op == "FUNCDATA" || op == "NO_LOCAL_POINTERS" ||
 		op == "GO_ARGS" || op == "LOCK" || op == "REP" || op == "REPN" ||
-		op == "CMPL" || op == "CMPW" || op == "CMPB" || op == "TESTL" || op == "TESTW" || op == "TESTB" ||
+		op == "CMPQ" || op == "TESTQ" || op == "CMPL" || op == "CMPW" || op == "CMPB" || op == "TESTL" || op == "TESTW" || op == "TESTB" ||
 		isX86CondJumpOp(op):
 		// No register modification and no FP pointer escape.
-	case op == "INT" && linuxSyscall && len(a) == 1 && a[0].Kind == asm.OpImm && a[0].Imm == 0x80 && a[0].ImmRaw == "":
+	case op == "INT" && goarch == "386" && linuxSyscall && len(a) == 1 && a[0].Kind == asm.OpImm && a[0].Imm == 0x80 && a[0].ImmRaw == "":
 		// Linux INT $0x80 preserves non-AX registers and returns status in AX.
 		clearFull(asm.AX)
 	case op == "CALL":
@@ -5156,10 +5172,10 @@ func (s *abi0State) resolve386FrameOperands(ins asm.Instr, linuxSyscall bool) (a
 			if !isZeroingIdiom(op, a) {
 				readEnd := len(a) - 1
 				if spec.Effect == asm.EffectReadOnly || spec.Effect == asm.EffectReadWrite ||
-					spec.Effect == asm.EffectImplicit || op == "PUSHL" || op == "PUSHW" ||
-					op == "XCHGL" || op == "XCHGW" || op == "XCHGB" ||
-					op == "XADDL" || op == "XADDW" || op == "XADDB" ||
-					op == "CMPXCHGL" || op == "CMPXCHGW" || op == "CMPXCHGB" {
+					spec.Effect == asm.EffectImplicit || op == "PUSHQ" || op == "PUSHL" || op == "PUSHW" ||
+					op == "XCHGQ" || op == "XCHGL" || op == "XCHGW" || op == "XCHGB" ||
+					op == "XADDQ" || op == "XADDL" || op == "XADDW" || op == "XADDB" ||
+					op == "CMPXCHGQ" || op == "CMPXCHGL" || op == "CMPXCHGW" || op == "CMPXCHGB" {
 					readEnd = len(a)
 				}
 				for i := 0; i < readEnd && i < len(a); i++ {
@@ -5172,11 +5188,11 @@ func (s *abi0State) resolve386FrameOperands(ins asm.Instr, linuxSyscall bool) (a
 			if len(a) > 0 && a[len(a)-1].Kind == asm.OpReg && spec.Effect != asm.EffectReadOnly && spec.Effect != asm.EffectNone {
 				dstRaw := a[len(a)-1].Reg
 				dst := canonicalGP(dstRaw)
-				_, wBytes := x86ABI0OpWidths(op, spec, a, "386")
+				_, wBytes := x86ABI0OpWidths(op, spec, a, goarch)
 				if segSpec, ok := nativeSegmentMove(ins); ok {
-					wBytes = nativeStateReadBytes(segSpec, a[len(a)-1], "386")
+					wBytes = nativeStateReadBytes(segSpec, a[len(a)-1], goarch)
 				}
-				if dstRaw == dst && wBytes >= 4 {
+				if dstRaw == dst && wBytes >= size {
 					clearFull(dst)
 				} else {
 					clobberPartial(dst)

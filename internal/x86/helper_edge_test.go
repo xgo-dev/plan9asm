@@ -551,6 +551,7 @@ func TestAMD64AtomicAndBranchEdges(t *testing.T) {
 func TestAMD64ArithmeticCoverage(t *testing.T) {
 	fn := asm.Func{
 		Instrs: []asm.Instr{
+			{Op: "LEAQ", Args: []asm.Operand{{Kind: asm.OpFP, FPOffset: 16}, {Kind: asm.OpReg, Reg: "R8"}}},
 			{Op: "MOVQ", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.BX}}},
 			{Op: "MOVQ", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.CX}, {Kind: asm.OpReg, Reg: asm.DX}}},
 			{Op: "MOVQ", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.DI}, {Kind: asm.OpReg, Reg: asm.SI}}},
@@ -2533,6 +2534,7 @@ func Test386LoweringErrorPaths(t *testing.T) {
 		{Offset: 0, Type: asm.I64, Index: 0, Field: -1},
 		{Offset: 8, Type: asm.I32, Index: 1, Field: -1},
 	}
+	resultCtx.sig.Frame.Results = resultCtx.fpResults
 	resultCtx.fpResAllocaOff[0] = "%result0"
 	resultCtx.fpResAllocaIdx[0] = "%result0"
 	resultCtx.classicFrame = "%classic_frame"

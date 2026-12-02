@@ -1,6 +1,12 @@
 package asm
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+)
 
 // ErrProbeNeedsContext reports that an instruction or source construct requires
 // additional function/package context rather than isolated probing.
@@ -78,6 +84,76 @@ type FrameSlot struct {
 	Fields []int
 	// Name optionally preserves the Go result parameter name.
 	Name string
+}
+
+// StorageSize computes the byte extent of a statically described ABI0 frame.
+func (f FrameLayout) StorageSize(pointerBytes int64) (int64, error) {
+	var end int64
+	for _, slots := range [][]FrameSlot{f.Params, f.Results} {
+		for _, s := range slots {
+			var n int64
+			switch s.Type {
+			case I1, I8:
+				n = 1
+			case I16:
+				n = 2
+			case I32, "float":
+				n = 4
+			case I64, "double":
+				n = 8
+			case Ptr:
+				n = pointerBytes
+			default:
+				return 0, fmt.Errorf("%w: invalid ABI0 frame slot type %q", ErrProbeNeedsContext, s.Type)
+			}
+			if s.Offset < 0 || s.Offset > math.MaxInt64-n {
+				return 0, fmt.Errorf("%w: invalid ABI0 frame offset %d", ErrProbeNeedsContext, s.Offset)
+			}
+			if s.Offset+n > end {
+				end = s.Offset + n
+			}
+		}
+	}
+	return end, nil
+}
+
+// AddressedSize returns the storage needed if these instructions take a frame
+// address. Every such address is relative to the same ABI0 storage.
+func (f FrameLayout) AddressedSize(insns []Instr, pointerBytes int64) (int64, error) {
+	var n int64
+	for _, ins := range insns {
+		for _, a := range ins.Args {
+			if a.Kind != OpFPAddr {
+				continue
+			}
+			if n == 0 {
+				var err error
+				n, err = f.StorageSize(pointerBytes)
+				if err != nil {
+					return 0, err
+				}
+			}
+			if a.FPOffset < 0 || a.FPOffset >= n {
+				return 0, fmt.Errorf("%w: unbound FP address %s", ErrProbeNeedsContext, a.String())
+			}
+		}
+	}
+	return n, nil
+}
+
+// ExtractIndices returns the LLVM extractvalue indices for a frame component.
+func (s FrameSlot) ExtractIndices() string {
+	if len(s.Fields) == 0 {
+		if s.Field < 0 {
+			return ""
+		}
+		return strconv.Itoa(s.Field)
+	}
+	parts := make([]string, len(s.Fields))
+	for i, n := range s.Fields {
+		parts[i] = strconv.Itoa(n)
+	}
+	return strings.Join(parts, ", ")
 }
 
 // X87Mode selects how explicit x87 instructions in 386 Plan 9 assembly are lowered.

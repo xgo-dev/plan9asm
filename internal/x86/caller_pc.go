@@ -9,7 +9,7 @@ import (
 // On x86 the machine CALL pushes its return PC in the pointer-sized word
 // immediately below the incoming ABI0 frame. No other negative FP offset is
 // implied by this rule.
-func readsCallerPC(ins asm.Instr, goarch string) bool {
+func ReadsCallerPC(ins asm.Instr, goarch string) bool {
 	if len(ins.Args) != 2 || ins.Args[1].Kind != asm.OpReg {
 		return false
 	}

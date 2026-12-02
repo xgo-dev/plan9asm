@@ -653,11 +653,11 @@ func TestARMEvalCoverage(t *testing.T) {
 		{Kind: asm.OpSym, Sym: "$runtime·main+4(SB)"},
 		{Kind: asm.OpIdent, Ident: "CS"},
 	}
-	if got, err := c.evalFPAddr32(asm.Operand{Kind: asm.OpFPAddr, FPName: "argframe", FPOffset: 99}); err != nil || got != "0" {
-		t.Fatalf("evalFPAddr32(dynamic) = (%q, %v), want (0, nil)", got, err)
+	if got, err := c.evalFPAddr32(asm.Operand{Kind: asm.OpFPAddr, FPName: "argframe", FPOffset: 99}); err == nil {
+		t.Fatalf("evalFPAddr32(dynamic) = (%q, %v), want error", got, err)
 	}
-	if got, err := c.evalFPAddr32(asm.Operand{Kind: asm.OpFPAddr, FPName: "sp", FPOffset: -4}); err != nil || got != "0" {
-		t.Fatalf("evalFPAddr32(negative caller-sp) = (%q, %v), want (0, nil)", got, err)
+	if got, err := c.evalFPAddr32(asm.Operand{Kind: asm.OpFPAddr, FPName: "sp", FPOffset: -4}); err == nil {
+		t.Fatalf("evalFPAddr32(negative caller-sp) = (%q, %v), want error", got, err)
 	}
 	if got, err := c.evalFPValue32(asm.Operand{Kind: asm.OpFP, FPName: "f_hi", FPOffset: 24}); err != nil || got == "" {
 		t.Fatalf("evalFPValue32(split i64 high) = (%q, %v)", got, err)

@@ -42,6 +42,7 @@ type armCtx struct {
 	curSubOff bool
 
 	fpParams       map[int64]asm.FrameSlot
+	fpFrameBytes   int64
 	fpParamAlloca  map[int64]string
 	fpResults      []asm.FrameSlot
 	fpResAllocaOff map[int64]string
@@ -185,19 +186,35 @@ func (c *armCtx) emitEntryAllocasAndArgInit() error {
 	fmt.Fprintf(c.b, "  %s = alloca i1\n", c.flagsVSlot)
 	fmt.Fprintf(c.b, "  store i1 false, ptr %s\n", c.flagsVSlot)
 
+	for _, block := range c.blocks {
+		n, err := c.sig.Frame.AddressedSize(block.instrs, 4)
+		if err != nil {
+			return err
+		}
+		if n != 0 {
+			c.fpFrameBytes = n
+		}
+	}
+	if c.fpFrameBytes != 0 {
+		fmt.Fprintf(c.b, "  %%fp_frame = alloca i8, i32 %d, align 8\n", c.fpFrameBytes)
+	}
 	for _, p := range c.sig.Frame.Params {
 		if p.Index < 0 || p.Index >= len(c.sig.Args) {
 			return fmt.Errorf("arm: FP param slot +%d(FP) invalid arg index %d", p.Offset, p.Index)
 		}
 		value := fmt.Sprintf("%%arg%d", p.Index)
-		if p.Field >= 0 {
+		if path := p.ExtractIndices(); path != "" {
 			extracted := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = extractvalue %s %s, %d\n", extracted, c.sig.Args[p.Index], value, p.Field)
+			fmt.Fprintf(c.b, "  %%%s = extractvalue %s %s, %s\n", extracted, c.sig.Args[p.Index], value, path)
 			value = "%" + extracted
 		}
 		name := fmt.Sprintf("%%fp_arg_%d", p.Offset)
 		c.fpParamAlloca[p.Offset] = name
-		fmt.Fprintf(c.b, "  %s = alloca %s\n", name, p.Type)
+		if c.fpFrameBytes != 0 {
+			fmt.Fprintf(c.b, "  %s = getelementptr i8, ptr %%fp_frame, i32 %d\n", name, p.Offset)
+		} else {
+			fmt.Fprintf(c.b, "  %s = alloca %s\n", name, p.Type)
+		}
 		fmt.Fprintf(c.b, "  store %s %s, ptr %s\n", p.Type, value, name)
 	}
 
@@ -205,7 +222,13 @@ func (c *armCtx) emitEntryAllocasAndArgInit() error {
 		name := fmt.Sprintf("%%fp_ret_%d", r.Index)
 		c.fpResAllocaIdx[r.Index] = name
 		c.fpResAllocaOff[r.Offset] = name
-		fmt.Fprintf(c.b, "  %s = alloca %s\n", name, r.Type)
+		if c.fpFrameBytes != 0 {
+			// Indirect writes based on a parameter can also reach this result.
+			c.fpResAddrTaken[r.Index] = true
+			fmt.Fprintf(c.b, "  %s = getelementptr i8, ptr %%fp_frame, i32 %d\n", name, r.Offset)
+		} else {
+			fmt.Fprintf(c.b, "  %s = alloca %s\n", name, r.Type)
+		}
 		fmt.Fprintf(c.b, "  store %s %s, ptr %s\n", r.Type, asm.LLVMZeroValue(r.Type), name)
 	}
 

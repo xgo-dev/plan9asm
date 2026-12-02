@@ -511,8 +511,12 @@ func (c *arm64Ctx) sveEvalMemPtr(op asm.Operand, baseScaleBytes int64) (sveMemEv
 			if m, ok := sveParseVLMult(prefix); ok {
 				hasVL = true
 				vlMult = m
-			} else if k, e := strconv.ParseInt(prefix, 10, 64); e == nil {
-				off = k
+			} else if prefix != "" {
+				n, ok := asm.ParseImmExpr(prefix)
+				off = int64(n)
+				if !ok {
+					return sveMemEval{}, fmt.Errorf("%w: unresolved SVE displacement %q", asm.ErrProbeNeedsContext, prefix)
+				}
 			}
 		}
 		base, err := c.sveEvalRegName(regName)

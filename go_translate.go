@@ -121,9 +121,6 @@ func TranslateGoModule(pkg GoPackage, src []byte, opt GoModuleOptions) (*GoModul
 			return nil, fmt.Errorf("%s: parse %s: %w", pkgPath, asmName, err)
 		}
 	}
-	if err := validatePreprocessedResolvedImmediates(file); err != nil {
-		return nil, fmt.Errorf("%s: parse %s: %w", pkgPath, asmName, err)
-	}
 	file.SourceGoVersion = opt.SourceGoVersion
 	if opt.KeepFunc != nil {
 		keep := make([]Func, 0, len(file.Funcs))
@@ -134,6 +131,10 @@ func TranslateGoModule(pkg GoPackage, src []byte, opt GoModuleOptions) (*GoModul
 			}
 		}
 		file.Funcs = keep
+	}
+
+	if err := validatePreprocessedResolvedImmediates(file); err != nil {
+		return nil, fmt.Errorf("%s: parse %s: %w", pkgPath, asmName, err)
 	}
 
 	sigs, err := goSigsForAsmFile(pkg, file, resolve, opt.GOARCH, opt.Sizes, opt.FrameSizes, opt.ManualSig)
@@ -976,7 +977,7 @@ func validatePreprocessedResolvedImmediates(file *File) error {
 					return fmt.Errorf("%s: %w: unbound negative FP offset %d in %s", fn.Sym, ErrProbeNeedsContext, arg.FPOffset, arg.String())
 				}
 				if arg.Kind == OpMem {
-					if arg.Mem.OffRaw != "" && !(file.Arch == ArchARM64 && asm.IsSVEVLOffset(arg.Mem.OffRaw)) {
+					if arg.Mem.OffRaw != "" && !(file.Arch == ArchARM64 && asm.UsesSVEVLAddress(ins.Op) && asm.IsSVEVLOffset(arg.Mem.OffRaw)) {
 						return fmt.Errorf("%s: unresolved symbolic memory offset %q", fn.Sym, arg.Mem.OffRaw)
 					}
 					if arg.Mem.Sym != "" && hasUnresolvedSBOffset(arg.Mem.Sym) {
@@ -990,7 +991,7 @@ func validatePreprocessedResolvedImmediates(file *File) error {
 							return fmt.Errorf("%s: unresolved symbolic immediate %q", fn.Sym, s)
 						}
 						if mem, ok := asm.ParseMem(strings.TrimSpace(strings.TrimPrefix(s, "$"))); ok && mem.OffRaw != "" {
-							if !(file.Arch == ArchARM64 && asm.IsSVEVLOffset(mem.OffRaw)) {
+							if !(file.Arch == ArchARM64 && asm.UsesSVEVLAddress(ins.Op) && asm.IsSVEVLOffset(mem.OffRaw)) {
 								return fmt.Errorf("%s: unresolved symbolic memory offset %q", fn.Sym, mem.OffRaw)
 							}
 						}

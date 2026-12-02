@@ -250,7 +250,7 @@ jobs:
       - name: Cross transpile, compile, link, and run
         env:
           PLAN9ASM_CROSS_EXEC: '1'
-        run: go test . -run '^(TestCrossLinuxRuntimeMatrix|TestCrossArch386RegisterSaveWords|TestCrossArch386LegacyTrapsAndARPL|TestCrossArchX86NativeSelectors|TestCrossArchX86NativeStateReads|TestCrossArchX86PrivateFXSpill|TestCrossArchX86PrivateXSAVEProof|TestCrossArchX86IndexedSBExprGoNativeDiff|TestCrossArchX86R37FPAndDataGoNativeDiff|TestCrossArchARMv7PredicatedLoads|TestARM64Conformance|TestARM64NEONGoAssemblerDifferential)$' -count=1 -v
+        run: go test . -run '^(TestCrossLinuxRuntimeMatrix|TestCrossArch386RegisterSaveWords|TestCrossArch386LegacyTrapsAndARPL|TestCrossArchX86NativeSelectors|TestCrossArchX86NativeStateReads|TestCrossArchX86PrivateFXSpill|TestCrossArchX86PrivateXSAVEProof|TestCrossArchX86IndexedSBExprGoNativeDiff|TestCrossArchX86R37FPAndDataGoNativeDiff|TestCrossArchARMv7PredicatedLoads|TestCrossArchARMv7FrameGoNativeDiff|TestARM64Conformance|TestARM64NEONGoAssemblerDifferential)$' -count=1 -v
 
       - name: Compare XSAVE with AVX disabled in XCR0
         env:

@@ -327,8 +327,17 @@ func ParseSVEVLMult(s string) (int64, bool) {
 	if multiplier == "" || multiplier[0] < '0' || multiplier[0] > '9' {
 		return 0, false
 	}
-	n, err := strconv.ParseInt(sign+multiplier, 10, 64)
-	return n, err == nil
+	n, err := strconv.ParseUint(multiplier, 0, 64)
+	if sign == "-" {
+		return -int64(n), err == nil
+	}
+	return int64(n), err == nil
+}
+
+// UsesSVEVLAddress identifies the scalable memory instruction families.
+func UsesSVEVLAddress(op Op) bool {
+	name := string(op)
+	return strings.HasPrefix(name, "ZLD") || strings.HasPrefix(name, "ZST") || strings.HasPrefix(name, "ZPRF") || strings.HasPrefix(name, "PPRF") || name == "PLDR" || name == "PSTR"
 }
 
 // IsSVEVLOffset reports whether s is a valid ARM64 SVE VL-scaled offset.

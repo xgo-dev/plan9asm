@@ -464,14 +464,12 @@ func (c *armCtx) evalFPAddr32(op asm.Operand) (string, error) {
 		fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %s to i32\n", t, slot)
 		return "%" + t, nil
 	}
-	if op.FPName == "argframe" || op.FPOffset < 0 {
-		// Dynamic reflect/callback stubs use $argframe(FP) and low-level
-		// runtime vDSO helpers use caller-SP negative FP addresses such as
-		// $sp-4(FP) without a statically declared argument frame. An ordinary
-		// LLVM function signature cannot recover that caller-owned address.
-		// Keep corpus/object lowering permissive, as the ARM64 lowering does,
-		// while TranslateGoModule explicitly rejects negative FP offsets.
-		return "0", nil
+	if op.FPOffset >= 0 && op.FPOffset < c.fpFrameBytes {
+		t := c.newTmp()
+		fmt.Fprintf(c.b, "  %%%s = getelementptr i8, ptr %%fp_frame, i32 %d\n", t, op.FPOffset)
+		v := c.newTmp()
+		fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %%%s to i32\n", v, t)
+		return "%" + v, nil
 	}
-	return "", fmt.Errorf("arm: unsupported FP addr slot: %s", op.String())
+	return "", fmt.Errorf("%w: arm: unbound FP address %s", asm.ErrProbeNeedsContext, op.String())
 }

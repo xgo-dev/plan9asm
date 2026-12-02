@@ -1717,7 +1717,7 @@ func TestARM64EvalCoverage(t *testing.T) {
 			t.Fatalf("eval64(%s) = (%q, %v)", op.String(), got, err)
 		}
 	}
-	if got, err := c.eval64(asm.Operand{Kind: asm.OpFPAddr, FPOffset: 88}, false); err != nil || got != "0" {
+	if got, err := c.eval64(asm.Operand{Kind: asm.OpFPAddr, FPOffset: 88}, false); err == nil {
 		t.Fatalf("eval64(missing fpaddr) = (%q, %v)", got, err)
 	}
 	if _, err := c.eval64(asm.Operand{Kind: asm.OpRegShift, Reg: "R1", ShiftOp: asm.ShiftRotate, ShiftReg: "R2"}, false); err == nil {

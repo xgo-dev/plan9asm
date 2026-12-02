@@ -366,3 +366,27 @@ JMP external_symbol(SB)
 		t.Fatalf("undeclared trampoline must not receive a guessed void signature: %v", err)
 	}
 }
+
+func TestGoModuleValidatesOnlyKeptFrames(t *testing.T) {
+	pkg := mustGoPackage(t, "test/pkg", "package testpkg\nfunc F(a uint64) uint64\nfunc Other()\n")
+	for _, body := range []string{"MOVD caller-8(FP), R1", "MOVD MISSING(R2), R1"} {
+		for _, expanded := range []bool{false, true} {
+			src := []byte("TEXT ·F(SB),4,$0-16\nMOVD a(FP),R1\nMOVD R1,ret+8(FP)\nRET\nTEXT ·Other(SB),4,$0-0\n" + body + "\nRET\n")
+			opt := GoModuleOptions{GOARCH: "arm64", GOOS: "linux", TargetTriple: "aarch64-unknown-linux-gnu", ResolveSym: testResolveSym("test/pkg"), SourcePreprocessed: expanded}
+			if tr, err := TranslateGoModule(pkg, src, opt); err == nil {
+				tr.Module.Dispose()
+				t.Fatalf("accepted %s (expanded=%v)", body, expanded)
+			}
+			opt.KeepFunc = func(raw, resolved string) bool { return resolved == "test/pkg.F" }
+			tr, err := TranslateGoModule(pkg, src, opt)
+			if err != nil {
+				t.Fatalf("filtered %s (expanded=%v): %v", body, expanded, err)
+			}
+			ir := tr.Module.String()
+			tr.Module.Dispose()
+			if strings.Contains(ir, "Other") || !strings.Contains(ir, "test/pkg.F") {
+				t.Fatalf("filtered module = %s", ir)
+			}
+		}
+	}
+}

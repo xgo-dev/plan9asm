@@ -139,9 +139,11 @@ func runTranspile(args []string) error {
 		outFile  string
 		goos     string
 		goarch   string
+		external string
 		metaFile string
 		annotate bool
 	)
+	fs.StringVar(&external, "external", "", "external LLVM declarations for native targets ([GOOS/]GOARCH:name or name, comma-separated)")
 	fs.BoolVar(&annotate, "annotate", true, "emit source asm lines as IR comments")
 	fs.StringVar(&inFile, "i", "", "Plan9 asm .s file path")
 	fs.StringVar(&outFile, "o", "", "output .ll file path")
@@ -177,16 +179,16 @@ func runTranspile(args []string) error {
 		if len(patList) == 0 || strings.TrimSpace(outDir) == "" {
 			return fmt.Errorf("package mode requires both patterns and -dir")
 		}
-		return transpilePackageMode(patList, outDir, goos, goarch, annotate, metaFile)
+		return transpilePackageMode(patList, outDir, goos, goarch, annotate, metaFile, splitCSV(external)...)
 	}
 
 	if strings.TrimSpace(inFile) == "" || strings.TrimSpace(outFile) == "" {
 		return fmt.Errorf("single-file mode requires both -i and -o")
 	}
-	return transpileSingleFileMode(inFile, outFile, goos, goarch, annotate, metaFile)
+	return transpileSingleFileMode(inFile, outFile, goos, goarch, annotate, metaFile, splitCSV(external)...)
 }
 
-func transpilePackageMode(patterns []string, outDir, goos, goarch string, annotate bool, metaFile string) error {
+func transpilePackageMode(patterns []string, outDir, goos, goarch string, annotate bool, metaFile string, external ...string) error {
 	pkgs, err := listPackagesForPatterns(patterns, goos, goarch)
 	if err != nil {
 		return err
@@ -230,7 +232,7 @@ func transpilePackageMode(patterns []string, outDir, goos, goarch string, annota
 		}
 
 		for _, sfile := range sfiles {
-			tr, err := translateAsmForPackage(pkg, sfile, goos, goarch, annotate)
+			tr, err := translateAsmForPackage(pkg, sfile, goos, goarch, annotate, external...)
 			if err != nil {
 				return fmt.Errorf("transpile %s: %w", sfile, err)
 			}
@@ -286,7 +288,7 @@ func transpilePackageMode(patterns []string, outDir, goos, goarch string, annota
 	return nil
 }
 
-func transpileSingleFileMode(inFile, outFile, goos, goarch string, annotate bool, metaFile string) error {
+func transpileSingleFileMode(inFile, outFile, goos, goarch string, annotate bool, metaFile string, external ...string) error {
 	asmPath, err := resolvePath(inFile)
 	if err != nil {
 		return err
@@ -300,7 +302,7 @@ func transpileSingleFileMode(inFile, outFile, goos, goarch string, annotate bool
 		return err
 	}
 
-	tr, err := translateAsmForPackage(pkg, asmPath, goos, goarch, annotate)
+	tr, err := translateAsmForPackage(pkg, asmPath, goos, goarch, annotate, external...)
 	if err != nil {
 		return err
 	}
@@ -346,8 +348,8 @@ func asmPackage(pkg *packages.Package) plan9asm.GoPackage {
 	}
 }
 
-func translateAsmForPackage(pkg *packages.Package, path, goos, goarch string, annotate bool) (translation, error) {
-	mod, funcs, err := asmfile.TranslatePackageFile(asmPackage(pkg), pkg.TypesSizes, path, goos, goarch, targetTriple(goos, goarch), annotate)
+func translateAsmForPackage(pkg *packages.Package, path, goos, goarch string, annotate bool, external ...string) (translation, error) {
+	mod, funcs, err := asmfile.TranslatePackageFile(asmPackage(pkg), pkg.TypesSizes, path, goos, goarch, targetTriple(goos, goarch), annotate, external...)
 	if err != nil {
 		return translation{}, err
 	}

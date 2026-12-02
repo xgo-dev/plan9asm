@@ -81,9 +81,10 @@ type matrixReport struct {
 }
 
 type compileConfig struct {
-	Enabled bool
-	LLC     string
-	KeepObj bool
+	External []string
+	Enabled  bool
+	LLC      string
+	KeepObj  bool
 }
 
 func main() {
@@ -102,6 +103,7 @@ func main() {
 		compile    = flag.Bool("compile", false, "compile generated .ll to .o via llc")
 		llcPath    = flag.String("llc", "", "path to llc executable (auto-detect when empty)")
 		keepObj    = flag.Bool("keep-obj", false, "keep generated .o files when -compile is set")
+		external   = flag.String("external", "", "external LLVM declarations for native targets ([GOOS/]GOARCH:name or name, comma-separated)")
 		strictLoad = flag.Bool("strict-load", false, "fail when go/packages reports any package loading error")
 		reportOut  = flag.String("report", "", "optional report json path")
 		repoRoot   = flag.String("repo-root", "../..", "repo root for extracting supported instruction set")
@@ -122,6 +124,7 @@ func main() {
 		fatalf("%v", err)
 	}
 
+	ccfg.External = splitCSV(*external)
 	baseOut := *outDir
 	if baseOut == "" {
 		if len(specs) == 1 {
@@ -405,7 +408,7 @@ func runOneTarget(spec targetSpec, pats []string, modulePath, outDir string, ann
 }
 
 func compileOne(pkg *packages.Package, goos, goarch, triple string, t asmTask, annotate bool, ccfg compileConfig) error {
-	mod, _, err := asmfile.TranslatePackageFile(asmPackage(pkg), pkg.TypesSizes, t.AsmFile, goos, goarch, triple, annotate)
+	mod, _, err := asmfile.TranslatePackageFile(asmPackage(pkg), pkg.TypesSizes, t.AsmFile, goos, goarch, triple, annotate, ccfg.External...)
 	if err != nil {
 		return err
 	}

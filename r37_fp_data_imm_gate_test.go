@@ -444,6 +444,9 @@ func buildR37Sources(goarch string) (goDecls string, asmSrc string, fpFns []stri
 	case "amd64":
 		movOp = "MOVQ"
 		reg = "AX"
+	case "arm":
+		wordType, movOp, reg = "uint32", "MOVW", "R1"
+		w, frame2, frame1 = 4, "$0-12", "$0-8"
 	case "386":
 		wordType = "uint32"
 		movOp = "MOVL"
@@ -461,6 +464,7 @@ func buildR37Sources(goarch string) (goDecls string, asmSrc string, fpFns []stri
 		{"FP_explicit_a0", "a+0(FP)"},
 		{"FP_minus0_a", "a-0(FP)"},
 		{"FP_unicode_a", "甲(FP)"},
+		{"FP_unicode_slash_b", fmt.Sprintf("甲∕乙+%d(FP)", w)},
 		{"FP_compound", fmt.Sprintf("b+%d+0(FP)", w)},
 		{"FP_group", fmt.Sprintf("b+(%d+0)(FP)", w)},
 		{"FP_normal", fmt.Sprintf("b+%d(FP)", w)},
@@ -502,6 +506,27 @@ func buildR37Sources(goarch string) (goDecls string, asmSrc string, fpFns []stri
 		fmt.Fprintf(&asmBuf, "\t%s %s, ret+%d(FP)\n", movOp, reg, w)
 		asmBuf.WriteString("\tRET\n\n")
 	}
+	// Compare addresses within one frame and observe writes through aliases.
+	addFrameCase := func(name, frame, body string) {
+		fpFns = append(fpFns, name)
+		fmt.Fprintf(&goBuf, "func %s(a,b %s) %s\n", name, wordType, wordType)
+		fmt.Fprintf(&asmBuf, "TEXT ·%s(SB),4,%s\n%s\nRET\n", name, frame, body)
+	}
+	if goarch == "arm64" {
+		addFrameCase("FP_distance", frame2, "MOVD $a(FP),R2\nMOVD $b+8(FP),R3\nSUB R2,R3,R1\nMOVD R1,ret+16(FP)")
+		addFrameCase("FP_aliaswrite", frame2, "MOVD $a(FP),R2\nMOVD $42,R3\nMOVD R3,(R2)\nMOVD a(FP),R1\nMOVD R1,ret+16(FP)")
+		addFrameCase("FP_indirect_result", frame2, "MOVD $a(FP),R2\nMOVD $42,R3\nMOVD R3,16(R2)")
+		addFrameCase("ScalarVL", frame2, "MOVD $·d_both(SB),R3\nMOVBU (VL*1)(R3),R1\nMOVD R1,ret+16(FP)")
+	} else if goarch == "arm" {
+		addFrameCase("FP_indirect_result", frame2, "MOVW $a(FP),R2\nMOVW $42,R3\nMOVW R3,8(R2)")
+		addFrameCase("FP_distance", frame2, "MOVW $a(FP),R2\nMOVW $b+4(FP),R3\nSUB R2,R3,R1\nMOVW R1,ret+8(FP)")
+		addFrameCase("FP_aliaswrite", frame2, "MOVW $a(FP),R2\nMOVW $42,R3\nMOVW R3,(R2)\nMOVW a(FP),R1\nMOVW R1,ret+8(FP)")
+	} else {
+		sfx := strings.TrimPrefix(movOp, "MOV")
+		addFrameCase("FP_distance", frame2, fmt.Sprintf("LEA%s a(FP),AX\nLEA%s b+%d(FP),BX\nSUB%s AX,BX\n%s BX,ret+%d(FP)", sfx, sfx, w, sfx, movOp, 2*w))
+		addFrameCase("FP_indirect_result", frame2, fmt.Sprintf("LEA%s a(FP),AX\n%s $42,%d(AX)", sfx, movOp, 2*w))
+		addFrameCase("SP_local", fmt.Sprintf("$32-%d", 3*w), fmt.Sprintf("%s $11,24(SP)\n%s $37,local-8(SP)\n%s 24(SP),AX\n%s AX,ret+%d(FP)", movOp, movOp, movOp, movOp, 2*w))
+	}
 	return goBuf.String(), asmBuf.String(), fpFns, dataFns
 }
 
@@ -531,6 +556,20 @@ var r37ARM64Cfg = r37ArchCfg{
 	register uint64_t x8 __asm__("x8") = 64;
 	__asm__ volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x8) : "memory");
 }`,
+}
+
+func TestCrossArchARMv7FrameGoNativeDiff(t *testing.T) {
+	runR37FPAndDataGoNativeDiff(t, r37ArchCfg{
+		goarch: "arm", triple: "armv7-unknown-linux-gnueabihf", emuEnv: "PLAN9ASM_TEST_ARM_QEMU", emulator: "qemu-arm",
+		wordType: "uint32", wordSize: 4,
+		entryAsm: ".syntax unified\n.text\n.global _start\n_start: bl main\nmov r7,#1\nsvc #0\n",
+		writeFn: `static void write_all(const void *buf, uint32_t n) {
+    register uint32_t fd __asm__("r0") = 1;
+    register const void *p __asm__("r1") = buf;
+    register uint32_t size __asm__("r2") = n;
+    __asm__ volatile("push {r7,lr}\nmov r7,#4\nsvc #0\npop {r7,lr}" : "+r"(fd) : "r"(p),"r"(size) : "memory");
+}`,
+	})
 }
 
 var r37X86Cfgs = []r37ArchCfg{

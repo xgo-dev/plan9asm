@@ -76,6 +76,15 @@ PLAN9ASM_CROSS_EXEC=1 go test . -run '^TestCrossLinuxRuntimeMatrix$' -count=1 -v
 
 ## `cmd/plan9asmll` usage
 
+The native-target CLIs report caller-frame accesses that require the original
+Go stack. A mixed build can pass `-external=amd64:runtime.debugCallV2`
+to keep an external declaration for that function. Each comma-separated name
+can be qualified by GOARCH or GOOS/GOARCH. Linking a call requires a provider
+matching the LLVM declaration and its calling convention. The stdlib object
+gate reports declaration-only modules separately and verifies the corresponding
+native assembly definitions in the target Go archives.
+
+
 Show flags:
 
 ```bash

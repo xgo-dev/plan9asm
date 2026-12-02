@@ -553,8 +553,15 @@ func (c *amd64Ctx) emitEntryAllocas() error {
 	// subsequent PUSHQ can round-trip through the virtual stack.
 	fmt.Fprintf(c.b, "  store i64 1, ptr %s\n", c.vspSlot)
 
-	if c.goarch == "386" {
-		if err := c.emit386ClassicFrame(); err != nil {
+	addressed := c.takesFPAddress()
+	if c.goarch == "386" || addressed {
+		if addressed {
+			// An address based on any frame slot can reach a later result slot.
+			for _, slot := range c.fpResults {
+				c.fpResAddrTaken[slot.Index] = true
+			}
+		}
+		if err := c.emitClassicFrame(); err != nil {
 			return err
 		}
 	} else {
@@ -689,8 +696,33 @@ func (c *amd64Ctx) classicFramePtr(off int64) string {
 	return "%" + t
 }
 
-func (c *amd64Ctx) emit386ClassicFrame() error {
-	minOff, maxOff, used := c.classicFrameRange()
+func (c *amd64Ctx) takesFPAddress() bool {
+	for _, block := range c.blocks {
+		for _, ins := range block.instrs {
+			for i, arg := range ins.Args {
+				if arg.Kind == asm.OpFPAddr || (arg.Kind == asm.OpFP && i == 0 && (ins.Op == "LEAQ" || ins.Op == "LEAL")) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (c *amd64Ctx) emitClassicFrame() error {
+	var minOff, maxOff int64
+	var used bool
+	if c.goarch == "386" {
+		minOff, maxOff, used = c.classicFrameRange()
+	} else {
+		var err error
+		minOff = 0
+		maxOff, err = c.sig.Frame.StorageSize(8)
+		if err != nil {
+			return err
+		}
+		used = maxOff > 0
+	}
 	if !used {
 		return nil
 	}
@@ -1447,18 +1479,9 @@ func (c *amd64Ctx) markFPResultWritten(off int64) {
 }
 
 func (c *amd64Ctx) extractFrameSlotArg(aggTy asm.LLVMType, arg string, slot asm.FrameSlot) string {
-	if len(slot.Fields) > 0 {
-		parts := make([]string, len(slot.Fields))
-		for i, f := range slot.Fields {
-			parts[i] = strconv.Itoa(f)
-		}
+	if path := slot.ExtractIndices(); path != "" {
 		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = extractvalue %s %s, %s\n", t, aggTy, arg, strings.Join(parts, ", "))
-		return "%" + t
-	}
-	if slot.Field >= 0 {
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = extractvalue %s %s, %d\n", t, aggTy, arg, slot.Field)
+		fmt.Fprintf(c.b, "  %%%s = extractvalue %s %s, %s\n", t, aggTy, arg, path)
 		return "%" + t
 	}
 	return arg

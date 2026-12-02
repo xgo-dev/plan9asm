@@ -51,6 +51,7 @@ type arm64Ctx struct {
 
 	curPreInc bool
 
+	fpFrameBytes   int64                   // nonzero when FP addresses share a contiguous frame
 	fpParams       map[int64]asm.FrameSlot // off(FP) -> slot
 	fpResults      []asm.FrameSlot         // result slots (Index is result index)
 	fpResAllocaOff map[int64]string        // off(FP) -> alloca
@@ -398,13 +399,47 @@ func (c *arm64Ctx) emitEntryAllocasAndArgInit() error {
 	fmt.Fprintf(c.b, "  %s = alloca i1\n", c.flagsVSlot)
 	fmt.Fprintf(c.b, "  store i1 false, ptr %s\n", c.flagsVSlot)
 
+	// When an FP slot address is observable, allocated offsets must match Go,
+	// including padding between arguments and results.
+	for _, block := range c.blocks {
+		n, err := c.sig.Frame.AddressedSize(block.instrs, 8)
+		if err != nil {
+			return err
+		}
+		if n != 0 {
+			c.fpFrameBytes = n
+		}
+	}
+	if c.fpFrameBytes != 0 {
+		fmt.Fprintf(c.b, "  %%fp_frame = alloca i8, i64 %d, align 16\n", c.fpFrameBytes)
+		for _, s := range c.sig.Frame.Params {
+			if s.Index < 0 || s.Index >= len(c.sig.Args) {
+				return fmt.Errorf("arm64: invalid FP parameter index %d", s.Index)
+			}
+			value := fmt.Sprintf("%%arg%d", s.Index)
+			if path := s.ExtractIndices(); path != "" {
+				t := c.newTmp()
+				fmt.Fprintf(c.b, "  %%%s = extractvalue %s %s, %s\n", t, c.sig.Args[s.Index], value, path)
+				value = "%" + t
+			}
+			ptr := c.framePtr(s.Offset)
+			fmt.Fprintf(c.b, "  store %s %s, ptr %s, align 1\n", s.Type, value, ptr)
+		}
+	}
+
 	// Frame result slots: allocate addressable storage so patterns like
 	// `$ret+off(FP)` and `MOVD x, ret+off(FP)` can work.
 	for _, r := range c.fpResults {
 		name := fmt.Sprintf("%%fp_ret_%d", r.Index)
 		c.fpResAllocaIdx[r.Index] = name
 		c.fpResAllocaOff[r.Offset] = name
-		fmt.Fprintf(c.b, "  %s = alloca %s\n", name, r.Type)
+		if c.fpFrameBytes != 0 {
+			// Indirect writes based on a parameter can also reach this result.
+			c.fpResAddrTaken[r.Index] = true
+			fmt.Fprintf(c.b, "  %s = getelementptr i8, ptr %%fp_frame, i64 %d\n", name, r.Offset)
+		} else {
+			fmt.Fprintf(c.b, "  %s = alloca %s\n", name, r.Type)
+		}
 		fmt.Fprintf(c.b, "  store %s %s, ptr %s\n", r.Type, asm.LLVMZeroValue(r.Type), name)
 	}
 

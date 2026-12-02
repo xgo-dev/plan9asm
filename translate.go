@@ -35,7 +35,7 @@ func translateIRText(file *File, opt Options) (string, error) {
 	if !opt.X87Mode.Valid() {
 		return "", fmt.Errorf("invalid x87 mode %d", opt.X87Mode)
 	}
-	if len(file.Funcs) == 0 && len(file.Data) == 0 && len(file.Globl) == 0 {
+	if len(file.Funcs) == 0 && len(file.Data) == 0 && len(file.Globl) == 0 && len(opt.Sigs) == 0 {
 		return "", fmt.Errorf("empty file")
 	}
 
@@ -232,7 +232,7 @@ func validateResolvedImmediates(arch Arch, fn Func) error {
 				if arch == ArchWASM {
 					return fmt.Errorf("unresolved wasm memory offset %q", arg.Mem.OffRaw)
 				}
-				if !(arch == ArchARM64 && asm.IsSVEVLOffset(arg.Mem.OffRaw)) {
+				if !(arch == ArchARM64 && asm.UsesSVEVLAddress(ins.Op) && asm.IsSVEVLOffset(arg.Mem.OffRaw)) {
 					return fmt.Errorf("unresolved memory offset %q", arg.Mem.OffRaw)
 				}
 			}

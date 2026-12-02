@@ -392,10 +392,15 @@ func (c *arm64Ctx) evalFPValue64(op asm.Operand) (string, error) {
 	arg := fmt.Sprintf("%%arg%d", idx)
 
 	ty := slot.Type
-	if slot.Field >= 0 {
+	if c.fpFrameBytes != 0 {
+		ptr := c.framePtr(op.FPOffset)
+		t := c.newTmp()
+		fmt.Fprintf(c.b, "  %%%s = load %s, ptr %s, align 1\n", t, ty, ptr)
+		arg = "%" + t
+	} else if path := slot.ExtractIndices(); path != "" {
 		aggTy := c.sig.Args[idx]
 		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = extractvalue %s %s, %d\n", t, aggTy, arg, slot.Field)
+		fmt.Fprintf(c.b, "  %%%s = extractvalue %s %s, %s\n", t, aggTy, arg, path)
 		arg = "%" + t
 	}
 
@@ -425,10 +430,19 @@ func (c *arm64Ctx) evalFPValue64(op asm.Operand) (string, error) {
 	}
 }
 
+func (c *arm64Ctx) framePtr(off int64) string {
+	t := c.newTmp()
+	fmt.Fprintf(c.b, "  %%%s = getelementptr i8, ptr %%fp_frame, i64 %d\n", t, off)
+	return "%" + t
+}
+
 func (c *arm64Ctx) evalFPAddr64(op asm.Operand) (string, error) {
 	p, ok := c.fpResAllocaOff[op.FPOffset]
+	if !ok && op.FPOffset >= 0 && op.FPOffset < c.fpFrameBytes {
+		p, ok = c.framePtr(op.FPOffset), true
+	}
 	if !ok {
-		return "0", nil
+		return "", fmt.Errorf("%w: unbound arm64 FP address %s", asm.ErrProbeNeedsContext, op.String())
 	}
 	c.markFPResultAddrTaken(op.FPOffset)
 	t := c.newTmp()

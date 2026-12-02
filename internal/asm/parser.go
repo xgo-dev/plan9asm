@@ -656,11 +656,19 @@ func parseOperandsCSV(arch Arch, op Op, s string) ([]Operand, error) {
 			legacy = splitLegacyColonOperand(part)
 		}
 		for _, item := range legacy {
-			op, err := parseOperandForArch(arch, item)
+			arg, err := parseOperandForArch(arch, item)
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, op)
+			// cmd/asm records the multiplier in Offset. Scalar ARM64 opcodes
+			// consume that displacement in bytes; scalable memory ops interpret
+			// it using the runtime vector length.
+			if arch == ArchARM64 && arg.Kind == OpMem && !UsesSVEVLAddress(op) {
+				if n, ok := ParseSVEVLMult(arg.Mem.OffRaw); ok && strings.Contains(arg.Mem.OffRaw, "*") {
+					arg.Mem.Off, arg.Mem.OffRaw = n, ""
+				}
+			}
+			out = append(out, arg)
 		}
 	}
 	// Go 1.20 and 1.21 accepted SHA1C/M/P Vm, Rn, Vd and encoded Rn's

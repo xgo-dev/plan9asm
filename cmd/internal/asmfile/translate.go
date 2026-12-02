@@ -22,7 +22,7 @@ type FunctionInfo struct {
 	Ret      string   `json:"ret"`
 }
 
-func TranslatePackageFile(pkg plan9asm.GoPackage, sizes types.Sizes, asmPath, goos, goarch, triple string, annotate bool) (llvm.Module, []FunctionInfo, error) {
+func TranslatePackageFile(pkg plan9asm.GoPackage, sizes types.Sizes, asmPath, goos, goarch, triple string, annotate bool, external ...string) (llvm.Module, []FunctionInfo, error) {
 	src, err := os.ReadFile(asmPath)
 	if err != nil {
 		return llvm.Module{}, nil, err
@@ -41,7 +41,32 @@ func TranslatePackageFile(pkg plan9asm.GoPackage, sizes types.Sizes, asmPath, go
 	}
 
 	resolve := resolveSymFunc(pkg.Path)
+	imports := make(map[string]bool, len(external))
+	for _, entry := range external {
+		// Target qualification lets a multi-target build retain native Go
+		// bindings only on the architectures that actually use them.
+		target, name, qualified := strings.Cut(entry, ":")
+		if !qualified {
+			name = entry
+		} else if target != goarch && target != goos+"/"+goarch {
+			continue
+		}
+		imports[name] = true
+	}
+	keep := func(_ string, name string) bool {
+		if imports[name] {
+			fmt.Fprintf(os.Stderr, "%s: external function %s (native definition required)\n", asmPath, name)
+			return false
+		}
+		return true
+	}
+
 	if goarch == "wasm" {
+		for _, fn := range file.Funcs {
+			if imports[resolve(stripABISuffix(fn.Sym))] {
+				return llvm.Module{}, nil, fmt.Errorf("external native frame binding is unavailable for wasm function %s", fn.Sym)
+			}
+		}
 		wasmABI := plan9asm.WASMABIDirect
 		if goos == "js" || goos == "wasip1" {
 			wasmABI = plan9asm.WASMABIGo
@@ -85,6 +110,17 @@ func TranslatePackageFile(pkg plan9asm.GoPackage, sizes types.Sizes, asmPath, go
 	sigs, err := sigsForAsmFile(pkg, sizes, file, resolve, goarch)
 	if err != nil {
 		return llvm.Module{}, nil, err
+	}
+	// Declarative imports are opt-in. Keep their ABI in sigs so calls from
+	// retained bodies reference an external provider with the same signature.
+	if len(external) > 0 {
+		var selected []plan9asm.Func
+		for _, fn := range file.Funcs {
+			if keep(fn.Sym, resolve(stripABISuffix(fn.Sym))) {
+				selected = append(selected, fn)
+			}
+		}
+		file.Funcs = selected
 	}
 	mod, err := plan9asm.TranslateModule(file, plan9asm.Options{
 		TargetTriple:   triple,
@@ -216,9 +252,6 @@ func sigsForAsmFile(pkg plan9asm.GoPackage, sizes types.Sizes, file *plan9asm.Fi
 			fs = fallbackSigForAsmFunc(fn, resolved, goarch)
 		} else {
 			declaredSigs[resolved] = true
-			if pkg.Path == "runtime" {
-				fs = bindRuntimeNegativeFPReads(fn, fs, goarch)
-			}
 		}
 		sigs[resolved] = fs
 	}
@@ -359,7 +392,7 @@ func fallbackSigForAsmFunc(fn plan9asm.Func, resolved, goarch string) plan9asm.F
 	for _, ins := range fn.Instrs {
 		op := strings.ToUpper(string(ins.Op))
 		for i, a := range ins.Args {
-			if a.Kind != plan9asm.OpFP {
+			if a.Kind != plan9asm.OpFP || a.FPOffset < 0 {
 				continue
 			}
 			if isLikelyResultSlot(op, i, len(ins.Args), a.FPName) {
@@ -411,48 +444,6 @@ func fallbackSigForAsmFunc(fn plan9asm.Func, resolved, goarch string) plan9asm.F
 			Results: results,
 		},
 	}
-}
-
-// bindRuntimeNegativeFPReads appends corpus-only parameter slots for low-level
-// runtime stubs (such as runtime.debugCallV2 reading caller frame metadata at
-// frameSize-24(FP) and retpc-8(FP)) that declare no Go parameters.
-func bindRuntimeNegativeFPReads(fn plan9asm.Func, sig plan9asm.FuncSig, goarch string) plan9asm.FuncSig {
-	existing := make(map[int64]bool, len(sig.Frame.Params))
-	for _, p := range sig.Frame.Params {
-		existing[p.Offset] = true
-	}
-	negOffs := map[int64]struct{}{}
-	for _, ins := range fn.Instrs {
-		op := strings.ToUpper(string(ins.Op))
-		for i, a := range ins.Args {
-			if a.Kind != plan9asm.OpFP || a.FPOffset >= 0 || existing[a.FPOffset] {
-				continue
-			}
-			if len(ins.Args) > 1 && i == len(ins.Args)-1 &&
-				(strings.HasPrefix(op, "MOV") || strings.HasPrefix(op, "VMOV") || strings.HasPrefix(op, "FMOV")) {
-				continue
-			}
-			negOffs[a.FPOffset] = struct{}{}
-		}
-	}
-	if len(negOffs) == 0 {
-		return sig
-	}
-	word := plan9asm.I64
-	if goarch == "386" || goarch == "arm" {
-		word = plan9asm.I32
-	}
-	for _, off := range sortOffsets(negOffs) {
-		idx := len(sig.Args)
-		sig.Args = append(sig.Args, word)
-		sig.Frame.Params = append(sig.Frame.Params, plan9asm.FrameSlot{
-			Offset: off,
-			Type:   word,
-			Index:  idx,
-			Field:  -1,
-		})
-	}
-	return sig
 }
 
 func isLikelyResultSlot(op string, argIndex int, argCount int, fpName string) bool {
