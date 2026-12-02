@@ -466,10 +466,6 @@ func inspectModulesWithAudit(ctx context.Context, client *http.Client, proxyURL 
 	return matched, failures, scanned
 }
 
-func inspectIndexedModule(ctx context.Context, client *http.Client, proxyURL string, module moduleVersion, maxZipSize int64) (candidate, []moduleVersion, error) {
-	return inspectIndexedModuleWithAudit(ctx, client, proxyURL, module, maxZipSize, nil)
-}
-
 func inspectIndexedModuleWithAudit(ctx context.Context, client *http.Client, proxyURL string, module moduleVersion, maxZipSize int64, auditor *auditCollector) (candidate, []moduleVersion, error) {
 	if module.Version == "" {
 		latestVersion, err := resolveLatest(ctx, client, proxyURL, module.Path)
@@ -536,10 +532,6 @@ func resolveLatest(ctx context.Context, client *http.Client, proxyURL, modulePat
 		return "", fmt.Errorf("decode @latest: %w", err)
 	}
 	return latest.Version, nil
-}
-
-func inspectModuleVersion(ctx context.Context, client *http.Client, proxyURL, modulePath, version string, maxZipSize int64) (candidate, error) {
-	return inspectModuleVersionWithAudit(ctx, client, proxyURL, modulePath, version, maxZipSize, nil)
 }
 
 type capturedAsmSource struct {
@@ -700,27 +692,6 @@ func inspectModuleZipReaderWithCallback(reader io.ReaderAt, size int64, onAsm fu
 	sort.Strings(files)
 	sort.Strings(arches)
 	return files, arches, nil
-}
-
-func zipAssemblyFileHasContent(file *zip.File) (bool, error) {
-	if file.UncompressedSize64 > maxAsmProbeSize {
-		// Keep unusually large files in the candidate set so the corpus stage can
-		// validate them; discovery must not silently discard code it did not read.
-		return true, nil
-	}
-	r, err := file.Open()
-	if err != nil {
-		return false, err
-	}
-	defer r.Close()
-	data, err := io.ReadAll(io.LimitReader(r, maxAsmProbeSize+1))
-	if err != nil {
-		return false, err
-	}
-	if len(data) > maxAsmProbeSize {
-		return true, nil
-	}
-	return assemblySourceHasContent(data), nil
 }
 
 func assemblySourceHasContent(data []byte) bool {

@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/xgo-dev/plan9asm/testdata/conformance/arm64/extr"
 )
 
 func archExtr64(rm, rn uint64, sh uint) uint64 {
@@ -94,7 +96,7 @@ TEXT ·extrKernel(SB),NOSPLIT,$0-24
 	wantW17 := archExtr32(uint32(rm), uint32(rn), 17)
 	wantW0 := archExtr32(uint32(rm), uint32(rn), 0)
 
-	if nr35, nr0, nr1, nr63, nw17, nw0, hasNative := nativeARM64ExtrReference(rm, rn); hasNative {
+	if nr35, nr0, nr1, nr63, nw17, nw0, hasNative := extr.Reference(rm, rn); hasNative {
 		if nr35 != want35 || nr0 != want0 || nr1 != want1 || nr63 != want63 || nw17 != wantW17 || nw0 != wantW0 {
 			t.Fatalf("architectural formula mismatch vs native Go ARM64 asm: got=(%x,%x,%x,%x,%x,%x) native=(%x,%x,%x,%x,%x,%x)",
 				want35, want0, want1, want63, wantW17, wantW0, nr35, nr0, nr1, nr63, nw17, nw0)

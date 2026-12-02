@@ -1,6 +1,6 @@
 //go:build arm64
 
-package plan9asm
+package extr
 
 func nativeARM64Extr35(rm, rn uint64) uint64
 func nativeARM64Extr0(rm, rn uint64) uint64
@@ -9,7 +9,8 @@ func nativeARM64Extr63(rm, rn uint64) uint64
 func nativeARM64ExtrW17(rm, rn uint32) uint32
 func nativeARM64ExtrW0(rm, rn uint32) uint32
 
-func nativeARM64ExtrReference(rm, rn uint64) (r35, r0, r1, r63 uint64, w17, w0 uint32, hasNative bool) {
+// Reference evaluates the six EXTR cases with the native assembler on ARM64.
+func Reference(rm, rn uint64) (r35, r0, r1, r63 uint64, w17, w0 uint32, hasNative bool) {
 	return nativeARM64Extr35(rm, rn),
 		nativeARM64Extr0(rm, rn),
 		nativeARM64Extr1(rm, rn),

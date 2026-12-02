@@ -148,27 +148,6 @@ func (c *amd64Ctx) resolveMemPtr(op asm.Operand) (ptr string, ptrType string, er
 	}
 }
 
-func (c *amd64Ctx) resolveMemAddrI64(op asm.Operand) (string, error) {
-	switch op.Kind {
-	case asm.OpMem:
-		return c.addrFromMem(op.Mem)
-	case asm.OpSym:
-		s := strings.TrimSpace(op.Sym)
-		if strings.HasPrefix(s, "$") {
-			return "", fmt.Errorf("amd64: address literal %s is not a memory operand", op.Sym)
-		}
-		p, err := c.ptrFromSB(s)
-		if err != nil {
-			return "", err
-		}
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %s to i64\n", t, p)
-		return "%" + t, nil
-	default:
-		return "", fmt.Errorf("amd64: expected memory operand, got %s", op.String())
-	}
-}
-
 func (c *amd64Ctx) hasSPMem() bool {
 	for _, blk := range c.blocks {
 		for _, ins := range blk.instrs {
