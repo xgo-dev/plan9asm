@@ -43,6 +43,7 @@ func translateIRText(file *File, opt Options) (string, error) {
 	if resolve == nil {
 		resolve = func(s string) string { return s }
 	}
+	resolve = fileLocalDataResolver(file, resolve)
 	if !opt.WASMABI.Valid() {
 		return "", fmt.Errorf("invalid wasm ABI %d", opt.WASMABI)
 	}
@@ -387,6 +388,38 @@ func resolveDataSymbol(sym string, resolve func(string) string) string {
 	return resolve(sym)
 }
 
+func fileLocalDataResolver(file *File, resolve func(string) string) func(string) string {
+	names := make(map[string]string)
+	add := func(symbol string) {
+		base, local := strings.CutSuffix(symbol, "<>")
+		if !local {
+			return
+		}
+		name := resolveDataSymbol(symbol, resolve)
+		// Some consumers strip <> when resolving Go identifiers. A local table
+		// and a package global with the same spelling still need distinct IR names.
+		if name == resolveDataSymbol(base, resolve) {
+			name += "$localdata"
+		}
+		names[strings.TrimPrefix(symbol, "·")] = name
+	}
+	for _, g := range file.Globl {
+		add(g.Sym)
+	}
+	for _, d := range file.Data {
+		add(d.Sym)
+	}
+	if len(names) == 0 {
+		return resolve
+	}
+	return func(symbol string) string {
+		if name, ok := names[strings.TrimPrefix(symbol, "·")]; ok {
+			return name
+		}
+		return resolve(symbol)
+	}
+}
+
 // parseDataAddress keeps the assembler's constant addend separate from the
 // referenced symbol, including expressions produced by macro expansion.
 func parseDataAddress(addr string) (string, int64, error) {
@@ -404,6 +437,7 @@ type dataGlobalLayout struct {
 	readOnly    bool
 	duplicateOK bool
 	local       bool
+	fileLocal   bool
 	tlsOffset   bool
 	stmts       []DataStmt
 }
@@ -441,7 +475,7 @@ func dataGlobalLayouts(file *File, resolve func(string) string, goarch string) (
 		if g := byName[name]; g != nil {
 			return g
 		}
-		g := &dataGlobalLayout{name: name}
+		g := &dataGlobalLayout{name: name, fileLocal: strings.HasSuffix(sym, "<>")}
 		byName[name] = g
 		layouts = append(layouts, g)
 		return g
@@ -628,6 +662,7 @@ func (g *dataGlobalLayout) initialBytes() ([]byte, error) {
 }
 
 func emitDataGlobals(b *strings.Builder, file *File, resolve func(string) string) error {
+	resolve = fileLocalDataResolver(file, resolve)
 	layouts, err := dataGlobalLayouts(file, resolve, "")
 	if err != nil {
 		return err
@@ -686,11 +721,15 @@ func emitDataLayouts(b *strings.Builder, file *File, layouts []*dataGlobalLayout
 			pos = d.Off + relocWidth
 		}
 		fmt.Fprintf(b, "%s = ", asm.LLVMGlobal(g.name))
-		if g.duplicateOK {
-			b.WriteString("weak ")
-		}
-		if g.local {
-			b.WriteString("hidden ")
+		if g.fileLocal {
+			b.WriteString("internal ")
+		} else {
+			if g.duplicateOK {
+				b.WriteString("weak ")
+			}
+			if g.local {
+				b.WriteString("hidden ")
+			}
 		}
 		if g.tlsOffset {
 			b.WriteString("thread_local(localexec) ")

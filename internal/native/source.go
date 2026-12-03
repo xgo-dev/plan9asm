@@ -90,7 +90,11 @@ func TranslateNativeSource(src []byte, opts Options) (string, []Data, error) {
 			out.WriteString(".data\n")
 		}
 		label := strconv.Quote(e.globals[g.Sym])
-		fmt.Fprintf(&out, ".p2align 3\n.globl %s\n%s:\n", label, label)
+		out.WriteString(".p2align 3\n")
+		if !strings.HasSuffix(g.Sym, "<>") {
+			fmt.Fprintf(&out, ".globl %s\n", label)
+		}
+		fmt.Fprintf(&out, "%s:\n", label)
 		values, _ := e.dataValues(f, g)
 		pos := int64(0)
 		for _, d := range values {
@@ -294,10 +298,11 @@ func prepareNativeSource(src []byte, opts Options) (*asm.File, *nativeEmitter, [
 		}
 	}
 	var data []Data
-	for _, g := range f.Globl {
-		name := strings.TrimPrefix(g.Sym, "·")
-		if name == g.Sym || !nativeName.MatchString(name) {
-			return nil, nil, nil, fmt.Errorf("native GLOBL must name a package global: %s", g.Sym)
+	for i, g := range f.Globl {
+		qualified := strings.TrimPrefix(g.Sym, "·")
+		name, local := strings.CutSuffix(qualified, "<>")
+		if !nativeName.MatchString(name) || !local && qualified == g.Sym {
+			return nil, nil, nil, fmt.Errorf("native GLOBL must name a package global or a file-local symbol: %s", g.Sym)
 		}
 		if _, ok := e.globals[g.Sym]; ok {
 			return nil, nil, nil, fmt.Errorf("duplicate native GLOBL %s", g.Sym)
@@ -307,6 +312,14 @@ func prepareNativeSource(src []byte, opts Options) (*asm.File, *nativeEmitter, [
 		}
 		if _, err := nativeFlags(g.Flags, "RODATA", "NOPTR"); err != nil {
 			return nil, nil, nil, err
+		}
+		if local {
+			label := fmt.Sprintf("Lnative_data_%d", i)
+			if opts.GOOS == "linux" {
+				label = "." + label
+			}
+			e.globals[g.Sym] = label
+			continue
 		}
 		e.globals[g.Sym] = e.prefix() + pkgPath + "." + name
 		data = append(data, Data{Name: pkgPath + "." + name, Size: uint32(g.Size)})

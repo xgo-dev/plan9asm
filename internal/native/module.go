@@ -46,7 +46,7 @@ func TranslateNativeModule(ctx llvm.Context, src []byte, opts Options) (mod llvm
 		}
 		funcs[fn.Sym] = v
 	}
-	for _, g := range f.Globl {
+	for i, g := range f.Globl {
 		values, _ := e.dataValues(f, g)
 		var fields []llvm.Type
 		pos := int64(0)
@@ -64,7 +64,15 @@ func TranslateNativeModule(ctx llvm.Context, src []byte, opts Options) (mod llvm
 		if pos < g.Size {
 			fields = append(fields, llvm.ArrayType(ctx.Int8Type(), int(g.Size-pos)))
 		}
-		v := llvm.AddGlobal(mod, ctx.StructType(fields, true), opts.PackagePath+"."+strings.TrimPrefix(g.Sym, "·"))
+		name := opts.PackagePath + "." + strings.TrimPrefix(g.Sym, "·")
+		local := strings.HasSuffix(g.Sym, "<>")
+		if local {
+			name = fmt.Sprintf("__plan9_native_data_%d", i)
+		}
+		v := llvm.AddGlobal(mod, ctx.StructType(fields, true), name)
+		if local {
+			v.SetLinkage(llvm.InternalLinkage)
+		}
 		v.SetAlignment(8)
 		flags, _ := nativeFlags(g.Flags, "RODATA", "NOPTR")
 		v.SetGlobalConstant(flags["RODATA"])

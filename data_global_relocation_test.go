@@ -12,6 +12,32 @@ import (
 	"testing"
 )
 
+func TestDataGlobalsFileLocal(t *testing.T) {
+	file, err := Parse(ArchAMD64, `
+DATA ·table(SB)/8, $11
+GLOBL ·table(SB), RODATA|NOPTR, $8
+DATA table<>(SB)/8, $17
+GLOBL table<>(SB), RODATA|NOPTR, $8
+DATA ·entry(SB)/8, $table<>(SB)
+GLOBL ·entry(SB), NOPTR, $8
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ir, err := Translate(file, Options{Goarch: "amd64", ResolveSym: func(symbol string) string {
+		return strings.TrimPrefix(strings.TrimSuffix(symbol, "<>"), "·")
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	symbols := strings.ReplaceAll(ir, "\"", "")
+	for _, want := range []string{"@table = constant", "@table$localdata = internal constant", "ptrtoint (ptr @table$localdata to i64)"} {
+		if !strings.Contains(symbols, want) {
+			t.Errorf("missing %q in\n%s", want, ir)
+		}
+	}
+}
+
 func TestDataGlobalsRelocationsAndMutability(t *testing.T) {
 	// The source contains inline bytes, an unaligned pointer field with an
 	// addend, a forward definition, and an externally defined symbol.

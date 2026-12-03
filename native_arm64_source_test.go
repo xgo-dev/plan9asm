@@ -182,7 +182,7 @@ func TestNativeARM64RejectsUnsupportedSource(t *testing.T) {
 		{"empty", "", "no TEXT"},
 		{"invalid local name", "TEXT bad-name<>(SB), NOSPLIT, $0\nRET\n", "file-local"},
 		{"duplicate label", prefix + "here:\nRET\nhere:\nRET\n", "duplicate native label"},
-		{"invalid global name", prefix + "RET\nGLOBL p<>(SB), RODATA, $8\n", "package global"},
+		{"invalid global name", prefix + "RET\nGLOBL p(SB), RODATA, $8\n", "package global"},
 		{"duplicate global", prefix + "RET\nGLOBL ·p(SB), RODATA, $8\nGLOBL ·p(SB), RODATA, $8\n", "duplicate native GLOBL"},
 		{"empty global", prefix + "RET\nGLOBL ·p(SB), RODATA, $0\n", "GLOBL size"},
 		{"huge global", prefix + "RET\nGLOBL ·p(SB), RODATA, $67108865\n", "GLOBL size"},

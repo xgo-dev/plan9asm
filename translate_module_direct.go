@@ -41,6 +41,7 @@ func translateModuleDirect(file *File, opt Options) (llvm.Module, error) {
 	if resolve == nil {
 		resolve = func(s string) string { return s }
 	}
+	resolve = fileLocalDataResolver(file, resolve)
 
 	ctx := llvm.GlobalContext()
 	mod := ctx.NewModule("plan9asm")
@@ -580,10 +581,12 @@ func emitDataGlobalsModule(mod llvm.Module, file *File, resolve func(string) str
 		}
 		g := llvm.AddGlobal(mod, typ, layout.name)
 		g.SetInitializer(init)
-		if layout.duplicateOK {
+		if layout.fileLocal {
+			g.SetLinkage(llvm.InternalLinkage)
+		} else if layout.duplicateOK {
 			g.SetLinkage(llvm.WeakAnyLinkage)
 		}
-		if layout.local {
+		if layout.local && !layout.fileLocal {
 			g.SetVisibility(llvm.HiddenVisibility)
 		}
 		g.SetGlobalConstant(layout.readOnly)
