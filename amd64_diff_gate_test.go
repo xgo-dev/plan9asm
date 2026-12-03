@@ -177,7 +177,8 @@ func TestAMD64MachineCodeDifferentialGate(t *testing.T) {
 	if err := os.WriteFile(hostIRPath, []byte(hostIR), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	llcHost := exec.Command(llcTool, "-mtriple="+hostTriple, "-filetype=obj", hostIRPath, "-o", hostObjPath)
+	// The C harness links a PIE on hosts where Clang enables PIE by default.
+	llcHost := exec.Command(llcTool, "-mtriple="+hostTriple, "-relocation-model=pic", "-filetype=obj", hostIRPath, "-o", hostObjPath)
 	if out, err := llcHost.CombinedOutput(); err != nil {
 		t.Fatalf("llc host (%s) compile failed: %v\n%s", hostTriple, err, out)
 	}
