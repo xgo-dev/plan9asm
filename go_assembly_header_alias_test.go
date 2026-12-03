@@ -3,11 +3,14 @@
 package plan9asm
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
 
 func TestGoAssemblyHeaderGenericAliases(t *testing.T) {
+	// Older SDKs inherit the module's Go 1.20 compatibility default.
+	t.Setenv("GODEBUG", os.Getenv("GODEBUG")+",gotypesalias=1")
 	pkg := mustGoPackage(t, "example.com/aliases", `package aliases
 const Value = 17
 type Box[T any] = struct {
