@@ -2,6 +2,7 @@ package x86
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/xgo-dev/plan9asm/internal/asm"
@@ -548,13 +549,13 @@ func (c *amd64Ctx) lowerX86PMAddDP(spec asm.OpSpec, zeroMask, bcst bool, ins asm
 			fmt.Fprintf(c.b, "  %%%s = insertelement %s undef, i32 %%%s, i32 0\n", s0, vecTy, w32)
 			fmt.Fprintf(c.b, "  %%%s = shufflevector %s %%%s, %s poison, <%d x i32> zeroinitializer\n", sp, vecTy, s0, vecTy, lanes)
 			fmt.Fprintf(c.b, "  %%%s = bitcast %s %%%s to %s\n", spW, vecTy, sp, vi.byteVecTy)
-			prod := c.emitPMAddWD(vi.totalBits, rb, "%"+spW)
-			nxt := c.newTmp()
 			if spec.Saturating {
-				fmt.Fprintf(c.b, "  %%%s = call %s @llvm.sadd.sat.v%di32(%s %s, %s %s)\n", nxt, vecTy, lanes, vecTy, acc, vecTy, prod)
-			} else {
-				fmt.Fprintf(c.b, "  %%%s = add %s %s, %s\n", nxt, vecTy, acc, prod)
+				acc = c.emitSaturatingPMAddWD(vi.totalBits, rb, "%"+spW, acc)
+				continue
 			}
+			prod := c.emitPMAddWD(vi.totalBits, 32, rb, "%"+spW)
+			nxt := c.newTmp()
+			fmt.Fprintf(c.b, "  %%%s = add %s %s, %s\n", nxt, vecTy, acc, prod)
 			acc = "%" + nxt
 		}
 		if hasMask {
@@ -602,7 +603,7 @@ func (c *amd64Ctx) lowerX86PMAddDP(spec asm.OpSpec, zeroMask, bcst bool, ins asm
 	case "pmaddwd":
 		maskLanes = vi.totalBits / 32
 		resVecTy = fmt.Sprintf("<%d x i32>", maskLanes)
-		resVec = c.emitPMAddWD(vi.totalBits, aRaw, bRaw)
+		resVec = c.emitPMAddWD(vi.totalBits, 32, aRaw, bRaw)
 	case "pmaddubsw":
 		maskLanes = vi.totalBits / 16
 		resVecTy = fmt.Sprintf("<%d x i16>", maskLanes)
@@ -672,9 +673,13 @@ func (c *amd64Ctx) lowerX86PMAddDP(spec asm.OpSpec, zeroMask, bcst bool, ins asm
 		}
 		db := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = bitcast %s %s to %s\n", db, vi.byteVecTy, oldB, resVecTy)
+		if spec.LaneBits == 16 && spec.Saturating {
+			resVec = c.emitSaturatingPMAddWD(vi.totalBits, aRaw, bRaw, "%"+db)
+			break
+		}
 		var dot string
 		if spec.LaneBits == 16 {
-			dot = c.emitPMAddWD(vi.totalBits, aRaw, bRaw)
+			dot = c.emitPMAddWD(vi.totalBits, 32, aRaw, bRaw)
 		} else {
 			// VPDPBUSD[S]: 4 uint8 * int8 pairs summed into each i32
 			nB := vi.totalBits / 8
@@ -725,7 +730,7 @@ func (c *amd64Ctx) lowerX86PMAddDP(spec asm.OpSpec, zeroMask, bcst bool, ins asm
 	return vi.storeVec(dstOp.Reg, "%"+out)
 }
 
-func (c *amd64Ctx) emitPMAddWD(totalBits int, aBytes, bBytes string) string {
+func (c *amd64Ctx) emitPMAddWD(totalBits, sumBits int, aBytes, bBytes string) string {
 	nW := totalBits / 16
 	nD := totalBits / 32
 	bTy := fmt.Sprintf("<%d x i8>", totalBits/8)
@@ -741,8 +746,36 @@ func (c *amd64Ctx) emitPMAddWD(totalBits int, aBytes, bBytes string) string {
 	evM, odM := x86EvenOddMasks(nW)
 	fmt.Fprintf(c.b, "  %%%s = shufflevector %s %%%s, %s poison, <%d x i32> <%s>\n", ev, w32Ty, mul, w32Ty, nD, evM)
 	fmt.Fprintf(c.b, "  %%%s = shufflevector %s %%%s, %s poison, <%d x i32> <%s>\n", od, w32Ty, mul, w32Ty, nD, odM)
+	if sumBits == 64 {
+		wideTy := fmt.Sprintf("<%d x i64>", nD)
+		wideEven, wideOdd := c.newTmp(), c.newTmp()
+		fmt.Fprintf(c.b, "  %%%s = sext %s %%%s to %s\n", wideEven, dTy, ev, wideTy)
+		fmt.Fprintf(c.b, "  %%%s = sext %s %%%s to %s\n", wideOdd, dTy, od, wideTy)
+		dTy, ev, od = wideTy, wideEven, wideOdd
+	}
 	fmt.Fprintf(c.b, "  %%%s = add %s %%%s, %%%s\n", sum, dTy, ev, od)
 	return "%" + sum
+}
+
+func (c *amd64Ctx) emitSaturatingPMAddWD(totalBits int, aBytes, bBytes, accumulator string) string {
+	// Two signed word products can sum to INT32_MAX+1. Add the signed
+	// accumulator in the same wide type before clamping to a dword.
+	dot := c.emitPMAddWD(totalBits, 64, aBytes, bBytes)
+	lanes := totalBits / 32
+	dTy := fmt.Sprintf("<%d x i32>", lanes)
+	wideTy := fmt.Sprintf("<%d x i64>", lanes)
+	maskTy := fmt.Sprintf("<%d x i1>", lanes)
+	minimum := x86IntSplat(lanes, 64, math.MinInt32)
+	maximum := x86IntSplat(lanes, 64, math.MaxInt32)
+	wideAcc, sum, below, lower, above, clamped, result := c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp()
+	fmt.Fprintf(c.b, "  %%%s = sext %s %s to %s\n", wideAcc, dTy, accumulator, wideTy)
+	fmt.Fprintf(c.b, "  %%%s = add %s %s, %%%s\n", sum, wideTy, dot, wideAcc)
+	fmt.Fprintf(c.b, "  %%%s = icmp slt %s %%%s, %s\n", below, wideTy, sum, minimum)
+	fmt.Fprintf(c.b, "  %%%s = select %s %%%s, %s %s, %s %%%s\n", lower, maskTy, below, wideTy, minimum, wideTy, sum)
+	fmt.Fprintf(c.b, "  %%%s = icmp sgt %s %%%s, %s\n", above, wideTy, lower, maximum)
+	fmt.Fprintf(c.b, "  %%%s = select %s %%%s, %s %s, %s %%%s\n", clamped, maskTy, above, wideTy, maximum, wideTy, lower)
+	fmt.Fprintf(c.b, "  %%%s = trunc %s %%%s to %s\n", result, wideTy, clamped, dTy)
+	return "%" + result
 }
 
 func x86EvenOddMasks(n int) (string, string) {

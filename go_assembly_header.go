@@ -75,7 +75,12 @@ func goTypeHasUnboundTypeParams(t types.Type) bool {
 		switch x := cur.(type) {
 		case *types.TypeParam:
 			return true
-		case *types.Named:
+		case interface {
+			TypeParams() *types.TypeParamList
+			TypeArgs() *types.TypeList
+		}:
+			// Both named types and aliases with generic support expose these
+			// methods. The interface also works with older go/types versions.
 			if x.TypeParams().Len() > 0 && x.TypeArgs().Len() == 0 {
 				return true
 			}
@@ -84,7 +89,7 @@ func goTypeHasUnboundTypeParams(t types.Type) bool {
 					return true
 				}
 			}
-			return walk(x.Underlying())
+			return walk(cur.Underlying())
 		case *types.Struct:
 			for i := 0; i < x.NumFields(); i++ {
 				if walk(x.Field(i).Type()) {

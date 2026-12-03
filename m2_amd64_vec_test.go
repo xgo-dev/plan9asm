@@ -1,6 +1,8 @@
 package plan9asm
 
 import (
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -25,6 +27,89 @@ func translateAndVerifyAMD64(t *testing.T, fnName, src string) string {
 	verifyLLVMIRWithOpt(t, ir)
 	verifyLLVMIRWithHaswellLLC(t, ir)
 	return ir
+}
+
+func TestAMD64SignedWordDotSaturation(t *testing.T) {
+	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
+		t.Skip("requires a 64-bit execution host")
+	}
+	file, err := Parse(ArchAMD64, `
+TEXT dot(SB),NOSPLIT,$0-24
+	MOVQ a+0(FP), AX
+	MOVQ b+8(FP), BX
+	MOVQ dst+16(FP), CX
+	MOVOU (AX), X0
+	MOVOU (BX), X1
+	MOVOU (CX), X2
+	VPDPWSSDS X0, X1, X2
+	MOVOU X2, (CX)
+	RET
+TEXT dot4(SB),NOSPLIT,$0-24
+	MOVQ a+0(FP), AX
+	MOVQ b+8(FP), BX
+	MOVQ dst+16(FP), CX
+	VMOVDQU32 (AX), Z0
+	VMOVDQU32 64(AX), Z1
+	VPXORD Z2, Z2, Z2
+	VPXORD Z3, Z3, Z3
+	VMOVDQU32 (CX), Z4
+	VP4DPWSSDS (BX), [Z0-Z3], Z4
+	VMOVDQU32 Z4, (CX)
+	RET
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sigs := make(map[string]FuncSig)
+	for _, name := range []string{"dot", "dot4"} {
+		sigs[name] = FuncSig{Name: name, Ret: Void, Args: []LLVMType{Ptr, Ptr, Ptr}, Frame: FrameLayout{
+			Params: []FrameSlot{
+				{Offset: 0, Type: Ptr, Index: 0, Field: -1},
+				{Offset: 8, Type: Ptr, Index: 1, Field: -1},
+				{Offset: 16, Type: Ptr, Index: 2, Field: -1},
+			},
+		}}
+	}
+	triple := testTargetTriple(runtime.GOOS, runtime.GOARCH)
+	ir, err := Translate(file, Options{Goarch: "amd64", TargetTriple: triple, Sigs: sigs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opt := exec.Command(requireLLVM22Tool(t, "opt"), "-passes=default<O2>", "-S", "-")
+	opt.Stdin = strings.NewReader(ir)
+	optimized, err := opt.CombinedOutput()
+	if err != nil {
+		t.Fatalf("opt: %v\n%s", err, optimized)
+	}
+	llc, clang := requireLlcAndClang(t)
+	compileAndRunRuntimeTest(t, llc, clang, "word_dot", string(optimized), `
+#include <stdint.h>
+#include <stdio.h>
+extern void dot(const int16_t *, const int16_t *, int32_t *);
+extern void dot4(const int16_t *, const int16_t *, int32_t *);
+int main(void) {
+	const int16_t a[8] = {INT16_MIN, INT16_MIN, INT16_MIN, INT16_MIN, INT16_MIN, INT16_MIN, 2, -3};
+	const int16_t b[8] = {INT16_MIN, INT16_MIN, INT16_MIN, INT16_MIN, INT16_MAX, INT16_MAX, -4, 5};
+	int32_t acc[4] = {0, -1, -65537, 7};
+	const int32_t want[4] = {INT32_MAX, INT32_MAX, INT32_MIN, -16};
+	dot(a, b, acc);
+	for (int i = 0; i < 4; ++i) {
+		if (acc[i] != want[i]) {
+			fprintf(stderr, "VPDPWSSDS lane %d: %d, want %d\n", i, acc[i], want[i]);
+			return 1;
+		}
+	}
+	const int16_t regs[64] = {[0] = INT16_MIN, [1] = INT16_MIN, [32] = -1, [33] = -1};
+	const int16_t mem[8] = {INT16_MIN, INT16_MIN, 1, 1};
+	int32_t acc4[16] = {0};
+	dot4(regs, mem, acc4);
+	if (acc4[0] != INT32_MAX - 2) {
+		fprintf(stderr, "VP4DPWSSDS lane 0: %d, want %d\n", acc4[0], INT32_MAX - 2);
+		return 2;
+	}
+	return 0;
+}
+`)
 }
 
 func TestM2_AMD64FMAAndCVT(t *testing.T) {
