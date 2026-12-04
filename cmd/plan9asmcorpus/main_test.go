@@ -84,6 +84,32 @@ func TestRepositoryManifestTracksEcosystemDiscoveries(t *testing.T) {
 	}
 }
 
+func TestCheckLatestReleaseOnlyAllowsExactBlockedVersion(t *testing.T) {
+	library := libraryManifest{
+		ID:            "example",
+		Module:        "example.com/lib",
+		Version:       "v1.1.1",
+		BlockedLatest: &blockedRelease{Version: "v1.2.0", Reason: "fails to build for wasm"},
+	}
+	for _, tc := range []struct {
+		path, version, want string
+	}{
+		{library.Module, "v1.1.1", "latest version confirmed"},
+		{library.Module, "v1.2.0", "fails to build for wasm"},
+		{library.Module, "v1.2.1", ""},
+		{"example.com/other", "v1.2.0", ""},
+	} {
+		got, err := checkLatestRelease(library, moduleInfo{Path: tc.path, Version: tc.version})
+		if tc.want == "" {
+			if err == nil || !strings.Contains(err.Error(), "update the pinned corpus") {
+				t.Errorf("%s@%s: expected a pin update, got %q, %v", tc.path, tc.version, got, err)
+			}
+		} else if err != nil || !strings.Contains(got, tc.want) {
+			t.Errorf("%s@%s: got %q, %v, want %q", tc.path, tc.version, got, err, tc.want)
+		}
+	}
+}
+
 func TestTranslatorInvocationFiltersExactModule(t *testing.T) {
 	invocation := makeTranslatorInvocation("/corpus", "example.com/root", "/tmp/out", "/repo", "/bin/llc-22", "/tmp/report.json")
 	if invocation.Dir != "/corpus" {

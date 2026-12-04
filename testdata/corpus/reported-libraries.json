@@ -526,6 +526,10 @@
       "origin": "ecosystem-scan",
       "module": "github.com/anacrolix/mmsg",
       "version": "v1.1.1",
+      "blocked_latest": {
+        "version": "v1.2.0",
+        "reason": "The upstream socket package fails to build with Go for js/wasm and wasip1/wasm. addrport.go references zoneCache, which is undefined for those targets."
+      },
       "inventory": {
         "linux/386": {
           "asm_files": 1,

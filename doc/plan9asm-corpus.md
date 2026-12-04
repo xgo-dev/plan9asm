@@ -249,9 +249,12 @@ The machine-readable manifest is
 from an llgo issue or the ecosystem scan, the module version, and the exact
 assembly package/file inventory for every target in the complete 386, amd64,
 ARM, ARM64, and WebAssembly matrix.
-The runner first verifies that the pinned version is still the module's
-`@latest`, then uses `<module>/...` so every package in the module is examined.
-It translates and LLVM-compiles every selected `.s` file. Missing target
+The runner verifies that the pinned version is still the module's `@latest`.
+If the latest release cannot build on the matrix, a `blocked_latest` entry
+records that exact version and the reason. The runner continues testing the
+last buildable pin and requests a pin review when a new release appears. It
+uses `<module>/...` to examine every package and LLVM-compiles every selected
+`.s` file. Missing target
 reports, newly added or removed assembly packages/files, package-load errors,
 translation errors, and object-compilation errors all fail the suite.
 Package ownership is matched by exact module path, so a v1 suite cannot
@@ -263,7 +266,7 @@ The currently tracked reports are:
 - `xgo-dev/llgo#2552`: `github.com/klauspost/compress v1.20.0`
 - `xgo-dev/llgo#2576`: `github.com/tmthrgd/go-hex` at its latest pseudo-version
 
-The ecosystem scan also pins these latest modules:
+The ecosystem scan also pins these modules:
 
 - `github.com/RoaringBitmap/roaring v1.9.4`
 - `github.com/anacrolix/mmsg v1.1.1`
