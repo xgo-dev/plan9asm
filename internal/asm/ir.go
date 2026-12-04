@@ -11,6 +11,15 @@ import (
 
 var llvmIdentRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+// SBDataSymbol qualifies a bare package data name for the resolver. File-local
+// symbols already have an exact spelling: name<> and ·name<> are distinct.
+func SBDataSymbol(symbol string) string {
+	if strings.HasSuffix(symbol, "<>") || strings.ContainsAny(symbol, "·/.") {
+		return symbol
+	}
+	return "·" + symbol
+}
+
 // LLVMGlobal formats a linker symbol name as an LLVM global identifier.
 func LLVMGlobal(name string) string {
 	if llvmIdentRe.MatchString(name) {

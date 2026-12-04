@@ -469,8 +469,10 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			}
 			base = strings.TrimPrefix(base, "$")
 			resolved := resolve(base)
-			if _, fn := sigs[resolved]; !fn && !strings.ContainsAny(base, "·/.") {
-				resolved = resolve("·" + base)
+			if name := asm.SBDataSymbol(base); name != base {
+				if _, fn := sigs[resolved]; !fn {
+					resolved = resolve(name)
+				}
 			}
 			v = wasmValue{typ: asm.Ptr, val: asm.LLVMGlobal(resolved)}
 			if fsig, found := sigs[resolved]; found && isAddress && useGoStack {
@@ -547,10 +549,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 				return fmt.Errorf("unsupported wasm symbol destination %s", arg)
 			}
 			base = strings.TrimPrefix(base, "$")
-			if !strings.ContainsAny(base, "·/.") {
-				base = "·" + base
-			}
-			address := wasmValue{typ: asm.Ptr, val: asm.LLVMGlobal(resolve(base))}
+			address := wasmValue{typ: asm.Ptr, val: asm.LLVMGlobal(resolve(asm.SBDataSymbol(base)))}
 			if offset != 0 {
 				var err error
 				address, err = addressPtr(address, offset)

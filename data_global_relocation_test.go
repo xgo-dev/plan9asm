@@ -38,6 +38,63 @@ GLOBL ·entry(SB), NOPTR, $8
 	}
 }
 
+func TestDataGlobalsDistinctFileLocalSpellings(t *testing.T) {
+	const src = `DATA table<>(SB)/8, $17
+GLOBL table<>(SB), RODATA|NOPTR, $8
+DATA ·table<>(SB)/8, $93
+GLOBL ·table<>(SB), RODATA|NOPTR, $8
+DATA ·first(SB)/8, $table<>(SB)
+GLOBL ·first(SB), NOPTR, $8
+DATA ·second(SB)/8, $·table<>(SB)
+GLOBL ·second(SB), NOPTR, $8
+TEXT ·readBare(SB), NOSPLIT, $0-8
+	MOVQ table<>(SB), AX
+	MOVQ AX, ret+0(FP)
+	RET
+TEXT ·readQualified(SB), NOSPLIT, $0-8
+	MOVQ ·table<>(SB), AX
+	MOVQ AX, ret+0(FP)
+	RET
+`
+	pkg := mustGoPackage(t, "example.org/asmnames", "package asmnames\nfunc readBare() uint64\nfunc readQualified() uint64\n")
+	triple := testTargetTriple(runtime.GOOS, runtime.GOARCH)
+	out, err := TranslateGoModule(pkg, []byte(src), GoModuleOptions{
+		GOOS: runtime.GOOS, GOARCH: "amd64", TargetTriple: triple,
+		ResolveSym: func(symbol string) string {
+			// Exercise the case where the caller's Go resolver strips both markers.
+			return strings.TrimPrefix(strings.TrimSuffix(symbol, "<>"), "·")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Module.Dispose()
+	ir := out.Module.String()
+	symbols := strings.ReplaceAll(ir, "\"", "")
+	for _, want := range []string{
+		"@table$localdata = internal constant",
+		"@table$localdata.1 = internal constant",
+		"@first = global <{ i64 }> <{ i64 ptrtoint (ptr @table$localdata to i64) }>",
+		"@second = global <{ i64 }> <{ i64 ptrtoint (ptr @table$localdata.1 to i64) }>",
+	} {
+		if !strings.Contains(symbols, want) {
+			t.Errorf("missing %q in\n%s", want, ir)
+		}
+	}
+	if !t.Failed() && (runtime.GOARCH == "arm64" || runtime.GOARCH == "amd64") {
+		llc, clang := requireLlcAndClang(t)
+		compileAndRunRuntimeTestWithCompilerOutput(t, llc, []string{clang}, "local_data", triple, ir, `
+#include <stdint.h>
+extern const uint64_t *first, *second;
+extern uint64_t readBare(void), readQualified(void);
+int main(void) {
+    return first == second || *first != 17 || *second != 93 ||
+        readBare() != 17 || readQualified() != 93;
+}
+`, nil)
+	}
+}
+
 func TestDataGlobalsRelocationsAndMutability(t *testing.T) {
 	// The source contains inline bytes, an unaligned pointer field with an
 	// addend, a forward definition, and an externally defined symbol.

@@ -109,11 +109,7 @@ func (c *amd64Ctx) isVolatileSB(sym string) bool {
 	base = strings.TrimPrefix(base, "$")
 	res := base
 	if c.resolve != nil {
-		if strings.Contains(base, "·") || strings.Contains(base, "/") || strings.Contains(base, ".") {
-			res = c.resolve(base)
-		} else {
-			res = c.resolve("·" + base)
-		}
+		res = c.resolve(asm.SBDataSymbol(base))
 	}
 	return c.volatileGlobals[res]
 }

@@ -344,12 +344,7 @@ func (c *armCtx) ptrFromSB(sym string) (string, error) {
 		return "", fmt.Errorf("invalid (SB) sym ref: %q", sym)
 	}
 	base = strings.TrimPrefix(base, "$")
-	res := base
-	if strings.Contains(base, "·") || strings.Contains(base, "/") || strings.Contains(base, ".") {
-		res = c.resolve(base)
-	} else {
-		res = c.resolve("·" + base)
-	}
+	res := c.resolve(asm.SBDataSymbol(base))
 	p := asm.LLVMGlobal(res)
 	if off == 0 {
 		return p, nil

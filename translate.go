@@ -382,26 +382,17 @@ func resolveDataSymbol(sym string, resolve func(string) string) string {
 	if sym == "" {
 		return ""
 	}
-	if !strings.ContainsAny(sym, "·/.") {
-		sym = "·" + sym
-	}
-	return resolve(sym)
+	return resolve(asm.SBDataSymbol(sym))
 }
 
 func fileLocalDataResolver(file *File, resolve func(string) string) func(string) string {
 	names := make(map[string]string)
+	var localSymbols []string
 	add := func(symbol string) {
-		base, local := strings.CutSuffix(symbol, "<>")
-		if !local {
-			return
+		if _, seen := names[symbol]; strings.HasSuffix(symbol, "<>") && !seen {
+			names[symbol] = ""
+			localSymbols = append(localSymbols, symbol)
 		}
-		name := resolveDataSymbol(symbol, resolve)
-		// Some consumers strip <> when resolving Go identifiers. A local table
-		// and a package global with the same spelling still need distinct IR names.
-		if name == resolveDataSymbol(base, resolve) {
-			name += "$localdata"
-		}
-		names[strings.TrimPrefix(symbol, "·")] = name
 	}
 	for _, g := range file.Globl {
 		add(g.Sym)
@@ -409,11 +400,37 @@ func fileLocalDataResolver(file *File, resolve func(string) string) func(string)
 	for _, d := range file.Data {
 		add(d.Sym)
 	}
-	if len(names) == 0 {
+	if len(localSymbols) == 0 {
 		return resolve
 	}
+
+	used := make(map[string]bool)
+	for _, g := range file.Globl {
+		if !strings.HasSuffix(g.Sym, "<>") {
+			used[resolveDataSymbol(g.Sym, resolve)] = true
+		}
+	}
+	for _, d := range file.Data {
+		if !strings.HasSuffix(d.Sym, "<>") {
+			used[resolveDataSymbol(d.Sym, resolve)] = true
+		}
+	}
+	for _, fn := range file.Funcs {
+		used[resolve(fn.Sym)] = true
+	}
+	for _, symbol := range localSymbols {
+		// Use a separate name even if the caller's resolver drops <> or maps
+		// a bare and a package-qualified symbol to the same spelling.
+		name := resolve(symbol) + "$localdata"
+		candidate := name
+		for i := 1; used[candidate]; i++ {
+			candidate = name + "." + strconv.Itoa(i)
+		}
+		names[symbol] = candidate
+		used[candidate] = true
+	}
 	return func(symbol string) string {
-		if name, ok := names[strings.TrimPrefix(symbol, "·")]; ok {
+		if name, ok := names[symbol]; ok {
 			return name
 		}
 		return resolve(symbol)
