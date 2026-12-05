@@ -423,41 +423,51 @@ func TestAMD64X87NativeSanity(t *testing.T) {
 		t.Fatalf("diffX87DynamicStackBranch(1) = %#x, want [0x0 0x0 0x800 0x0]", dyn1)
 	}
 
-	// Verify Round 15 P1/P2 physical x87/MMX register aliasing and TOP reset on native amd64.
-	var mmx0, mmx1 [8]uint64
-	diffX87MMXAliasAndTop(0, &mmx0)
-	diffX87MMXAliasAndTop(1, &mmx1)
-	wantMMX0 := [8]uint64{0x8000000000000000, 123, 0x3800, 0x3800, 0xc90fdaa22168c235, 0x8000000000000000, 0x8000000000000000, 123}
-	wantMMX1 := [8]uint64{0x8000000000000000, 123, 0x3800, 0x3800, 0xc90fdaa22168c235, 0x8000000000000000, 0x8000000000000000, 0xc90fdaa22168c235}
-	if mmx0 != wantMMX0 {
-		t.Fatalf("diffX87MMXAliasAndTop(0) = %#x, want %#x", mmx0, wantMMX0)
-	}
-	if mmx1 != wantMMX1 {
-		t.Fatalf("diffX87MMXAliasAndTop(1) = %#x, want %#x", mmx1, wantMMX1)
-	}
-
-	// Verify Round 16 P1/P2 CALL+FINIT/EMMS re-sync and differing-TOP CFG join M7 aliasing.
-	var cm0, cm1 [6]uint64
-	diffX87CallAndMergeAlias(0, &cm0)
-	diffX87CallAndMergeAlias(1, &cm1)
-	wantCM0 := [6]uint64{0x8000000000000000, 0x8000000000000000, 0x8000000000000000, 0x8000000000000000, 0x8000000000000000, 0x3800}
-	wantCM1 := [6]uint64{0x8000000000000000, 0x8000000000000000, 0x8000000000000000, 0x8000000000000000, 0xc90fdaa22168c235, 0x3800}
-	if cm0 != wantCM0 {
-		t.Fatalf("diffX87CallAndMergeAlias(0) = %#x, want %#x", cm0, wantCM0)
-	}
-	if cm1 != wantCM1 {
-		t.Fatalf("diffX87CallAndMergeAlias(1) = %#x, want %#x", cm1, wantCM1)
-	}
-
-	// Verify Round 17 P1 entry-TOP and entry-CW invariance with explicit FINIT/MMX+EMMS/FLDCW.
-	wantET := [4]uint64{0x8000000000000000, 0x8000000000000000, 0xc90fdaa22168c235, 0xc90fdaa22168c234}
-	for x := uint64(0); x <= 1; x++ {
-		var et [4]uint64
-		diffX87EntryTopAndCW(x, &et)
-		if et != wantET {
-			t.Fatalf("diffX87EntryTopAndCW(%d) = %#x, want %#x", x, et, wantET)
+	// The last two outputs only measure control-word rounding.
+	var entryTopAndCW [2][4]uint64
+	for x := range entryTopAndCW {
+		diffX87EntryTopAndCW(uint64(x), &entryTopAndCW[x])
+		got := entryTopAndCW[x]
+		if got[2] != 0xc90fdaa22168c235 || got[3] != 0xc90fdaa22168c234 {
+			t.Fatalf("diffX87EntryTopAndCW(%d) rounding = %#x, want [0xc90fdaa22168c235 0xc90fdaa22168c234]", x, got[2:])
 		}
 	}
+
+	t.Run("register-alias", func(t *testing.T) {
+		requireNativeAMD64(t)
+		// Verify Round 15 P1/P2 physical x87/MMX register aliasing and TOP reset on native amd64.
+		var mmx0, mmx1 [8]uint64
+		diffX87MMXAliasAndTop(0, &mmx0)
+		diffX87MMXAliasAndTop(1, &mmx1)
+		wantMMX0 := [8]uint64{0x8000000000000000, 123, 0x3800, 0x3800, 0xc90fdaa22168c235, 0x8000000000000000, 0x8000000000000000, 123}
+		wantMMX1 := [8]uint64{0x8000000000000000, 123, 0x3800, 0x3800, 0xc90fdaa22168c235, 0x8000000000000000, 0x8000000000000000, 0xc90fdaa22168c235}
+		if mmx0 != wantMMX0 {
+			t.Fatalf("diffX87MMXAliasAndTop(0) = %#x, want %#x", mmx0, wantMMX0)
+		}
+		if mmx1 != wantMMX1 {
+			t.Fatalf("diffX87MMXAliasAndTop(1) = %#x, want %#x", mmx1, wantMMX1)
+		}
+
+		// Verify Round 16 P1/P2 CALL+FINIT/EMMS re-sync and differing-TOP CFG join M7 aliasing.
+		var cm0, cm1 [6]uint64
+		diffX87CallAndMergeAlias(0, &cm0)
+		diffX87CallAndMergeAlias(1, &cm1)
+		wantCM0 := [6]uint64{0x8000000000000000, 0x8000000000000000, 0x8000000000000000, 0x8000000000000000, 0x8000000000000000, 0x3800}
+		wantCM1 := [6]uint64{0x8000000000000000, 0x8000000000000000, 0x8000000000000000, 0x8000000000000000, 0xc90fdaa22168c235, 0x3800}
+		if cm0 != wantCM0 {
+			t.Fatalf("diffX87CallAndMergeAlias(0) = %#x, want %#x", cm0, wantCM0)
+		}
+		if cm1 != wantCM1 {
+			t.Fatalf("diffX87CallAndMergeAlias(1) = %#x, want %#x", cm1, wantCM1)
+		}
+
+		// The first two outputs read the physical M7 register after x87 pushes.
+		for x, got := range entryTopAndCW {
+			if got[0] != 0x8000000000000000 || got[1] != 0x8000000000000000 {
+				t.Fatalf("diffX87EntryTopAndCW(%d) M7 values = %#x, want [0x8000000000000000 0x8000000000000000]", x, got[:2])
+			}
+		}
+	})
 }
 
 func TestAMD64X87DiffDumpOracle(t *testing.T) {

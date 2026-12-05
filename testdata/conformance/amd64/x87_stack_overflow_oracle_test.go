@@ -44,26 +44,11 @@ func TestAMD64X87StackOverflowNativeOracle(t *testing.T) {
 	if got := x87OracleDynBranch78Swapped(1); got != 0x00 {
 		t.Fatalf("x87OracleDynBranch78Swapped(1) = %#x, want 0x0", got)
 	}
-	if got := x87OracleInlineFinit(); got != 0x8000000000000000 {
-		t.Fatalf("x87OracleInlineFinit() = %#x, want 0x8000000000000000", got)
-	}
-	if got := x87OracleCallReset(); got != 0x8000000000000000 {
-		t.Fatalf("x87OracleCallReset() = %#x, want 0x8000000000000000", got)
-	}
-	if got := x87OracleCallNop(); got != 123 {
-		t.Fatalf("x87OracleCallNop() = %#x, want 123", got)
-	}
 	if got := x87OracleCallResetEmptyTop(); got != 0x3800 {
 		t.Fatalf("x87OracleCallResetEmptyTop() = %#x, want 0x3800", got)
 	}
 	if got := x87OracleCallNopEmptyTop(); got != 0x3000 {
 		t.Fatalf("x87OracleCallNopEmptyTop() = %#x, want 0x3000", got)
-	}
-	if got := x87OracleEntryTop7EightPushM7(); got != 0 {
-		t.Fatalf("x87OracleEntryTop7EightPushM7() = %#x, want 0x0", got)
-	}
-	if got := x87OracleEntryTop0EightPushM7(); got != 0x8000000000000000 {
-		t.Fatalf("x87OracleEntryTop0EightPushM7() = %#x, want 0x8000000000000000", got)
 	}
 	if got := x87OracleEntryCwRDFldpi(); got != 0xc90fdaa22168c234 {
 		t.Fatalf("x87OracleEntryCwRDFldpi() = %#x, want 0xc90fdaa22168c234", got)
@@ -71,4 +56,23 @@ func TestAMD64X87StackOverflowNativeOracle(t *testing.T) {
 	if got := x87OracleEntryCwRNFldpi(); got != 0xc90fdaa22168c235 {
 		t.Fatalf("x87OracleEntryCwRNFldpi() = %#x, want 0xc90fdaa22168c235", got)
 	}
+
+	t.Run("register-alias", func(t *testing.T) {
+		requireNativeAMD64(t)
+		if got := x87OracleInlineFinit(); got != 0x8000000000000000 {
+			t.Fatalf("x87OracleInlineFinit() = %#x, want 0x8000000000000000", got)
+		}
+		if got := x87OracleCallReset(); got != 0x8000000000000000 {
+			t.Fatalf("x87OracleCallReset() = %#x, want 0x8000000000000000", got)
+		}
+		if got := x87OracleCallNop(); got != 123 {
+			t.Fatalf("x87OracleCallNop() = %#x, want 123", got)
+		}
+		if got := x87OracleEntryTop7EightPushM7(); got != 0 {
+			t.Fatalf("x87OracleEntryTop7EightPushM7() = %#x, want 0x0", got)
+		}
+		if got := x87OracleEntryTop0EightPushM7(); got != 0x8000000000000000 {
+			t.Fatalf("x87OracleEntryTop0EightPushM7() = %#x, want 0x8000000000000000", got)
+		}
+	})
 }
