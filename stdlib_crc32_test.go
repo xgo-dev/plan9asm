@@ -93,7 +93,7 @@ func TestStdlibHashCRC32_AMD64_Compile(t *testing.T) {
 		},
 	}
 
-	ll, err := Translate(file, Options{
+	mod, err := TranslateModule(file, Options{
 		TargetTriple: "x86_64-unknown-linux-gnu",
 		ResolveSym:   resolve,
 		Sigs:         sigs,
@@ -102,12 +102,31 @@ func TestStdlibHashCRC32_AMD64_Compile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(ll, `"target-features"="+crc32"`) {
-		t.Fatalf("missing crc32 target-features attr:\n%s", ll)
+	defer mod.Dispose()
+
+	for _, check := range []struct {
+		name    string
+		feature string
+	}{
+		{"hash/crc32.castagnoliSSE42", "+crc32"},
+		{"hash/crc32.castagnoliSSE42Triple", "+crc32"},
+		{"hash/crc32.ieeeCLMUL", "+pclmul"},
+	} {
+		fn := mod.NamedFunction(check.name)
+		if fn.IsNil() || fn.IsDeclaration() {
+			t.Fatalf("missing definition for %s", check.name)
+		}
+		attr := fn.GetStringAttributeAtIndex(-1, "target-features")
+		if attr.IsNil() {
+			t.Fatalf("%s has no target-features attribute, want %s", check.name, check.feature)
+		}
+		features := attr.GetStringValue()
+		if !strings.Contains(","+features+",", ","+check.feature+",") {
+			t.Fatalf("%s target features %q are missing %s", check.name, features, check.feature)
+		}
 	}
-	if !strings.Contains(ll, `"target-features"="+pclmul"`) {
-		t.Fatalf("missing pclmul target-features attr:\n%s", ll)
-	}
+
+	ll := mod.String()
 	if strings.Contains(ll, "__plan9asm_x86_") {
 		t.Fatalf("unexpected per-instruction noinline helper in stdlib crc32_amd64.s:\n%s", ll)
 	}
