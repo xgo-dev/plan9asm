@@ -146,9 +146,9 @@ func translateIRText(file *File, opt Options) (string, error) {
 		useARM64CFG := file.Arch == ArchARM64 && (arm64.FuncNeedsCFG(*fn) || sig.Frame.NeedsFrameMoves(fn.Instrs, file.Arch))
 		outerFeatures := allFeatures
 		if useX86CFG {
-			outerFeatures = x86.AlwaysExecutedFeatures(opt.Goarch, *fn)
+			outerFeatures = x86.OuterFunctionFeatures(opt.Goarch, opt.TargetTriple, *fn)
 		} else if useARM64CFG {
-			outerFeatures = arm64.AlwaysExecutedFeatures(*fn)
+			outerFeatures = arm64.OuterFunctionFeatures(opt.TargetTriple, *fn)
 		}
 		sig.Attrs, err = attrRegistry.merge(sig.Attrs, outerFeatures)
 		if err != nil {

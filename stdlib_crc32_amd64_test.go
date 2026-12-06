@@ -102,11 +102,14 @@ func TestStdlibHashCRC32_AMD64_Compile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(ll, `"target-features"="+crc32,+sse4.2"`) {
+	if !strings.Contains(ll, `"target-features"="+crc32"`) {
 		t.Fatalf("missing crc32 target-features attr:\n%s", ll)
 	}
-	if !strings.Contains(ll, `"target-features"="+pclmul,+sse4.1"`) {
+	if !strings.Contains(ll, `"target-features"="+pclmul"`) {
 		t.Fatalf("missing pclmul target-features attr:\n%s", ll)
+	}
+	if strings.Contains(ll, "__plan9asm_x86_") {
+		t.Fatalf("unexpected per-instruction noinline helper in stdlib crc32_amd64.s:\n%s", ll)
 	}
 
 	tmp := t.TempDir()

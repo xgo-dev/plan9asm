@@ -6,13 +6,18 @@ import (
 	"github.com/xgo-dev/plan9asm/internal/asm"
 )
 
-// Bit-exact target-independent LLVM IR lowerers for Intel SHA-NI instructions:
+// Intel SHA-NI lowerers:
 //   - SHA256MSG1, SHA256MSG2, SHA256RNDS2
 //   - SHA1MSG1, SHA1MSG2, SHA1NEXTE, SHA1RNDS4
 //
-// Emitting portable LLVM IR (rather than +sha intrinsics) guarantees bit-exact
-// Intel SDM / FIPS 180-4 semantics across every x86-64/386 CPU baseline without
-// requiring target +sha feature flags.
+// When targeting native x86 with +sha enabled on the outer function (the common
+// path for Go's CPUID-guarded SHA-NI assembly), lower directly to native
+// @llvm.x86.sha* hardware intrinsics. For cross-target or target-agnostic IR,
+// fall back to bit-exact target-independent FIPS 180-4 software LLVM IR.
+
+func (c *amd64Ctx) useNativeSHA() bool {
+	return matchesX86Target(c.goarch, c.targetTriple) && c.hasOuterFeatures("+sha")
+}
 
 func (c *amd64Ctx) shaIR(format string, args ...any) string {
 	t := c.newTmp()
@@ -96,6 +101,11 @@ func (c *amd64Ctx) lowerSHA256Msg1(ins asm.Instr) error {
 	}
 	s32 := c.shaIR("bitcast <16 x i8> %s to <4 x i32>", src)
 	d32 := c.shaIR("bitcast <16 x i8> %s to <4 x i32>", dst)
+	if c.useNativeSHA() {
+		res := c.shaIR("call <4 x i32> @llvm.x86.sha256msg1(<4 x i32> %s, <4 x i32> %s)", d32, s32)
+		out := c.shaIR("bitcast <4 x i32> %s to <16 x i8>", res)
+		return c.storeX(ins.Args[1].Reg, out)
+	}
 	// [W1, W2, W3, W4] where W0..W3 = dst[0..3], W4 = src[0].
 	w1234 := c.shaIR("shufflevector <4 x i32> %s, <4 x i32> %s, <4 x i32> <i32 1, i32 2, i32 3, i32 4>", d32, s32)
 	r7 := c.shaIR("call <4 x i32> @llvm.fshr.v4i32(<4 x i32> %s, <4 x i32> %s, <4 x i32> <i32 7, i32 7, i32 7, i32 7>)", w1234, w1234)
@@ -124,6 +134,11 @@ func (c *amd64Ctx) lowerSHA256Msg2(ins asm.Instr) error {
 	}
 	s32 := c.shaIR("bitcast <16 x i8> %s to <4 x i32>", src)
 	d32 := c.shaIR("bitcast <16 x i8> %s to <4 x i32>", dst)
+	if c.useNativeSHA() {
+		res := c.shaIR("call <4 x i32> @llvm.x86.sha256msg2(<4 x i32> %s, <4 x i32> %s)", d32, s32)
+		out := c.shaIR("bitcast <4 x i32> %s to <16 x i8>", res)
+		return c.storeX(ins.Args[1].Reg, out)
+	}
 	sl := c.shaExtract4(s32)
 	dl := c.shaExtract4(d32)
 	// W14 = src[2], W15 = src[3]
@@ -170,6 +185,11 @@ func (c *amd64Ctx) lowerSHA256Rnds2(ins asm.Instr) error {
 	wk32 := c.shaIR("bitcast <16 x i8> %s to <4 x i32>", wkBytes)
 	src32 := c.shaIR("bitcast <16 x i8> %s to <4 x i32>", srcBytes)
 	dst32 := c.shaIR("bitcast <16 x i8> %s to <4 x i32>", dstBytes)
+	if c.useNativeSHA() {
+		res := c.shaIR("call <4 x i32> @llvm.x86.sha256rnds2(<4 x i32> %s, <4 x i32> %s, <4 x i32> %s)", dst32, src32, wk32)
+		out := c.shaIR("bitcast <4 x i32> %s to <16 x i8>", res)
+		return c.storeX(dstOp.Reg, out)
+	}
 	wl := c.shaExtract4(wk32)
 	sl := c.shaExtract4(src32) // [F0, E0, B0, A0]
 	dl := c.shaExtract4(dst32) // [H0, G0, D0, C0]
@@ -210,6 +230,11 @@ func (c *amd64Ctx) lowerSHA1NextE(ins asm.Instr) error {
 	}
 	s32 := c.shaIR("bitcast <16 x i8> %s to <4 x i32>", src)
 	d32 := c.shaIR("bitcast <16 x i8> %s to <4 x i32>", dst)
+	if c.useNativeSHA() {
+		res := c.shaIR("call <4 x i32> @llvm.x86.sha1nexte(<4 x i32> %s, <4 x i32> %s)", d32, s32)
+		out := c.shaIR("bitcast <4 x i32> %s to <16 x i8>", res)
+		return c.storeX(ins.Args[1].Reg, out)
+	}
 	dHi := c.shaIR("extractelement <4 x i32> %s, i32 3", d32)
 	sHi := c.shaIR("extractelement <4 x i32> %s, i32 3", s32)
 	rot := c.shaRotL32(dHi, 30)
@@ -236,6 +261,11 @@ func (c *amd64Ctx) lowerSHA1Msg1(ins asm.Instr) error {
 	}
 	s32 := c.shaIR("bitcast <16 x i8> %s to <4 x i32>", src)
 	d32 := c.shaIR("bitcast <16 x i8> %s to <4 x i32>", dst)
+	if c.useNativeSHA() {
+		res := c.shaIR("call <4 x i32> @llvm.x86.sha1msg1(<4 x i32> %s, <4 x i32> %s)", d32, s32)
+		out := c.shaIR("bitcast <4 x i32> %s to <16 x i8>", res)
+		return c.storeX(ins.Args[1].Reg, out)
+	}
 	// dst = [W3, W2, W1, W0], src = [W7, W6, W5, W4]
 	// out = [W3^W5, W2^W4, W1^W3, W0^W2]
 	partner := c.shaIR("shufflevector <4 x i32> %s, <4 x i32> %s, <4 x i32> <i32 6, i32 7, i32 0, i32 1>", d32, s32)
@@ -261,6 +291,11 @@ func (c *amd64Ctx) lowerSHA1Msg2(ins asm.Instr) error {
 	}
 	s32 := c.shaIR("bitcast <16 x i8> %s to <4 x i32>", src)
 	d32 := c.shaIR("bitcast <16 x i8> %s to <4 x i32>", dst)
+	if c.useNativeSHA() {
+		res := c.shaIR("call <4 x i32> @llvm.x86.sha1msg2(<4 x i32> %s, <4 x i32> %s)", d32, s32)
+		out := c.shaIR("bitcast <4 x i32> %s to <16 x i8>", res)
+		return c.storeX(ins.Args[1].Reg, out)
+	}
 	sl := c.shaExtract4(s32)
 	dl := c.shaExtract4(d32)
 	// W13 = src[2], W14 = src[1], W15 = src[0]
@@ -290,10 +325,15 @@ func (c *amd64Ctx) lowerSHA1Rnds4(ins asm.Instr) error {
 	}
 	s32 := c.shaIR("bitcast <16 x i8> %s to <4 x i32>", src)
 	d32 := c.shaIR("bitcast <16 x i8> %s to <4 x i32>", dst)
+	funcSel := ins.Args[0].Imm & 3
+	if c.useNativeSHA() {
+		res := c.shaIR("call <4 x i32> @llvm.x86.sha1rnds4(<4 x i32> %s, <4 x i32> %s, i8 %d)", d32, s32, funcSel)
+		out := c.shaIR("bitcast <4 x i32> %s to <16 x i8>", res)
+		return c.storeX(ins.Args[2].Reg, out)
+	}
 	sl := c.shaExtract4(s32) // [W3, W2, W1, W0+E]
 	dl := c.shaExtract4(d32) // [D, C, B, A]
 
-	funcSel := ins.Args[0].Imm & 3
 	var kConst int32
 	switch funcSel {
 	case 0:

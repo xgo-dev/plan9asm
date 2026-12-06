@@ -38,9 +38,13 @@ func RequiredInstrFeatures(ins asm.Instr) []string {
 	op := strings.ToUpper(string(ins.Op))
 	if ins.Op == asm.OpWORD && len(ins.Args) == 1 && ins.Args[0].Kind == asm.OpImm && ins.Args[0].ImmRaw == "" {
 		w := uint32(ins.Args[0].Imm)
-		// Fast filter: all SVE encodings have bits [28:25] == 0b0010, and CRC32
-		// encodings have bits [29:21] == 0b011010110, [15:13] == 0b010.
-		if (w>>25)&15 == 2 || ((w>>21)&0x1ff == 0xd6 && (w>>13)&7 == 2) {
+		// Fast filter: SVE encodings have bits [28:25] == 0b0010, CRC32 encodings
+		// have bits [29:21] == 0b011010110 and [15:13] == 0b010, and AArch64
+		// crypto / 64-bit PMULL encodings live in top-byte 0x4e/0x5e/0xce or
+		// (w & 0xbfe0fc00) == 0x0ee0e000.
+		hi := w >> 24
+		if (w>>25)&15 == 2 || ((w>>21)&0x1ff == 0xd6 && (w>>13)&7 == 2) ||
+			hi == 0x4e || hi == 0x5e || hi == 0xce || (w&0xbfe0fc00) == 0x0ee0e000 {
 			if decoded, ok := DecodeRawWord(w); ok {
 				op = strings.ToUpper(string(decoded.Op))
 				ins = decoded
@@ -55,6 +59,20 @@ func RequiredInstrFeatures(ins asm.Instr) []string {
 
 	if strings.HasPrefix(op, "CRC32") {
 		add("+crc")
+	}
+	switch op {
+	case "AESE", "AESD", "AESMC", "AESIMC":
+		add("+aes")
+	case "VPMULL", "VPMULL2":
+		if !(len(ins.Args) > 0 && strings.Contains(strings.ToUpper(string(ins.Args[0].Reg)), ".B")) {
+			add("+aes")
+		}
+	case "SHA1C", "SHA1H", "SHA1M", "SHA1P", "SHA1SU0", "SHA1SU1",
+		"SHA256H", "SHA256H2", "SHA256SU0", "SHA256SU1":
+		add("+sha2")
+	case "SHA512H", "SHA512H2", "SHA512SU0", "SHA512SU1",
+		"VEOR3", "VBCAX", "VRAX1", "VXAR":
+		add("+sha3")
 	}
 	if arm64InstrUsesSVE(op, ins) {
 		add("+sve")
@@ -596,6 +614,57 @@ func AlwaysExecutedFeatures(fn asm.Func) string {
 	return arm64JoinFeatureSet(alwaysExecutedFeaturesFrom(blocks, blockSuccs, blockExits, 0))
 }
 
+func isAppleMacARM64Triple(triple string) bool {
+	if !IsTarget(triple) {
+		return false
+	}
+	t := strings.ToLower(triple)
+	return strings.Contains(t, "-darwin") || strings.Contains(t, "-macos")
+}
+
+// isARM64IntrinsicOnlySafeFeature reports whether enabling feat on the outer
+// function cannot cause LLVM ISel to emit non-baseline instructions on fallback
+// paths that never execute the corresponding intrinsic.
+//
+// +crc, +aes, and +sha2 are strictly intrinsic-only in LLVM AArch64.
+// +sha3 can auto-select EOR3 for 3-way NEON XORs, so it is only safe on
+// conditional paths when the target baseline guarantees SHA3 (Apple Silicon
+// macOS/Darwin) or when AlwaysExecutedFeatures proves it runs unconditionally.
+func isARM64IntrinsicOnlySafeFeature(triple, feat string) bool {
+	switch feat {
+	case "+crc", "+aes", "+sha2":
+		return true
+	case "+sha3":
+		return isAppleMacARM64Triple(triple)
+	default:
+		return false
+	}
+}
+
+// OuterFunctionFeatures returns the sorted comma-separated AArch64 target
+// features safe to attach to the outer function definition for triple. It
+// combines AlwaysExecutedFeatures with intrinsic-only features used anywhere in
+// fn so early-return length checks (e.g. crc32/aes/sha256) never degrade hot
+// loops into per-instruction noinline helpers or fixed-register .inst shuffles.
+func OuterFunctionFeatures(triple string, fn asm.Func) string {
+	set := map[string]bool{}
+	if always := AlwaysExecutedFeatures(fn); always != "" {
+		for _, f := range strings.Split(always, ",") {
+			if f != "" {
+				set[f] = true
+			}
+		}
+	}
+	for _, ins := range fn.Instrs {
+		for _, f := range RequiredInstrFeatures(ins) {
+			if isARM64IntrinsicOnlySafeFeature(triple, f) {
+				set[f] = true
+			}
+		}
+	}
+	return arm64JoinFeatureSet(set)
+}
+
 func arm64JoinFeatureSet(set map[string]bool) string {
 	if len(set) == 0 {
 		return ""
@@ -658,8 +727,12 @@ func (c *arm64Ctx) initFeatureOutlining(fn asm.Func, attrRef func(string) string
 	seq := 0
 	c.helperSeq = &seq
 	c.outerFeatures = parseARM64ExplicitTargetFeatures(c.sig.Attrs)
-	if always := AlwaysExecutedFeatures(fn); always != "" {
-		for _, f := range strings.Split(always, ",") {
+	outer := AlwaysExecutedFeatures(fn)
+	if attrRef != nil {
+		outer = OuterFunctionFeatures(c.targetTriple, fn)
+	}
+	if outer != "" {
+		for _, f := range strings.Split(outer, ",") {
 			if f != "" {
 				c.outerFeatures[f] = true
 			}
@@ -697,9 +770,17 @@ func (c *arm64Ctx) helperAttr(features string) string {
 	return fmt.Sprintf("noinline \"target-features\"=%q", features)
 }
 
+func arm64IsNonRegionFeature(f string) bool {
+	switch f {
+	case "+crc", "+aes", "+sha2", "+sha3":
+		return true
+	}
+	return false
+}
+
 func arm64InstrMissingRegionFeature(ins asm.Instr, curFeatures map[string]bool) bool {
 	for _, f := range RequiredInstrFeatures(ins) {
-		if f == "+crc" {
+		if arm64IsNonRegionFeature(f) {
 			continue
 		}
 		if !curFeatures[f] {
@@ -747,13 +828,17 @@ func (c *arm64Ctx) blockFeatureSet(bi int, base map[string]bool) map[string]bool
 	feats := copyFeatureSet(base)
 	for _, ins := range c.blocks[bi].instrs {
 		for _, f := range RequiredInstrFeatures(ins) {
-			if f != "+crc" {
+			if !arm64IsNonRegionFeature(f) {
 				feats[f] = true
 			}
 		}
 	}
-	if always := alwaysExecutedFeaturesFrom(c.blocks, c.cfgSuccs, c.cfgExits, bi); always["+crc"] {
-		feats["+crc"] = true
+	if always := alwaysExecutedFeaturesFrom(c.blocks, c.cfgSuccs, c.cfgExits, bi); len(always) > 0 {
+		for _, f := range []string{"+crc", "+aes", "+sha2", "+sha3"} {
+			if always[f] {
+				feats[f] = true
+			}
+		}
 	}
 	return feats
 }

@@ -55,7 +55,7 @@ func TestARM64PairAndSystemEffects(t *testing.T) {
 		{"sys", "SYS $32768,R0", "sys #0, c8, c0, #0"},
 		{"sysl", "SYSL $285440,R1\nMOVD R1,(R0)", "sysl"},
 		{"tlbi", "TLBI VAE1IS,R0", "sys #0, c8, c3, #1"},
-		{"aes", "VLD1 (R0),[V0.B16]\nAESE V0.B16,V0.B16\nVST1 [V0.B16],(R0)", ".inst"},
+		{"aes", "VLD1 (R0),[V0.B16]\nAESE V0.B16,V0.B16\nVST1 [V0.B16],(R0)", "llvm.aarch64.crypto.aese"},
 		{"tbl", "VLD1 (R0),[V1.B16]\nVTBL V1.B16,[V1.B16],V2.B16\nVST1 [V2.B16],(R0)", "store "},
 		{"splat", "VLD4R (R0),[V0.S4,V1.S4,V2.S4,V3.S4]\nVST1 [V1.S4],(R0)", "load "},
 		{"midr", "MRS MIDR_EL1,R1\nMOVD R1,(R0)", "mrs"},

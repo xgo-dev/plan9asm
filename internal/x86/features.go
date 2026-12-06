@@ -68,6 +68,9 @@ func RequiredInstrFeatures(goarch string, ins asm.Instr) []string {
 		add("+rdrnd")
 	case baseOp == "RDSEEDW" || baseOp == "RDSEEDL" || baseOp == "RDSEEDQ":
 		add("+rdseed")
+	case baseOp == "SHA256MSG1" || baseOp == "SHA256MSG2" || baseOp == "SHA256RNDS2" ||
+		baseOp == "SHA1NEXTE" || baseOp == "SHA1MSG1" || baseOp == "SHA1MSG2" || baseOp == "SHA1RNDS4":
+		add("+sha")
 	}
 
 	if goarch == "386" {
@@ -240,6 +243,77 @@ func AlwaysExecutedFeatures(goarch string, fn asm.Func) string {
 	return joinFeatureSet(always)
 }
 
+// isX86IntrinsicOnlySafeFeature reports whether enabling feat on an amd64 outer
+// function cannot cause LLVM ISel to emit non-SSE2 baseline instructions on
+// fallback paths that never call the corresponding intrinsic.
+//
+// Restricted to amd64 (where SSE2 is architectural baseline) because features
+// like +aes/+pclmul/+sha imply +sse2 in LLVM's X86 subtarget, which could emit
+// SSE2 instructions on non-SSE2 386 CPUs.
+func isX86IntrinsicOnlySafeFeature(goarch, triple, feat string) bool {
+	if goarch == "386" {
+		return false
+	}
+	switch feat {
+	case "+aes", "+pclmul", "+crc32", "+rdrnd", "+rdseed":
+		return true
+	case "+sha":
+		return matchesX86Target(goarch, triple)
+	default:
+		return false
+	}
+}
+
+// OuterFunctionFeatures returns the sorted comma-separated x86 target features
+// safe to attach to the outer function definition for goarch/triple. It merges
+// AlwaysExecutedFeatures with intrinsic-only features used in fn (without
+// promoting +sse4.1/+sse4.2/+ssse3/+avx/+avx512f) so early-return length checks
+// in CRC32/AES/PCLMUL/SHA functions never degrade hot loops into per-instruction
+// noinline stack-spill helpers.
+func OuterFunctionFeatures(goarch, triple string, fn asm.Func) string {
+	set := map[string]bool{}
+	if always := AlwaysExecutedFeatures(goarch, fn); always != "" {
+		for _, f := range strings.Split(always, ",") {
+			if f != "" {
+				set[f] = true
+			}
+		}
+	}
+	if !matchesX86Target(goarch, triple) {
+		// Cross-target or target-agnostic lowering uses portable SHA IR.
+		delete(set, "+sha")
+	}
+	for _, ins := range fn.Instrs {
+		for _, f := range RequiredInstrFeatures(goarch, ins) {
+			if isX86IntrinsicOnlySafeFeature(goarch, triple, f) {
+				set[f] = true
+			}
+		}
+	}
+	return joinFeatureSet(set)
+}
+
+func x86InstrNeedsScratchHelper(goarch string, ins asm.Instr, hasOuter func(...string) bool) bool {
+	op := strings.ToUpper(string(ins.Op))
+	baseOp, _, _ := strings.Cut(op, ".")
+	switch {
+	case strings.HasPrefix(baseOp, "CRC32"):
+		return false // CRC32 helper passes scalar integers directly (no stack scratch).
+	case baseOp == "PCLMULQDQ" || baseOp == "VPCLMULQDQ":
+		return !hasOuter("+pclmul")
+	case baseOp == "SHA256MSG1" || baseOp == "SHA256MSG2" || baseOp == "SHA256RNDS2" ||
+		baseOp == "SHA1NEXTE" || baseOp == "SHA1MSG1" || baseOp == "SHA1MSG2" || baseOp == "SHA1RNDS4":
+		return false // SHA falls back to portable IR without stack scratch helpers.
+	case baseOp == "RDRANDW" || baseOp == "RDRANDL" || baseOp == "RDRANDQ" ||
+		baseOp == "RDSEEDW" || baseOp == "RDSEEDL" || baseOp == "RDSEEDQ" ||
+		baseOp == "STMXCSR" || baseOp == "LDMXCSR" || baseOp == "VSTMXCSR" || baseOp == "VLDMXCSR":
+		return false
+	default:
+		need := RequiredInstrFeatures(goarch, ins)
+		return len(need) > 0 && !hasOuter(need...)
+	}
+}
+
 func x86LocalBranchTarget(ins asm.Instr, labelToIdx map[string]int) (int, bool) {
 	if len(ins.Args) != 1 {
 		return 0, false
@@ -293,8 +367,12 @@ func (c *amd64Ctx) initFeatureOutlining(fn asm.Func, attrRef func(string) string
 	}
 	c.usedSymbols = usedSymbols
 	c.outerFeatures = parseExplicitTargetFeatures(c.sig.Attrs)
-	if always := AlwaysExecutedFeatures(c.goarch, fn); always != "" {
-		for _, f := range strings.Split(always, ",") {
+	outer := AlwaysExecutedFeatures(c.goarch, fn)
+	if attrRef != nil {
+		outer = OuterFunctionFeatures(c.goarch, c.targetTriple, fn)
+	}
+	if outer != "" {
+		for _, f := range strings.Split(outer, ",") {
 			if f != "" {
 				c.outerFeatures[f] = true
 			}
@@ -307,8 +385,7 @@ func (c *amd64Ctx) initFeatureOutlining(fn asm.Func, attrRef func(string) string
 	}
 	for _, blk := range c.blocks {
 		for _, ins := range blk.instrs {
-			need := RequiredInstrFeatures(c.goarch, ins)
-			if len(need) > 0 && !c.hasOuterFeatures(need...) {
+			if x86InstrNeedsScratchHelper(c.goarch, ins, c.hasOuterFeatures) {
 				c.needsFeatScratch = true
 				return
 			}
@@ -352,7 +429,7 @@ func (c *amd64Ctx) getOrDefineFeatHelper(key, retTy, params, features, body stri
 
 func (c *amd64Ctx) emitX86CRC32Call(suffix, retTy, accTy, accVal, srcTy, srcVal string) string {
 	t := c.newTmp()
-	if c.hasOuterFeatures("+crc32", "+sse4.2") {
+	if c.hasOuterFeatures("+crc32") {
 		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.x86.sse42.crc32.%s(%s %s, %s %s)\n",
 			t, retTy, suffix, accTy, accVal, srcTy, srcVal)
 		return "%" + t
@@ -446,7 +523,7 @@ func (c *amd64Ctx) emitX86PShufB128(src, mask string) string {
 func (c *amd64Ctx) emitX86PCLMULQDQ(a, b string, imm int64) string {
 	imm &= 0xff
 	t := c.newTmp()
-	if c.hasOuterFeatures("+pclmul", "+sse4.1") {
+	if c.hasOuterFeatures("+pclmul") {
 		fmt.Fprintf(c.b, "  %%%s = call <2 x i64> @llvm.x86.pclmulqdq(<2 x i64> %s, <2 x i64> %s, i8 %d)\n", t, a, b, imm)
 		return "%" + t
 	}

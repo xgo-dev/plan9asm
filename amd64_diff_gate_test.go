@@ -158,12 +158,38 @@ func TestAMD64MachineCodeDifferentialGate(t *testing.T) {
 		t.Fatalf("llc x86_64 object compile failed: %v\n%s", err, out)
 	}
 
-	// Step B: Re-target the -O2 optimized IR to the host triple (identical on
-	// amd64, preserving real x86 #DE inline asm; on non-amd64 hosts like
-	// arm64-apple-darwin, substitute the x86 #DE inline asm trap with portable
-	// @llvm.trap() after X86TTI -O2 has folded constant x86 intrinsics).
+	// Step B: Build host-executable object.
+	// On amd64 hosts, reuse the native x86_64 -O2 IR directly (real #DE inline
+	// asm and hardware SHA-NI intrinsics). On non-amd64 hosts (e.g. arm64-apple-darwin),
+	// translate a target-agnostic module so SHA-NI exercises the portable software
+	// IR fallback and #DE uses portable @llvm.trap(), then run LLVM 22 -O2.
 	hostIR := strings.Replace(optIR, `target triple = "x86_64-unknown-linux-gnu"`, `target triple = "`+hostTriple+`"`, 1)
 	if runtime.GOARCH != "amd64" {
+		portRes, err := TranslateGoModule(pkg, asmSrc, GoModuleOptions{
+			FileName:   "diff_gate_amd64.s",
+			GOOS:       "linux",
+			GOARCH:     "amd64",
+			ResolveSym: resolve,
+		})
+		if err != nil {
+			t.Fatalf("TranslateGoModule(diff_gate_amd64.s portable) failed: %v", err)
+		}
+		portRawIR := "target triple = \"x86_64-unknown-linux-gnu\"\n" + portRes.Module.String()
+		portRes.Module.Dispose()
+		portRawPath := filepath.Join(tmp, "diff_gate_portable_raw.ll")
+		portOptPath := filepath.Join(tmp, "diff_gate_portable_opt.ll")
+		if err := os.WriteFile(portRawPath, []byte(portRawIR), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		portOptCmd := exec.Command(optTool, "-passes=default<O2>", "-S", portRawPath, "-o", portOptPath)
+		if out, err := portOptCmd.CombinedOutput(); err != nil {
+			t.Fatalf("LLVM 22 opt -O2 (portable) failed: %v\n%s", err, out)
+		}
+		portOptBytes, err := os.ReadFile(portOptPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hostIR = strings.Replace(string(portOptBytes), `target triple = "x86_64-unknown-linux-gnu"`, `target triple = "`+hostTriple+`"`, 1)
 		const deAsm = `call void asm sideeffect "xorl %eax, %eax; divl %eax", "~{eax},~{edx},~{flags}"()`
 		if strings.Contains(hostIR, deAsm) {
 			hostIR = strings.ReplaceAll(hostIR, deAsm, "call void @llvm.trap()")
@@ -208,6 +234,18 @@ extern void diffPCMPESTRI0C(uint8_t *needle, uint8_t *hay, uint64_t nLen, uint64
 extern void diffSHA256Block(uint32_t *state, uint8_t *block);
 extern void diffSHA1Block(uint32_t *state, uint8_t *block);
 extern void diffVecByteShifts(uint64_t lo, uint64_t hi, uint64_t *out);
+
+static int host_has_sha(void) {
+#if defined(__x86_64__) || defined(_M_X64)
+    uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
+    __asm__ __volatile__("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0), "c"(0));
+    if (eax < 7) return 0;
+    __asm__ __volatile__("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(7), "c"(0));
+    return (int)((ebx >> 29) & 1U);
+#else
+    return 1;
+#endif
+}
 
 static void print_u64s(const uint64_t *v, int n) {
     for (int i = 0; i < n; i++) {
@@ -347,33 +385,35 @@ int main(void) {
         printf("pcmpestri0c[%d]=", i); print_u64s(out8, 8); putchar('\n');
     }
 
-    const char *shaMsgs[] = {"", "abc", "0123456789abcdef0123456789abcdef0123456789abcdef"};
-    for (int i = 0; i < 3; i++) {
-        uint8_t block[64];
-        memset(block, 0, sizeof(block));
-        size_t n = strlen(shaMsgs[i]);
-        memcpy(block, shaMsgs[i], n);
-        block[n] = 0x80;
-        put_be64(block + 56, (uint64_t)n * 8ULL);
+    if (host_has_sha()) {
+        const char *shaMsgs[] = {"", "abc", "0123456789abcdef0123456789abcdef0123456789abcdef"};
+        for (int i = 0; i < 3; i++) {
+            uint8_t block[64];
+            memset(block, 0, sizeof(block));
+            size_t n = strlen(shaMsgs[i]);
+            memcpy(block, shaMsgs[i], n);
+            block[n] = 0x80;
+            put_be64(block + 56, (uint64_t)n * 8ULL);
 
-        uint32_t st256[8] = {
-            0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU,
-            0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U
-        };
-        diffSHA256Block(st256, block);
-        uint8_t d256[32];
-        for (int j = 0; j < 8; j++) put_be32(d256 + 4*j, st256[j]);
-        printf("sha256[%d]=", i);
-        for (int j = 0; j < 32; j++) printf("%02x", d256[j]);
-        putchar('\n');
+            uint32_t st256[8] = {
+                0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU,
+                0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U
+            };
+            diffSHA256Block(st256, block);
+            uint8_t d256[32];
+            for (int j = 0; j < 8; j++) put_be32(d256 + 4*j, st256[j]);
+            printf("sha256[%d]=", i);
+            for (int j = 0; j < 32; j++) printf("%02x", d256[j]);
+            putchar('\n');
 
-        uint32_t st1[5] = {0x67452301U, 0xefcdab89U, 0x98badcfeU, 0x10325476U, 0xc3d2e1f0U};
-        diffSHA1Block(st1, block);
-        uint8_t d1[20];
-        for (int j = 0; j < 5; j++) put_be32(d1 + 4*j, st1[j]);
-        printf("sha1[%d]=", i);
-        for (int j = 0; j < 20; j++) printf("%02x", d1[j]);
-        putchar('\n');
+            uint32_t st1[5] = {0x67452301U, 0xefcdab89U, 0x98badcfeU, 0x10325476U, 0xc3d2e1f0U};
+            diffSHA1Block(st1, block);
+            uint8_t d1[20];
+            for (int j = 0; j < 5; j++) put_be32(d1 + 4*j, st1[j]);
+            printf("sha1[%d]=", i);
+            for (int j = 0; j < 20; j++) printf("%02x", d1[j]);
+            putchar('\n');
+        }
     }
     {
         uint64_t vbs[8] = {0};
@@ -485,18 +525,25 @@ int main(void) {
 		}
 	}
 
-	// Full SHA-NI FIPS 180-4 verification against Go stdlib crypto/sha256 & crypto/sha1!
+	// Full SHA-NI FIPS 180-4 verification against Go stdlib crypto/sha256 & crypto/sha1
+	// (always executed on non-amd64 via portable IR fallback, and on amd64 hosts with SHA-NI).
 	shaMsgs := []string{"", "abc", "0123456789abcdef0123456789abcdef0123456789abcdef"}
-	for i, msg := range shaMsgs {
-		want256 := sha256.Sum256([]byte(msg))
-		got256 := llvmMap[fmt.Sprintf("sha256[%d]", i)]
-		if got256 != hex.EncodeToString(want256[:]) {
-			t.Fatalf("SHA-NI diffSHA256Block(%q) = %s, want %x", msg, got256, want256)
-		}
-		want1 := sha1.Sum([]byte(msg))
-		got1 := llvmMap[fmt.Sprintf("sha1[%d]", i)]
-		if got1 != hex.EncodeToString(want1[:]) {
-			t.Fatalf("SHA-NI diffSHA1Block(%q) = %s, want %x", msg, got1, want1)
+	_, ranSHA := llvmMap["sha256[0]"]
+	if runtime.GOARCH != "amd64" && !ranSHA {
+		t.Fatalf("portable SHA-NI execution missing sha256[0]")
+	}
+	if ranSHA {
+		for i, msg := range shaMsgs {
+			want256 := sha256.Sum256([]byte(msg))
+			got256 := llvmMap[fmt.Sprintf("sha256[%d]", i)]
+			if got256 != hex.EncodeToString(want256[:]) {
+				t.Fatalf("SHA-NI diffSHA256Block(%q) = %s, want %x", msg, got256, want256)
+			}
+			want1 := sha1.Sum([]byte(msg))
+			got1 := llvmMap[fmt.Sprintf("sha1[%d]", i)]
+			if got1 != hex.EncodeToString(want1[:]) {
+				t.Fatalf("SHA-NI diffSHA1Block(%q) = %s, want %x", msg, got1, want1)
+			}
 		}
 	}
 

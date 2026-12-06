@@ -484,8 +484,11 @@ aes_path:
 	opt := runOptO2(t, ir)
 	verifyLLVMWithTargetLLC(t, opt, triple)
 
-	// Inspect baseline llc assembly of @Dispatch and @DispatchExt: must contain
-	// ZERO VEX/EVEX/AES/PCLMUL encodings so baseline CPUs (e.g. Nehalem) never SIGILL.
+	// Inspect baseline llc assembly of @Dispatch and @DispatchExt:
+	// - @Dispatch must contain ZERO VEX/EVEX/AES/PCLMUL encodings anywhere.
+	// - @DispatchExt uses intrinsic-only +aes,+pclmul (never promoting VEX/EVEX/
+	//   SSSE3/SSE4.1/SSE4.2), so it must contain ZERO VEX/EVEX encodings anywhere
+	//   and ZERO aesenc/pclmul outside its guarded aes_path basic block.
 	llc := findLLVM22Tool("llc")
 	if llc == "" {
 		t.Fatal("LLVM 22 llc not found")
@@ -501,9 +504,28 @@ aes_path:
 		if outerAsm == "" {
 			t.Fatalf("could not locate %s in llc asm output:\n%s", fnName, asmOut)
 		}
-		for _, forbidden := range []string{"vmov", "vfixup", "vaes", "aesenc", "pclmul", "vzeroupper", "%ymm", "%zmm"} {
+		forbiddenAll := []string{"vmov", "vfixup", "vaes", "vzeroupper", "%ymm", "%zmm"}
+		if fnName == "Dispatch" {
+			forbiddenAll = append(forbiddenAll, "aesenc", "pclmul")
+		}
+		for _, forbidden := range forbiddenAll {
 			if strings.Contains(outerAsm, forbidden) {
 				t.Fatalf("outer @%s contains extended encoding %q (would SIGILL on baseline CPU):\n%s", fnName, forbidden, outerAsm)
+			}
+		}
+		if fnName == "DispatchExt" {
+			inGuardedPath := false
+			for _, line := range strings.Split(outerAsm, "\n") {
+				if strings.HasPrefix(line, "# %bb.") || strings.HasPrefix(line, ".LBB") {
+					inGuardedPath = strings.Contains(line, "aes_path")
+				}
+				if !inGuardedPath {
+					for _, extOp := range []string{"aesenc", "pclmul"} {
+						if strings.Contains(line, extOp) {
+							t.Fatalf("fallback path of @DispatchExt contains %q (would SIGILL on baseline CPU):\n%s", extOp, outerAsm)
+						}
+					}
+				}
 			}
 		}
 	}
