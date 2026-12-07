@@ -1,0 +1,13 @@
+386:reflect.makeFuncStub
+386:reflect.methodValueCall
+amd64:reflect.makeFuncStub
+amd64:reflect.methodValueCall
+arm:reflect.makeFuncStub
+arm:reflect.methodValueCall
+arm64:reflect.makeFuncStub
+arm64:reflect.methodValueCall
+amd64:runtime.debugCallV2
+linux/arm:runtime.vdsoCall
+linux/arm64:runtime.walltime
+linux/arm64:runtime.nanotime1
+linux/arm64:runtime.vgetrandom1

@@ -43,6 +43,8 @@ func TestGoTranslateHelperCoverage(t *testing.T) {
 	}{
 		{"name+8", "name", 8, false, ""},
 		{"name-4", "name", -4, false, ""},
+		{"·symtbl+(4+4)", "·symtbl", 8, false, ""},
+		{"·symtbl+4*2", "·symtbl", 8, false, ""},
 		{"plain", "plain", 0, false, ""},
 		{"target<>(SB)", "target<>", 0, false, "CALL"},
 	} {
@@ -135,7 +137,7 @@ func TestGoTranslateTypeCoverage(t *testing.T) {
 		{alias, "arm64", I64, true},
 		{types.Typ[types.Complex64], "amd64", "", false},
 		{types.NewStruct(nil, nil), "amd64", LLVMType("[0 x i8]"), true},
-		{types.NewStruct([]*types.Var{types.NewVar(token.NoPos, nil, "x", types.Typ[types.Int])}, nil), "amd64", "", false},
+		{types.NewStruct([]*types.Var{types.NewVar(token.NoPos, nil, "x", types.Typ[types.Int])}, nil), "amd64", LLVMType("{ i64 }"), true},
 	} {
 		got, err := goLLVMTypeForType(tc.typ, tc.goarch)
 		if (err == nil) != tc.ok || got != tc.want {
@@ -223,10 +225,13 @@ func cmp(a, b int) int { return a }
 	if err != nil {
 		t.Fatalf("goSigsForAsmFile() error = %v", err)
 	}
-	for _, want := range []string{"test/pkg.Plain", "runtime.cmp", "test/pkg.localhelper", "test/pkg.localtarget"} {
+	for _, want := range []string{"test/pkg.Plain", "runtime.cmp", "test/pkg.localhelper"} {
 		if _, ok := sigs[want]; !ok {
 			t.Fatalf("missing signature %q", want)
 		}
+	}
+	if _, ok := sigs["test/pkg.localtarget"]; ok {
+		t.Fatalf("ARM64 private tail target<> should defer to BindGoARM64ABI0TailDeclarations")
 	}
 	if _, ok := sigs["test/pkg.undeclared_call"]; ok {
 		t.Fatalf("ordinary unresolved CALL unexpectedly received a synthesized signature")
@@ -359,5 +364,29 @@ JMP external_symbol(SB)
 	})
 	if err == nil || !strings.Contains(err.Error(), "missing signature for file-local assembly") {
 		t.Fatalf("undeclared trampoline must not receive a guessed void signature: %v", err)
+	}
+}
+
+func TestGoModuleValidatesOnlyKeptFrames(t *testing.T) {
+	pkg := mustGoPackage(t, "test/pkg", "package testpkg\nfunc F(a uint64) uint64\nfunc Other()\n")
+	for _, body := range []string{"MOVD caller-8(FP), R1", "MOVD MISSING(R2), R1"} {
+		for _, expanded := range []bool{false, true} {
+			src := []byte("TEXT ·F(SB),4,$0-16\nMOVD a(FP),R1\nMOVD R1,ret+8(FP)\nRET\nTEXT ·Other(SB),4,$0-0\n" + body + "\nRET\n")
+			opt := GoModuleOptions{GOARCH: "arm64", GOOS: "linux", TargetTriple: "aarch64-unknown-linux-gnu", ResolveSym: testResolveSym("test/pkg"), SourcePreprocessed: expanded}
+			if tr, err := TranslateGoModule(pkg, src, opt); err == nil {
+				tr.Module.Dispose()
+				t.Fatalf("accepted %s (expanded=%v)", body, expanded)
+			}
+			opt.KeepFunc = func(raw, resolved string) bool { return resolved == "test/pkg.F" }
+			tr, err := TranslateGoModule(pkg, src, opt)
+			if err != nil {
+				t.Fatalf("filtered %s (expanded=%v): %v", body, expanded, err)
+			}
+			ir := tr.Module.String()
+			tr.Module.Dispose()
+			if strings.Contains(ir, "Other") || !strings.Contains(ir, "test/pkg.F") {
+				t.Fatalf("filtered module = %s", ir)
+			}
+		}
 	}
 }

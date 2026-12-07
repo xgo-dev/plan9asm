@@ -183,20 +183,30 @@ if parse_errs:
     raise SystemExit(f"{target}: parse errors remain: {top}")
 PY
 
+  native_frame=$(paste -sd, scripts/stdlib-native-frame-functions.txt)
   echo "==> transpile+compile $target_label"
   out_dir="$tmp_root/$target_name-ll"
   meta="$tmp_root/$target_name-meta.json"
-  env "${target_env[@]}" GOTOOLCHAIN=local "$plan9asm_cmd" transpile -goos="$goos" -goarch="$goarch" -dir "$out_dir" -meta "$meta" std >/dev/null
+  env "${target_env[@]}" GOTOOLCHAIN=local "$plan9asm_cmd" transpile -external "$native_frame" -goos="$goos" -goarch="$goarch" -dir "$out_dir" -meta "$meta" std >/dev/null
 
   ll_count=$(find "$out_dir" -name '*.ll' | wc -l | tr -d ' ')
   if [ "$ll_count" -eq 0 ]; then
     echo "$goos/$goarch: no .ll files generated" >&2
     exit 1
   fi
-  echo "compiled corpus $target_label: ll_files=$ll_count"
+  expected=$("$python_cmd" -c 'import json, sys; sys.stdout.write(str(json.load(open(sys.argv[1], encoding="utf-8"))["asm_files"]))' "$json")
+  if [[ "$ll_count" != "$expected" ]]; then
+    echo "$target_label: scanned $expected assembly files, generated $ll_count IR files" >&2
+    exit 1
+  fi
 
   while IFS= read -r ll; do
     obj="${ll%.ll}.o"
     "$llc_cmd" -mtriple="$triple" -filetype=obj "$ll" -o "$obj"
+    if [[ ! -s "$obj" ]]; then
+      echo "$target_label: missing or empty object for $ll" >&2
+      exit 1
+    fi
   done < <(find "$out_dir" -name '*.ll' | sort)
+  echo "compiled corpus $target_label: source_files=$expected object_files=$ll_count"
 done

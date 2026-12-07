@@ -92,6 +92,13 @@ Go's native assembler before requiring plan9asm lowering support.
   instructions; these require parser, lowering, and object compilation checks
   but are never executed merely for coverage
 
+Reserved or invalid encodings can be tested for rejection. A valid form whose
+ISA leaves some results undefined has no portable expected value for those
+results. Privileged execution needs an appropriate system context. Functional
+differential tests can check the data effects of non-temporal accesses, and
+object disassembly can check the hint's opcode. Cache behavior needs hardware
+measurements separate from these conformance gates.
+
 The scanner reports name, encoder-table, form-lowering, context-required,
 unsupported, and runtime-verified coverage separately. Compile-only is an
 execution policy recorded by conformance metadata rather than a lowering
@@ -120,6 +127,29 @@ compile-only forms must carry an explicit reason and still compile and link.
 The complete opcode and encoder-form catalogs remain visible even where
 implementation or concrete-case generation is still pending.
 
+## Private x86 floating-point state spills
+
+On an explicit native x86 target, `FXSAVE`/`FXRSTOR` and their 64-bit
+encodings support a matched spill and reload in one basic block. The sequence
+uses `FINIT` to establish masked x87 exceptions, then aligns a private frame
+address with `LEA off(SP), reg`, `ADD $15, reg`, and `AND $-16, reg`. Use
+the native register width for those three instructions and reserve 512 bytes
+plus the alignment padding in the `TEXT` frame. The address and image are
+private to the spill sequence, with direct inspection and calls rejected.
+The reload restores x87/MMX, the architectural XMM lanes, and MXCSR.
+
+The standard-layout `XSAVE`/`XRSTOR` variants support the x87, SSE and AVX
+components in the same private form. Use 64-byte alignment and reserve 576 bytes
+plus alignment padding, or 832 bytes plus padding when saving AVX. Zero the
+64-byte header at offset 512 with contiguous 4-byte stores on 386 or 8-byte
+stores on amd64. Set `MOVL $mask, AX` and `MOVL $0, DX` immediately before each
+instruction, with a literal mask from 0 through 7. The restore can request a
+subset of the saved components. The translated code honors XCR0, including
+leaving the destination and MXCSR alone when their requested components are
+disabled. Saving x87 still requires masked exceptions established with
+`FINIT`. Execution requires CPU and OS support for XSAVE. Additional
+components, compacted formats and externally visible images are unsupported.
+
 ## Commands
 
 Generate a complete JSON opcode, encoder-table form, and observed concrete-form
@@ -141,6 +171,19 @@ Run the cross-version regression gate:
 
     scripts/check-go-asm-coverage.sh
 
+Run the generated operand-format gate with Go 1.27 and LLVM 22:
+
+    scripts/check-go-format-objects.sh
+
+This gate uses `-corpus go-formats -verify-obj`. It checks each generated
+candidate with the selected SDK's `go tool asm` before grouping instructions
+by operand shape. ARM64 uses `GOEXPERIMENT=simd` on SDKs with the SVE encoder.
+The gate then compiles all distinct inputs for each form classified
+as supported. An object failure on any input fails object verification for
+that form. The broader `-corpus formats` mode also probes synthetic
+combinations outside the Go assembler's accepted syntax and encodings.
+Context-dependent and explicitly unsupported forms remain in the report.
+
 Run the selected standard-library corpus through parser, form-level lowering,
 whole-file translation, and LLVM object compilation:
 
@@ -150,6 +193,13 @@ Run the pinned, complete `x/arch` ARM64 Plan 9 decoder corpus and the
 native-Go-accepted family subset:
 
     scripts/check-arm64-plan9-corpus.sh
+
+The decoder includes two store-exclusive encodings that Go rejects as
+architecturally constrained unpredictable. In `STLXR R9, (R7), R9` the status
+register overlaps the stored value. In `STXRW R29, (R27), R27` it overlaps
+the address. The scanner groups instances by operand kinds, so a rejected
+instance marks its whole form unsupported in the decoder report. The
+native-Go-accepted subset is checked separately.
 
 Discover public modules containing Go assembly from the official index:
 
@@ -199,9 +249,12 @@ The machine-readable manifest is
 from an llgo issue or the ecosystem scan, the module version, and the exact
 assembly package/file inventory for every target in the complete 386, amd64,
 ARM, ARM64, and WebAssembly matrix.
-The runner first verifies that the pinned version is still the module's
-`@latest`, then uses `<module>/...` so every package in the module is examined.
-It translates and LLVM-compiles every selected `.s` file. Missing target
+The runner verifies that the pinned version is still the module's `@latest`.
+If the latest release cannot build on the matrix, a `blocked_latest` entry
+records that exact version and the reason. The runner continues testing the
+last buildable pin and requests a pin review when a new release appears. It
+uses `<module>/...` to examine every package and LLVM-compiles every selected
+`.s` file. Missing target
 reports, newly added or removed assembly packages/files, package-load errors,
 translation errors, and object-compilation errors all fail the suite.
 Package ownership is matched by exact module path, so a v1 suite cannot
@@ -213,7 +266,7 @@ The currently tracked reports are:
 - `xgo-dev/llgo#2552`: `github.com/klauspost/compress v1.20.0`
 - `xgo-dev/llgo#2576`: `github.com/tmthrgd/go-hex` at its latest pseudo-version
 
-The ecosystem scan also pins these latest modules:
+The ecosystem scan also pins these modules:
 
 - `github.com/RoaringBitmap/roaring v1.9.4`
 - `github.com/anacrolix/mmsg v1.1.1`
@@ -291,14 +344,88 @@ official architecture inventory. The latest Go additionally runs the four-
 architecture Linux link/execution smoke. macOS and Windows jobs on the latest
 Go release are auxiliary host-integration checks, not the only source of
 target coverage.
+The SVE cross-runtime test compares interleaved structure loads and stores,
+index generation, and B/H/S/D ZIP, UZP and TRN operations against Go assembler
+output at 128-, 256- and 512-bit vector lengths under QEMU. A second test checks
+first-fault and non-faulting loads across a protected page and compares both
+the accessible data and FFR. It also checks fixed-block replication at 128,
+256, 384 and 512 bits. The octaword variants run at lengths of at least 256 bits. The
+SVE2.1 gate uses QEMU 10.1 or later to execute Go assembler and LLVM outputs
+for predicate counter operations and two- and four-register contiguous
+loads and stores. It compares masked memory, NZCV, and the shared P/PN
+register bits. Non-temporal forms also have an instruction-selection check.
+The same gate covers quadword structure loads and stores and permutations at
+128, 256, 384, 512 and 1024 bits. The F64MM `.Q` permutations execute from
+256 bits onward. A vector-length guard is also exercised at 128 bits to
+check that optimization keeps the potentially trapping instruction in its
+original control flow.
+The gather/scatter checks cover unscaled scalar offsets, low-doubleword vector
+bases and guard-page masking. The predicate checks compare both masks of a
+`PWHILE` pair, including lengths that cross the register boundary. They also
+exercise the address-conflict forms `PWHILERW` and `PWHILEWR` and compare NZCV
+against the Go assembler output.
+The address and predicate-move checks cover `ZADR` scaling and 32-bit index
+extension, plus both directions of `ZPMOV` for each legal lane. They compare
+the full destination register to check zeroing and lane preservation.
+The SVE data-processing gate also compares widening, narrowing, shifts,
+multiply and accumulate, permutation, and integer and floating-point reduction
+and conversion. Each predicate input is exercised with a mixed mask and an
+empty mask. For newer zeroing encodings the oracle uses the corresponding
+merging machine instruction with a cleared destination. The added floating-
+point operations require ordered floating-point effects when the function
+explicitly accesses FPCR or FPSR. Such combinations currently require context.
+The extended checks cover predicate selection and iteration with NZCV,
+byte and halfword MATCH, widening polynomial multiply, AES and SM4,
+packed table lookup, complex arithmetic, bfloat16, and integer and floating
+matrix operations. FMMLA with doubleword elements executes only at vector
+lengths of at least 256 bits. A guarded dead-result case checks that optimization
+preserves the potentially trapping instruction and its control flow.
+The Go spelling `PSEL Pm.B, Pn.B, Pg, Pd.B` uses the encoding of predicate
+SEL. The MOVPRFX tests pair it with a compatible merging ZADD in the same block.
+
+Set `PLAN9ASM_SVE2P2_QEMU` to a QEMU build with SVE2.2 and LUT support to run
+`TestARM64SVE2p2RoundExpandAndLookup`. It compares native Go encodings at
+128, 256, 384, 512, and 1024 bits. It covers bounded-integer rounding with
+FPCR and FPSR, predicate first/last indices, expand, absolute min/max, zeroing
+narrowing conversions, and single- and double-register lookup tables. The
+single-register halfword `ZLUTI4` also has a vector-length guard test at 128 bits.
+
+The same QEMU setting enables `TestARM64SVEFP8AndCryptoTuples` on builds with
+the FP8 and SVE AES2 extensions. It compares FP8 conversion, dot products,
+multiply-accumulate and matrix multiply over four FPMR settings, as well as
+two- and four-register AES rounds and quadword polynomial multiply and
+accumulate. The test includes overlapping source and destination registers
+and compares the whole output tuple, plus FPSR for FP8.
+
+The official corpus still rejects the checked-pointer arithmetic forms,
+half-to-single `ZFMMLA`, and exception-level operations. SVE2.3 forms in the
+generated corpus also require a newer execution backend. The current QEMU
+reference traps on those instructions. Go assembler acceptance of conflicting
+lane spellings is kept separate from valid architectural operand coverage.
+
+The x86 execution tests cover 386 word register saves and the x87 examine,
+extract, scale, and partial-remainder operations. The portable x87 path uses
+full binary80 precision for `FSCALE` and a bounded partial quotient in
+`FPREM` and `FPREM1`. The tests drive partial remainders through convergence
+and compare the completed remainder and quotient flags on x86 hardware.
+For a QEMU run, directed checks cover the status bits where that emulator
+differs from the hardware specification.
+The eight x87 transcendental instructions use native x87 execution.
+`FPTAN` and `FSINCOS` track the conditional push by comparing hardware TOP
+before and after the instruction. The software mode reports that these
+operations require hardware lowering. The ABI0 checker recognizes in-range x87 constants and requires every
+consumed stack slot to be defined on all reaching paths.
+
 Cross object compilation and cross execution are reported separately:
 successful `.o` generation alone is not an executable conformance claim.
 
 ## Go 1.20 through Go 1.27 differences
 
 The checked baseline stores a fingerprint for every Go minor version and
-architecture. It detects any form changing among supported, context-required,
-unsupported, or parser-failed states.
+architecture. `scripts/check-go-asm-coverage.sh` requires an exact coverage
+fingerprint match on Go 1.27, and enforces monotonic non-regression on older
+Go releases (`supported_forms` must not decrease and `unsupported_forms` must
+not increase, with zero parse failures).
 
 This version range describes the union of official namespaces, encoder tables,
 and assembler source corpora. The executable conformance cases are shared when
@@ -324,31 +451,102 @@ union is intentional: operand-class names and generated SVE encoders evolve
 between releases, so using only the newest tree would lose forms that existed
 in earlier supported releases.
 
-The Go 1.27 snapshot currently reports:
+The Go 1.27 `go-asm` snapshot reports three separated verification metrics per architecture:
 
-| GOARCH | official names | encoder forms | observed ops | observed forms | supported | context | unsupported | runtime verified | parse failures |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 386 | 1600 shared x86 names | 4997 shared x86 forms | 21 | 60 | 41 | 6 | 13 | 0 | 0 |
-| amd64 | 1600 shared x86 names | 4997 shared x86 forms | 1456 | 6742 | 755 | 6 | 5981 | 35 | 0 |
-| arm | 181 | 528 | 135 | 500 | 312 | 34 | 154 | 0 | 0 |
-| arm64 | 1417 including SVE | 2964 | 1281 | 1980 | 457 | 47 | 1476 | 62 | 0 |
-| wasm | 463 | 463 opcode-only rows | 71 | 120 | 0 | 120 | 0 | 0 | 0 |
+1. **`ir_generated_forms`**: concrete forms that lower to LLVM IR without error.
+2. **`object_compiled_forms`** (`-verify-obj`): forms whose emitted IR is compiled by **LLVM 22 `llc -filetype=obj -o <tmp.o>`** into a real non-empty object file (`0` object-emission failures).
+3. **`diff_verified_forms`, `diff_expected_only_forms`, & `hw_pending_forms`** (`-diff-report <file>`): populated **strictly from an actual per-input differential execution report** (never copied from the static manifest). Each executed case records its `verification_mode` (`"native_diff"` when every input was compared bit-for-bit against Go's native assembler oracle vs `"expected_value_only"` when only expected-value checks ran); only `"native_diff"` cases with `compared_inputs > 0` and `failed_inputs == 0` contribute to `diff_verified_forms` and `diff_report_compared_inputs`. Without `-diff-report`, `diff_report_loaded` is `false` and `diff_verified_forms` is `0`, while the static manifest counts remain visible separately under `manifest_execute_forms` and `manifest_hw_gated_forms`.
 
-These numbers describe current implementation progress, not completion.
-Encoder forms use Go's internal operand classes and are a complete machine-
-readable inventory of the encoder rows; the wasm count is deliberately an
-opcode-only inventory because its Go backend has no such table. Observed forms
-use plan9asm's concrete shape classification and can outnumber encoder rows
-because generated testdata varies registers, address shapes, and concrete
-encodings. The large amd64 gap is mostly the exhaustive legacy/SIMD/AVX test
-matrix. Go 1.27 adds the ARM64 SVE corpus and encoder tables; SVE register
-lists are parsed and every currently unsupported lowering form is reported
-explicitly instead of being hidden as a parse failure.
+See `testdata/coverage/go-asm-baseline.json` for the observed form counts by
+Go version and architecture. The Go encoder inventory counts operand classes.
+The official test corpus exercises concrete operands. A single encoder row
+can contribute several observed forms, and some rows have no corpus example.
+
+The differential report associates a completed fixture with the instruction
+forms listed for that fixture. Its counts describe coverage at fixture
+granularity. Individual branch paths, lane values, operand combinations and
+hardware features may require additional cases. Use the case IDs and input
+counts when comparing semantic coverage. The scanner checks the report's
+target and toolchain provenance, and validates its case totals before using it.
+
+Run the mandatory amd64 machine-code differential gate and produce an
+execution-traceable coverage report (fails loudly on amd64 if LLVM 22 is
+missing or zero cases execute):
+
+    rm -f /tmp/amd64-diff.json
+    PLAN9ASM_REQUIRE_AMD64_DIFF=1 PLAN9ASM_DIFF_REPORT_OUT=/tmp/amd64-diff.json \
+      go test -v -count=1 -run '^(TestAMD64ConformanceNativeGo|TestAMD64ConformanceLLVMRuntime|TestAMD64MachineCodeDifferentialGate|TestTranslateGoModuleAMD64X87StackAndConstants|TestAMD64PackedStringNativeDifferential|TestAMD64AVX512SpecialFPMachineCode|TestAMD64AVX512ERMachineCode)$' .
+
+    go run ./cmd/plan9asmscan \
+      -corpus go-asm -goroot "$(go env GOROOT)" -goos linux -goarch amd64 \
+      -repo-root . -verify-obj -diff-report /tmp/amd64-diff.json -format json \
+      | jq '{llvm: .object_compile_llvm_version, ir: .ir_generated_forms, obj: .object_compiled_forms, diff_loaded: .diff_report_loaded, diff: .diff_verified_forms, hw_pending: .hw_pending_forms, manifest_execute: .manifest_execute_forms, unsupported: .unsupported_catalog}'
 
 The machine-readable cross-version snapshots are in
-`testdata/coverage/go-asm-baseline.json`. A CI mismatch is blocking and
-must be investigated at form level before the snapshot is intentionally
-updated.
+`testdata/coverage/go-asm-baseline.json`. On Go 1.27, a CI fingerprint mismatch
+is blocking and must be investigated at form level before the snapshot is
+intentionally updated; on Go 1.20–1.26, any regression in `supported_forms`,
+increase in `unsupported_forms`, or parse failure is blocking.
+
+The amd64 differential job also runs the packed-string control matrix and the
+EVEX special floating-point matrix. The packed-string cases compare
+all eight SSE4.2 and VEX opcodes across all 256 control bytes, including
+RFLAGS and the implicit vector result. The EVEX cases compare the complete
+destination register and MXCSR using native Go encodings. EVEX execution
+requires AVX-512F/DQ/VL or an emulator. Object verification runs even when
+the execution host lacks those features. These matrix counts are logged
+separately from manifest-indexed differential coverage.
+
+The AVX-512ER matrix covers `VEXP2`, `VRCP28`, and `VRSQRT28` on explicit
+x86 targets. The lowerer emits the original instruction, including writemask,
+memory broadcasting and SAE. CI compares 76 native Go and LLVM EVEX forms.
+The same matrix checks the full ZMM result and MXCSR for 12 inputs per form
+on an AVX-512ER host. To execute on an emulator, set
+`PLAN9ASM_AVX512ER_RUNNER` to a wrapper that links the three supplied x86-64
+objects and prints the unsigned result of calling `round_check`. A return
+value of zero means all rows agree. The execution path was checked with Intel
+SDE 8.69.1 in Knights Landing mode.
+
+The WebAssembly runtime gate compares explicit Go ABI resume dispatch
+against machine code from `go tool asm` in Node, including PC ranges,
+unwinding, and stack-frame state. A second gate links tables using LLVM
+22 and executes the complete table and passive-segment lifecycle in Node.
+
+### WebAssembly module bindings
+
+Use `Options.WASMModule` or `GoModuleOptions.WASMModule` to bind table and
+passive-segment indices to a module's resources. Use a WebAssembly target
+triple. With no binding, a module-dependent instruction reports
+`ErrProbeNeedsContext`.
+
+- Bind each table index to its linked symbol and reference kind
+  (`WASMFuncRef` or `WASMExternRef`). For example, LLVM 22's `llvm-mc` can
+  define the table with `.tabletype t, externref, 2, 6`, `.globl t`, and
+  `t:`. `TableSize`, `TableGrow`, `TableFill`, `TableGet`, and
+  `TableCopy` use native Wasm instructions. Single-table instructions
+  default to table 0. `TableCopy $dst,$src` selects two tables, and bare
+  `TableCopy` uses table 0 for both.
+- Use `RefNull $0x70` for a null funcref or `RefNull $0x6f` for a null
+  externref. `TableGet` produces a reference of the bound table's type.
+  Reference arguments on the operand stack retain their Wasm type.
+- Bind `MemoryInit $data[, $memory]`, `DataDrop $data`,
+  `TableInit $elem[, $table]`, and `ElemDrop $elem` to companion Wasm
+  function imports. The companion instance owns the actual passive
+  segments and shares the translated instance's memory 0 and selected
+  tables. The init imports accept `(dest, source, length)` as i32 values
+  from the operand stack. Drop imports have no arguments. All return
+  void. Link the consumer with those imports and expose the resources
+  needed by the companion instance. `MemoryInit` supports wasm32 memory
+  0. The import provider can use actual `memory.init`, `data.drop`, `table.init` and `elem.drop`
+  operations, as in `testdata/conformance/wasm/passive-segments.wat`.
+
+The Go 1.27 assembler lists the bulk opcodes and omits their required
+index immediates. The binding API accepts the indices in source.
+Relocatable Wasm objects currently lack relocations for passive segment
+indices. The companion instance preserves the native segment lifetime
+across init and drop calls. `TestWasmModuleTableAndSegmentExecution`
+demonstrates instantiation with shared resources and verifies overlap,
+growth limits, drop idempotence, and bounds traps before any writes.
 
 ## Adding or changing an instruction
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -83,6 +84,32 @@ func TestRepositoryManifestTracksEcosystemDiscoveries(t *testing.T) {
 	}
 }
 
+func TestCheckLatestReleaseOnlyAllowsExactBlockedVersion(t *testing.T) {
+	library := libraryManifest{
+		ID:            "example",
+		Module:        "example.com/lib",
+		Version:       "v1.1.1",
+		BlockedLatest: &blockedRelease{Version: "v1.2.0", Reason: "fails to build for wasm"},
+	}
+	for _, tc := range []struct {
+		path, version, want string
+	}{
+		{library.Module, "v1.1.1", "latest version confirmed"},
+		{library.Module, "v1.2.0", "fails to build for wasm"},
+		{library.Module, "v1.2.1", ""},
+		{"example.com/other", "v1.2.0", ""},
+	} {
+		got, err := checkLatestRelease(library, moduleInfo{Path: tc.path, Version: tc.version})
+		if tc.want == "" {
+			if err == nil || !strings.Contains(err.Error(), "update the pinned corpus") {
+				t.Errorf("%s@%s: expected a pin update, got %q, %v", tc.path, tc.version, got, err)
+			}
+		} else if err != nil || !strings.Contains(got, tc.want) {
+			t.Errorf("%s@%s: got %q, %v, want %q", tc.path, tc.version, got, err, tc.want)
+		}
+	}
+}
+
 func TestTranslatorInvocationFiltersExactModule(t *testing.T) {
 	invocation := makeTranslatorInvocation("/corpus", "example.com/root", "/tmp/out", "/repo", "/bin/llc-22", "/tmp/report.json")
 	if invocation.Dir != "/corpus" {
@@ -140,5 +167,33 @@ func TestValidateReportRejectsInventoryDrift(t *testing.T) {
 	err := validateReport([]string{"linux/amd64"}, library, report)
 	if err == nil || !strings.Contains(err.Error(), "assembly inventory changed") {
 		t.Fatalf("validateReport() error = %v, want inventory failure", err)
+	}
+}
+
+func TestCorpusRequiresOneObjectPerAssemblyIR(t *testing.T) {
+	out := t.TempDir()
+	target := targetReport{Goos: "linux", Goarch: "amd64", TotalAsm: 1, Success: 1}
+	dir := filepath.Join(out, "linux-amd64", "example")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(dir, "test.s")
+	if err := os.WriteFile(base+".ll", []byte("target triple = \"x86_64-unknown-linux-gnu\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		content []byte
+	}{{"missing", nil}, {"empty", []byte{}}} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.content != nil {
+				if err := os.WriteFile(base+".o", tc.content, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := checkObjectArtifacts(out, []targetReport{target}); err == nil {
+				t.Fatal("accepted report without object")
+			}
+		})
 	}
 }

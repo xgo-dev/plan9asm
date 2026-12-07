@@ -22,12 +22,19 @@ type corpusManifest struct {
 }
 
 type libraryManifest struct {
-	ID        string                       `json:"id"`
-	Origin    string                       `json:"origin"`
-	Issues    []string                     `json:"issues,omitempty"`
-	Module    string                       `json:"module"`
-	Version   string                       `json:"version"`
-	Inventory map[string]expectedInventory `json:"inventory"`
+	ID            string                       `json:"id"`
+	Origin        string                       `json:"origin"`
+	Issues        []string                     `json:"issues,omitempty"`
+	Module        string                       `json:"module"`
+	Version       string                       `json:"version"`
+	BlockedLatest *blockedRelease              `json:"blocked_latest,omitempty"`
+	Inventory     map[string]expectedInventory `json:"inventory"`
+}
+
+// A blocked release allows the last buildable pin to retain the full matrix.
+type blockedRelease struct {
+	Version string `json:"version"`
+	Reason  string `json:"reason"`
 }
 
 type expectedInventory struct {
@@ -80,7 +87,7 @@ func main() {
 	translator := flag.String("translator", "", "path to the plan9asmll binary")
 	llc := flag.String("llc", "", "path to llc")
 	suite := flag.String("suite", "all", "suite id to run, or all")
-	checkLatest := flag.Bool("check-latest", true, "require each pinned module version to equal @latest")
+	checkLatest := flag.Bool("check-latest", true, "check each pinned module against @latest and documented blocked releases")
 	list := flag.Bool("list", false, "list suite ids as a JSON array and exit")
 	flag.Parse()
 
@@ -179,6 +186,11 @@ func validateManifest(manifest corpusManifest) error {
 		if library.Module == "" || library.Version == "" {
 			return fmt.Errorf("library %q requires module and version", library.ID)
 		}
+		if blocked := library.BlockedLatest; blocked != nil {
+			if blocked.Version == "" || blocked.Version == library.Version || strings.TrimSpace(blocked.Reason) == "" {
+				return fmt.Errorf("library %q requires a distinct blocked release version and a reason", library.ID)
+			}
+		}
 		if modules[library.Module] {
 			return fmt.Errorf("duplicate library module %q", library.Module)
 		}
@@ -275,10 +287,11 @@ func runLibrary(manifest corpusManifest, library libraryManifest, corpusDir, rep
 		if err != nil {
 			return fmt.Errorf("%s: resolve latest module: %w", library.ID, err)
 		}
-		if latest.Path != library.Module || latest.Version != library.Version {
-			return fmt.Errorf("%s: latest version is %s@%s; update the pinned corpus and inventory from %s@%s", library.ID, latest.Path, latest.Version, library.Module, library.Version)
+		message, err := checkLatestRelease(library, latest)
+		if err != nil {
+			return err
 		}
-		fmt.Printf("latest version confirmed: %s@%s\n", latest.Path, latest.Version)
+		fmt.Println(message)
 	}
 	if err := runCommand(corpusDir, "go", "mod", "download", library.Module+"@"+library.Version); err != nil {
 		return fmt.Errorf("%s: download module: %w", library.ID, err)
@@ -289,7 +302,8 @@ func runLibrary(manifest corpusManifest, library libraryManifest, corpusDir, rep
 	}
 	defer os.RemoveAll(tmpDir)
 	reportPath := filepath.Join(tmpDir, "report.json")
-	invocation := makeTranslatorInvocation(corpusDir, library.Module, filepath.Join(tmpDir, "out"), repoRoot, llc, reportPath)
+	outDir := filepath.Join(tmpDir, "out")
+	invocation := makeTranslatorInvocation(corpusDir, library.Module, outDir, repoRoot, llc, reportPath)
 	if err := runCommand(invocation.Dir, translator, invocation.Args...); err != nil {
 		return fmt.Errorf("%s: translate and compile corpus: %w", library.ID, err)
 	}
@@ -300,8 +314,23 @@ func runLibrary(manifest corpusManifest, library libraryManifest, corpusDir, rep
 	if err := validateReport(manifest.Targets, library, report); err != nil {
 		return err
 	}
-	fmt.Printf("%s: all %d assembly translations passed across %d targets\n", library.ID, report.TotalAsm, report.TotalTargets)
+	if err := checkObjectArtifacts(outDir, report.Targets); err != nil {
+		return fmt.Errorf("%s: %w", library.ID, err)
+	}
+	fmt.Printf("%s: all %d assembly translations passed across %d targets (LLVM objects verified)\n", library.ID, report.TotalAsm, report.TotalTargets)
 	return nil
+}
+
+func checkLatestRelease(library libraryManifest, latest moduleInfo) (string, error) {
+	if latest.Path == library.Module {
+		if latest.Version == library.Version {
+			return fmt.Sprintf("latest version confirmed: %s@%s", latest.Path, latest.Version), nil
+		}
+		if blocked := library.BlockedLatest; blocked != nil && latest.Version == blocked.Version {
+			return fmt.Sprintf("%s: keeping %s@%s while %s is blocked: %s", library.ID, library.Module, library.Version, blocked.Version, blocked.Reason), nil
+		}
+	}
+	return "", fmt.Errorf("%s: latest version is %s@%s; update the pinned corpus and inventory from %s@%s", library.ID, latest.Path, latest.Version, library.Module, library.Version)
 }
 
 func makeTranslatorInvocation(corpusDir, modulePath, outDir, repoRoot, llc, reportPath string) commandInvocation {
@@ -311,11 +340,46 @@ func makeTranslatorInvocation(corpusDir, modulePath, outDir, repoRoot, llc, repo
 		"-module-path=" + modulePath,
 		"-out=" + outDir,
 		"-compile",
+		"-keep-obj",
 		"-llc=" + llc,
 		"-report=" + reportPath,
 		"-repo-root=" + repoRoot,
 		"-strict-load",
 	}}
+}
+
+// Check each module's corresponding artifact while the isolated suite output
+// exists. A successful report alone cannot prove all source files emitted IR.
+func checkObjectArtifacts(outDir string, targets []targetReport) error {
+	for _, target := range targets {
+		dir := filepath.Join(outDir, target.Goos+"-"+target.Goarch)
+		count := 0
+		err := filepath.WalkDir(dir, func(path string, ent os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if ent.IsDir() || filepath.Ext(path) != ".ll" {
+				return nil
+			}
+			obj := strings.TrimSuffix(path, ".ll") + ".o"
+			info, err := os.Stat(obj)
+			if err != nil {
+				return err
+			}
+			if !info.Mode().IsRegular() || info.Size() == 0 {
+				return fmt.Errorf("empty or invalid object %s", obj)
+			}
+			count++
+			return nil
+		})
+		if err != nil && !(errors.Is(err, os.ErrNotExist) && count == 0 && target.TotalAsm == 0) {
+			return err
+		}
+		if count != target.TotalAsm {
+			return fmt.Errorf("%s/%s emitted %d object files, expected %d", target.Goos, target.Goarch, count, target.TotalAsm)
+		}
+	}
+	return nil
 }
 
 func queryModule(dir, query string) (moduleInfo, error) {

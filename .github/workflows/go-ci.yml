@@ -64,6 +64,11 @@ jobs:
       - name: Go build
         run: go build ./...
 
+      - name: Go vet (native & 32-bit host)
+        run: |
+          go vet ./...
+          GOOS=linux GOARCH=386 go vet ./gotoolprofile ./internal/preprocess ./internal/asm ./internal/x86 ./internal/arm64 ./internal/arm ./internal/wasm
+
       - name: Go build (cmd/plan9asm)
         run: go build ./...
         working-directory: cmd/plan9asm
@@ -74,6 +79,9 @@ jobs:
 
       - name: ARM64 Plan 9 reference corpus
         run: scripts/check-arm64-plan9-corpus.sh
+
+      - name: Compile Go assembler accepted operand forms on all five architectures
+        run: scripts/check-go-format-objects.sh
 
   reported_library_list:
     name: Third-party corpus matrix
@@ -242,7 +250,160 @@ jobs:
       - name: Cross transpile, compile, link, and run
         env:
           PLAN9ASM_CROSS_EXEC: '1'
-        run: go test . -run '^(TestCrossLinuxRuntimeMatrix|TestARM64Conformance)' -count=1 -v
+        run: go test . -run '^(TestCrossLinuxRuntimeMatrix|TestCrossArch386RegisterSaveWords|TestCrossArch386LegacyTrapsAndARPL|TestCrossArchX86NativeSelectors|TestCrossArchX86NativeStateReads|TestCrossArchX86PrivateFXSpill|TestCrossArchX86PrivateXSAVEProof|TestCrossArchX86IndexedSBExprGoNativeDiff|TestCrossArchX86R37FPAndDataGoNativeDiff|TestCrossArchARMv7PredicatedLoads|TestCrossArchARMv7FrameGoNativeDiff|TestARM64Conformance|TestARM64NEONGoAssemblerDifferential)$' -count=1 -v
+
+      - name: Compare XSAVE with AVX disabled in XCR0
+        env:
+          QEMU_CPU: max,-avx
+          PLAN9ASM_TEST_EXPECT_AVX_DISABLED: '1'
+          PLAN9ASM_TEST_I386_QEMU: qemu-i386
+          PLAN9ASM_TEST_X86_64_QEMU: qemu-x86_64
+        run: go test . -run '^TestCrossArchX86PrivateFXSpill$/././^avx-only-base$' -count=1 -v
+
+      - name: Verify x86 runtime CPU dispatch fallback on low-feature CPU
+        env:
+          QEMU_CPU: Nehalem
+          PLAN9ASM_TEST_X86_64_QEMU: qemu-x86_64
+        run: go test . -run '^(TestCrossArchX86FallbackCPUDispatch|TestCrossArchX86NonReturningSpinFallback)$' -count=1 -v
+
+      - name: Verify x86 runtime CPU dispatch extended path on max CPU
+        env:
+          QEMU_CPU: max
+          PLAN9ASM_TEST_EXPECT_EXT: '1'
+          PLAN9ASM_TEST_X86_64_QEMU: qemu-x86_64
+        run: go test . -run '^(TestCrossArchX86FallbackCPUDispatch|TestCrossArchX86NonReturningSpinFallback)$' -count=1 -v
+
+      - name: Verify ARM64 conditional SVE fallback on Cortex-A53 (-O0 and -O2)
+        env:
+          QEMU_CPU: cortex-a53
+          PLAN9ASM_TEST_ARM64_QEMU: qemu-aarch64
+        run: go test . -run '^(TestCrossArchARM64ConditionalSVEFallback|TestCrossArchARM64NestedSVE1ToSVE2|TestCrossArchARM64SyntheticLabelCollision|TestCrossArchARM64UniqueSourceBlockLabels|TestCrossArchARM64RawEncodedTrapSignal|TestCrossArchARM64ADROutlinedHelpers|TestCrossArchARM64LinearCarrierLiveZState|TestCrossArchARM64ADRCanonicalEquality|TestCrossArchARM64BRKResumeExecution|TestCrossArchARM64SBExprGoNativeDiff|TestCrossArchARM64R37FPAndDataGoNativeDiff)$' -count=1 -v
+
+      - name: Verify ARM64 nested SVE1->SVE2 dispatch on A64FX (SVE1-only, -O0 and -O2)
+        env:
+          QEMU_CPU: a64fx
+          PLAN9ASM_TEST_EXPECT_SVE: '1'
+          PLAN9ASM_TEST_ARM64_QEMU: qemu-aarch64
+        run: go test . -run '^(TestCrossArchARM64ConditionalSVEFallback|TestCrossArchARM64NestedSVE1ToSVE2|TestCrossArchARM64SyntheticLabelCollision|TestCrossArchARM64UniqueSourceBlockLabels|TestCrossArchARM64RawEncodedTrapSignal|TestCrossArchARM64ADROutlinedHelpers|TestCrossArchARM64LinearCarrierLiveZState|TestCrossArchARM64ADRCanonicalEquality|TestCrossArchARM64BRKResumeExecution|TestCrossArchARM64SBExprGoNativeDiff|TestCrossArchARM64R37FPAndDataGoNativeDiff)$' -count=1 -v
+
+      - name: Verify ARM64 conditional SVE extended paths on max CPU (-O0 and -O2)
+        env:
+          QEMU_CPU: max
+          PLAN9ASM_TEST_EXPECT_SVE: '1'
+          PLAN9ASM_TEST_EXPECT_SVE2: '1'
+          PLAN9ASM_TEST_ARM64_QEMU: qemu-aarch64
+        run: go test . -run '^(TestCrossArchARM64ConditionalSVEFallback|TestCrossArchARM64NestedSVE1ToSVE2|TestCrossArchARM64SyntheticLabelCollision|TestCrossArchARM64UniqueSourceBlockLabels|TestCrossArchARM64RawEncodedTrapSignal|TestCrossArchARM64ADROutlinedHelpers|TestCrossArchARM64LinearCarrierLiveZState|TestCrossArchARM64ADRCanonicalEquality|TestCrossArchARM64BRKResumeExecution|TestCrossArchARM64SBExprGoNativeDiff|TestCrossArchARM64R37FPAndDataGoNativeDiff)$' -count=1 -v
+
+  arm64-sve2p1-runtime:
+    name: ARM64 SVE2.1 differential execution
+    runs-on: ubuntu-26.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install LLVM 22, ARM64 cross compiler, and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm-22 gcc-aarch64-linux-gnu qemu-user
+          echo "PATH=/usr/lib/llvm-22/bin:$PATH" >> "$GITHUB_ENV"
+
+      - name: Setup Go
+        uses: ./.github/actions/setup-go
+        with:
+          go-version: '1.27.x'
+          cache: true
+
+      - name: Compare SVE instruction families with Go assembler output
+        env:
+          PLAN9ASM_SVE2P1_QEMU: qemu-aarch64
+        run: go test . -run '^TestARM64SVE(PredicateCounters|Quadwords|QuadGatherScatter|WhileForms|AddressAndPredicateMove|DataFamilies|CoreBaselineSemantics)$' -count=1 -v
+
+  amd64-diff-gate:
+    name: amd64-diff-gate (Linux, LLVM 22)
+    runs-on: ${{ github.repository_owner == 'xgo-dev' && fromJSON('["qiniu", "ubuntu-24.04-large"]') || 'ubuntu-24.04' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install LLVM 22
+        run: |
+          echo "deb http://apt.llvm.org/$(lsb_release -cs)/ llvm-toolchain-$(lsb_release -cs)-22 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm-snapshot.asc >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y llvm-22-dev clang-22 libclang-22-dev lld-22 libunwind-22-dev libc++-22-dev
+          echo "PATH=/usr/lib/llvm-22/bin:$PATH" >> "$GITHUB_ENV"
+
+      - name: Setup Go
+        uses: ./.github/actions/setup-go
+        with:
+          go-version: '1.27.x'
+          cache: true
+
+      - name: Mandatory amd64 machine-code differential gate
+        env:
+          PLAN9ASM_REQUIRE_AMD64_DIFF: '1'
+          PLAN9ASM_REQUIRE_WASM_EXEC: '1'
+          PLAN9ASM_DIFF_REPORT_OUT: ${{ runner.temp }}/amd64-diff-report.json
+        run: |
+          set -o pipefail
+          rm -f "$PLAN9ASM_DIFF_REPORT_OUT"
+          go test -v -count=1 -run '^(TestAMD64ConformanceNativeGo|TestAMD64ConformanceLLVMRuntime|TestAMD64MachineCodeDifferentialGate|TestTranslateGoModuleAMD64PopAndPushfqInitPropagation|TestTranslateGoModuleAMD64PrivateSPConfinement|TestTranslateGoModuleAMD64UndefinedFlagPropagationMatrix|TestTranslateGoModuleAMD64X87StatusAndStackPrecision|TestTranslateGoModuleAMD64VecLaneSelectPrecision|TestTranslateGoModuleAMD64PerBitEntryFlagDifferential|TestTranslateGoModuleAMD64X87StackAndConstants|TestStep1ExplicitUnsupportedAuditRegistry|TestCrossArch.*|TestWasmGoABIResumeAndFrameExecution|TestWasmExplicitResumePointExecution|TestWasmModule.*|TestAMD64PackedStringNativeDifferential|TestAMD64AVX512SpecialFPMachineCode|TestAMD64AVX512ERMachineCode|TestWasmInvalidControlAndConstants|TestX86BitStringRegisterOffset|TestX86MULXOperandOrder)$' . | tee "$RUNNER_TEMP/diff-gate-test.log"
+          grep -Fq -- '--- PASS: TestCrossArchWasmNonSaturatingTruncTraps/NodeWasmExec' "$RUNNER_TEMP/diff-gate-test.log"
+          grep -Fq -- '--- PASS: TestWasmGoABIResumeAndFrameExecution' "$RUNNER_TEMP/diff-gate-test.log"
+          grep -Fq -- '--- PASS: TestWasmExplicitResumePointExecution' "$RUNNER_TEMP/diff-gate-test.log"
+          grep -Fq -- '--- PASS: TestWasmModuleTableAndSegmentExecution' "$RUNNER_TEMP/diff-gate-test.log"
+          grep -Fq -- '--- PASS: TestAMD64PackedStringNativeDifferential' "$RUNNER_TEMP/diff-gate-test.log"
+          grep -Fq -- 'AVX-512ER object encoding: 76 Go/LLVM EVEX forms matched' "$RUNNER_TEMP/diff-gate-test.log"
+          grep -Fq -- '--- PASS: TestCrossArchWasmObservableSemantics' "$RUNNER_TEMP/diff-gate-test.log"
+          grep -Fq -- 'wasm_trunc_executed_cases=44' "$RUNNER_TEMP/diff-gate-test.log"
+          grep -Fq -- '--- PASS: TestCrossArchX86DivTrapsAndResults' "$RUNNER_TEMP/diff-gate-test.log"
+          go test -v -count=1 ./testdata/conformance/amd64
+          go run ./cmd/plan9asmscan \
+            -corpus=go-asm \
+            -goroot="$(go env GOROOT)" \
+            -goos=linux \
+            -goarch=amd64 \
+            -repo-root=. \
+            -verify-obj \
+            -diff-report="$PLAN9ASM_DIFF_REPORT_OUT" \
+            -format=json \
+            -out="$RUNNER_TEMP/amd64-coverage.json"
+          python3 - "$RUNNER_TEMP/amd64-coverage.json" "$PLAN9ASM_DIFF_REPORT_OUT" <<'PY'
+          import json, sys
+          cov = json.load(open(sys.argv[1], encoding="utf-8"))
+          diff = json.load(open(sys.argv[2], encoding="utf-8"))
+          assert cov.get("object_compiled_verified") is True, "object_compiled_verified must be true"
+          llvm_ver = cov.get("object_compile_llvm_version", "")
+          assert llvm_ver.startswith("22."), f"expected LLVM 22 object verification, got {llvm_ver!r}"
+          assert cov.get("object_compile_failed_forms", 0) == 0, f"object compile failures: {cov.get('object_compile_failed_forms')}"
+          assert cov["object_compiled_forms"] == cov["ir_generated_forms"], (
+              f"object_compiled ({cov['object_compiled_forms']}) != ir_generated ({cov['ir_generated_forms']})"
+          )
+          assert cov.get("diff_report_loaded") is True, "diff_report_loaded must be true"
+          assert cov.get("diff_report_native_oracle") is True, "diff_report_native_oracle must be true"
+          assert cov.get("diff_failed_forms", 0) == 0, f"diff_failed_forms={cov.get('diff_failed_forms')}"
+          assert cov.get("diff_expected_only_forms", 0) == 0, f"diff_expected_only_forms={cov.get('diff_expected_only_forms')}"
+          for c in diff.get("cases", []):
+              if c.get("status") == "passed":
+                  assert c.get("verification_mode") == "native_diff", f"passed case {c.get('id')} missing native_diff mode: {c}"
+                  assert c.get("compared_inputs", 0) > 0, f"passed case {c.get('id')} has zero compared_inputs"
+          verified = cov["diff_verified_forms"]
+          pending = cov.get("hw_pending_forms", 0)
+          manifest = cov["manifest_execute_forms"]
+          compared_inputs = cov.get("diff_report_compared_inputs", 0)
+          assert verified > 0 and verified + pending == manifest, (
+              f"execution-traceable diff count mismatch: verified={verified} + hw_pending={pending} != manifest_execute={manifest}"
+          )
+          assert compared_inputs >= 2262, f"expected >= 2262 per-input native diff comparisons, got {compared_inputs}"
+          print(
+              f"amd64-diff-gate coverage verified: llvm={llvm_ver} ir_generated={cov['ir_generated_forms']} "
+              f"object_compiled={cov['object_compiled_forms']} diff_verified={verified} hw_pending={pending} "
+              f"expected_only={cov.get('diff_expected_only_forms', 0)} manifest_execute={manifest} "
+              f"compared_inputs={compared_inputs} cases={len(diff.get('cases', []))} unsupported={cov['unsupported_forms']}"
+          )
+          PY
 
   test:
     name: test (${{ matrix.os }}, ${{ matrix.go-version }}, ${{ matrix.nested_modules }})
@@ -321,9 +482,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go test ./... -coverprofile=coverage-windows-root.out
-          (cd cmd/plan9asm && go test ./... -coverprofile=../../coverage-windows-plan9asm.out)
-          (cd cmd/plan9asmll && go test ./... -coverprofile=../../coverage-windows-plan9asmll.out)
+          go test -coverpkg=./... ./... -coverprofile=coverage-windows-root.out
+          (cd cmd/plan9asm && go test -coverpkg=./...,github.com/xgo-dev/plan9asm/cmd/internal/asmfile ./... -coverprofile=../../coverage-windows-plan9asm.out)
+          (cd cmd/plan9asmll && go test -coverpkg=./...,github.com/xgo-dev/plan9asm/cmd/internal/asmfile ./... -coverprofile=../../coverage-windows-plan9asmll.out)
 
       - name: Go test (Windows)
         if: runner.os == 'Windows' && matrix.go-version != '1.27.x'
@@ -456,26 +617,31 @@ jobs:
 
       - name: Go test with coverage
         run: |
-          go test ./... -coverprofile=coverage-root.out
+          go test -coverpkg=./... ./... -coverprofile=coverage-root.out
           go tool cover -func=coverage-root.out | tail -n 1
 
       - name: Go test with coverage (cmd/plan9asm)
         run: |
-          go test ./... -coverprofile=coverage-plan9asm.out
+          go test -coverpkg=./...,github.com/xgo-dev/plan9asm/cmd/internal/asmfile ./... -coverprofile=coverage-plan9asm.out
           go tool cover -func=coverage-plan9asm.out | tail -n 1
         working-directory: cmd/plan9asm
 
       - name: Go test with coverage (cmd/plan9asmll)
         run: |
-          go test ./... -coverprofile=coverage-plan9asmll.out
+          go test -coverpkg=./...,github.com/xgo-dev/plan9asm/cmd/internal/asmfile ./... -coverprofile=coverage-plan9asmll.out
           go tool cover -func=coverage-plan9asmll.out | tail -n 1
         working-directory: cmd/plan9asmll
+
+      - name: Verify plan9asmll standard library objects and collect driver coverage
+        env:
+          PLAN9ASMLL_COVERPROFILE: coverage-stdlib-driver.out
+        run: scripts/check-plan9asmll-stdlib.sh
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7
         with:
           use_oidc: true
-          files: ./coverage-root.out
+          files: ./coverage-root.out,./coverage-stdlib-driver.out,./cmd/plan9asm/coverage-plan9asm.out,./cmd/plan9asmll/coverage-plan9asmll.out
           disable_search: true
           flags: unittests
           name: ubuntu-go1.27

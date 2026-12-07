@@ -56,7 +56,7 @@
         "https://github.com/xgo-dev/llgo/issues/2552"
       ],
       "module": "github.com/klauspost/compress",
-      "version": "v1.20.1",
+      "version": "v1.20.5",
       "inventory": {
         "darwin/amd64": {
           "asm_files": 8,
@@ -288,7 +288,7 @@
       "id": "klauspost-cpuid-v2",
       "origin": "ecosystem-scan",
       "module": "github.com/klauspost/cpuid/v2",
-      "version": "v2.4.0",
+      "version": "v2.4.2",
       "inventory": {
         "darwin/amd64": {
           "asm_files": 1,
@@ -360,7 +360,7 @@
       "id": "pierrec-lz4-v4",
       "origin": "ecosystem-scan",
       "module": "github.com/pierrec/lz4/v4",
-      "version": "v4.1.33",
+      "version": "v4.1.35",
       "inventory": {
         "darwin/amd64": {
           "asm_files": 3,
@@ -454,7 +454,7 @@
       "id": "x-net",
       "origin": "ecosystem-scan",
       "module": "golang.org/x/net",
-      "version": "v0.59.0",
+      "version": "v0.63.0",
       "inventory": {
         "linux/386": {
           "asm_files": 1,
@@ -466,7 +466,7 @@
       "id": "x-sys",
       "origin": "ecosystem-scan",
       "module": "golang.org/x/sys",
-      "version": "v0.48.0",
+      "version": "v0.50.0",
       "inventory": {
         "darwin/amd64": {
           "asm_files": 4,
@@ -526,6 +526,10 @@
       "origin": "ecosystem-scan",
       "module": "github.com/anacrolix/mmsg",
       "version": "v1.1.1",
+      "blocked_latest": {
+        "version": "v1.2.0",
+        "reason": "The upstream socket package fails to build with Go for js/wasm and wasip1/wasm. addrport.go references zoneCache, which is undefined for those targets."
+      },
       "inventory": {
         "linux/386": {
           "asm_files": 1,
