@@ -21,7 +21,7 @@
         "https://github.com/xgo-dev/llgo/issues/2464"
       ],
       "module": "github.com/coder/websocket",
-      "version": "v1.8.15",
+      "version": "v1.8.16",
       "inventory": {
         "darwin/amd64": {
           "asm_files": 1,
@@ -454,7 +454,7 @@
       "id": "x-net",
       "origin": "ecosystem-scan",
       "module": "golang.org/x/net",
-      "version": "v0.63.0",
+      "version": "v0.64.0",
       "inventory": {
         "linux/386": {
           "asm_files": 1,

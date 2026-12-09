@@ -262,7 +262,7 @@ silently include a nested `/v2` module that happens to share its import prefix.
 
 The currently tracked reports are:
 
-- `xgo-dev/llgo#2464`: `github.com/coder/websocket v1.8.15`
+- `xgo-dev/llgo#2464`: `github.com/coder/websocket v1.8.16`
 - `xgo-dev/llgo#2552`: `github.com/klauspost/compress v1.20.0`
 - `xgo-dev/llgo#2576`: `github.com/tmthrgd/go-hex` at its latest pseudo-version
 
@@ -287,7 +287,7 @@ The ecosystem scan also pins these modules:
 - `github.com/tmthrgd/go-bitwise v0.0.0-20190904053232-1430ee983fca`
 - `github.com/tmthrgd/go-popcount v0.0.0-20190904054823-afb1ace8b04f`
 - `github.com/zeebo/this v1.0.0`
-- `golang.org/x/net v0.59.0`
+- `golang.org/x/net v0.64.0`
 - `golang.org/x/sys v0.48.0`
 
 Run one library independently by its manifest id:
