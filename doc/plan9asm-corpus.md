@@ -287,7 +287,7 @@ The ecosystem scan also pins these modules:
 - `github.com/tmthrgd/go-bitwise v0.0.0-20190904053232-1430ee983fca`
 - `github.com/tmthrgd/go-popcount v0.0.0-20190904054823-afb1ace8b04f`
 - `github.com/zeebo/this v1.0.0`
-- `golang.org/x/net v0.59.0`
+- `golang.org/x/net v0.64.0`
 - `golang.org/x/sys v0.48.0`
 
 Run one library independently by its manifest id:

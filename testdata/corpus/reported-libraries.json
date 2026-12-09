@@ -454,7 +454,7 @@
       "id": "x-net",
       "origin": "ecosystem-scan",
       "module": "golang.org/x/net",
-      "version": "v0.63.0",
+      "version": "v0.64.0",
       "inventory": {
         "linux/386": {
           "asm_files": 1,
