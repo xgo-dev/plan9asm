@@ -262,7 +262,7 @@ silently include a nested `/v2` module that happens to share its import prefix.
 
 The currently tracked reports are:
 
-- `xgo-dev/llgo#2464`: `github.com/coder/websocket v1.8.15`
+- `xgo-dev/llgo#2464`: `github.com/coder/websocket v1.8.16`
 - `xgo-dev/llgo#2552`: `github.com/klauspost/compress v1.20.0`
 - `xgo-dev/llgo#2576`: `github.com/tmthrgd/go-hex` at its latest pseudo-version
 

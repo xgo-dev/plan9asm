@@ -8,7 +8,7 @@ require (
 	github.com/btcsuite/fastsha256 v0.0.0-20160815193821-637e65642941
 	github.com/cespare/xxhash v1.1.0
 	github.com/cespare/xxhash/v2 v2.3.0
-	github.com/coder/websocket v1.8.15
+	github.com/coder/websocket v1.8.16
 	github.com/dchest/siphash v1.2.3
 	github.com/dgryski/go-bits v0.0.0-20180113010104-bd8a69a71dc2
 	github.com/dgryski/go-marvin32 v0.0.0-20240117220238-0d39e8c5a8a9
