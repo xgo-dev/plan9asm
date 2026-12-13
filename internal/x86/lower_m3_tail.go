@@ -68,7 +68,7 @@ var x86M3TailSpecs = asm.MergeOpSpecs(
 	x86ExpandLanes("VROUND", asm.OpSpec{Family: asm.FamilyVecUnary, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "round"}, x86LanePSPD...),
 	// 3. Vector Non-Temporal / High-Low / MaskMov / MMX-XMM Moves (28 ops)
 	asm.ExpandOps(asm.OpSpec{Family: asm.FamilyMove, Effect: asm.EffectReadOnly, LLVMOp: "vmov_nt"}, "MOVNTDQ", "MOVNTO", "MOVNTPD", "MOVNTPS", "MOVNTQ", "VMOVNTPD", "VMOVNTPS"),
-	asm.ExpandOps(asm.OpSpec{Family: asm.FamilyMove, Effect: asm.EffectReadOnly, LLVMOp: "maskmov_di"}, "MASKMOVQ", "MASKMOVOU", "VMASKMOVDQU"),
+	asm.ExpandOps(asm.OpSpec{Family: asm.FamilyMove, Effect: asm.EffectReadOnly, Implicit: asm.ImplicitDI, LLVMOp: "maskmov_di"}, "MASKMOVQ", "MASKMOVOU", "VMASKMOVDQU"),
 	asm.ExpandWidths("MOVBE", asm.OpSpec{Family: asm.FamilyMove, Effect: asm.EffectWriteOnly, LLVMOp: "movbe"},
 		asm.WidthVariant{Suffix: "W", Width: 16}, asm.WidthVariant{Suffix: "Q", Width: 64}),
 	asm.ExpandWidths("CMPS", asm.OpSpec{Family: asm.FamilyString, Effect: asm.EffectImplicit, Flags: asm.FlagsWrite, LLVMOp: "cmps"}, x86WidthBWLQ...),
