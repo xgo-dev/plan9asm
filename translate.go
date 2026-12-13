@@ -338,11 +338,12 @@ func emitExternSBGlobals(b *strings.Builder, file *File, resolve func(string) st
 				if !ok || base == "" {
 					continue
 				}
-				base = strings.TrimPrefix(base, "$")
-				if off == 0 {
+				indirectStar := strings.HasPrefix(base, "*")
+				base = strings.TrimPrefix(strings.TrimPrefix(base, "*"), "$")
+				if off == 0 && !indirectStar {
 					// Bare symbol refs are usually global data addresses
 					// (e.g. MOVQ runtime·vdsoGettimeofdaySym(SB), AX). Exclude only
-					// control-flow ops that use symbol operands as branch/call targets.
+					// control-flow ops that use symbol operands as direct branch/call targets.
 					switch opName {
 					case "JMP", "JE", "JEQ", "JZ", "JNE", "JNZ",
 						"JL", "JLT", "JLE", "JG", "JGT", "JGE", "JS", "JNS",

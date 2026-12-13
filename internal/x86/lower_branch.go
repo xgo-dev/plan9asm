@@ -31,8 +31,7 @@ func (c *amd64Ctx) lowerBranch(bi int, ii int, op asm.Op, ins asm.Instr, emitBr 
 		case asm.OpSym:
 			s := strings.TrimSpace(ins.Args[0].Sym)
 			if strings.HasPrefix(s, "*") {
-				reg := asm.Reg(strings.ToUpper(strings.TrimSpace(strings.TrimPrefix(s, "*"))))
-				addr, err := c.loadReg(reg)
+				addr, err := c.indirectStarTargetAddr(s)
 				if err != nil {
 					return true, false, err
 				}
@@ -84,8 +83,7 @@ func (c *amd64Ctx) lowerBranch(bi int, ii int, op asm.Op, ins asm.Instr, emitBr 
 	case asm.OpSym:
 		s := strings.TrimSpace(ins.Args[0].Sym)
 		if op == "JMP" && strings.HasPrefix(s, "*") {
-			reg := asm.Reg(strings.ToUpper(strings.TrimSpace(strings.TrimPrefix(s, "*"))))
-			addr, err := c.loadReg(reg)
+			addr, err := c.indirectStarTargetAddr(s)
 			if err != nil {
 				return true, false, err
 			}
@@ -148,6 +146,19 @@ func (c *amd64Ctx) lowerBranch(bi int, ii int, op asm.Op, ins asm.Instr, emitBr 
 		return true, false, fmt.Errorf("amd64: unsupported branch %s", op)
 	}
 	return true, true, emitCondBr(cond, target, c.blocks[bi+1].name)
+}
+
+func (c *amd64Ctx) indirectStarTargetAddr(s string) (string, error) {
+	inner := strings.TrimSpace(strings.TrimPrefix(s, "*"))
+	if strings.HasSuffix(inner, "(SB)") {
+		p, err := c.ptrFromSB(inner)
+		if err != nil {
+			return "", err
+		}
+		em := asm.NewIREmitter(c.b, c.newTmp)
+		return em.PtrToInt(em.LoadAlign("ptr", p, 1), "i64"), nil
+	}
+	return c.loadReg(asm.Reg(strings.ToUpper(inner)))
 }
 
 func (c *amd64Ctx) callIndirectAddr(addr string) error {
