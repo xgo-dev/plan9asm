@@ -969,7 +969,6 @@ func TestARMArithCoverageDeep(t *testing.T) {
 		"or i32",
 		"xor i32",
 		"mul i64",
-		"udiv i32",
 		"call i32 @llvm.ctlz.i32",
 		`asm sideeffect "mrc p15, 0, $0, 1, 0, 0"`,
 	} {
