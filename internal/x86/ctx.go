@@ -197,6 +197,55 @@ func amd64ParseZReg(r asm.Reg) (int, bool)   { return amd64ParsePrefixedReg(r, '
 func amd64ParseKReg(r asm.Reg) (int, bool)   { return amd64ParsePrefixedReg(r, 'K', 7) }
 func amd64ParseX87Reg(r asm.Reg) (int, bool) { return amd64ParsePrefixedReg(r, 'F', 7) }
 
+var x86ImplicitRegBits = []struct {
+	bit asm.RegMask
+	reg asm.Reg
+}{
+	{asm.ImplicitAX, asm.AX},
+	{asm.ImplicitBX, asm.BX},
+	{asm.ImplicitCX, asm.CX},
+	{asm.ImplicitDX, asm.DX},
+	{asm.ImplicitSI, asm.SI},
+	{asm.ImplicitDI, asm.DI},
+	{asm.ImplicitSP, asm.SP},
+	{asm.ImplicitX0, asm.Reg("X0")},
+}
+
+var x86ExtraImplicitRegs = map[string][]asm.Reg{
+	"CWD":        {asm.AX, asm.DX},
+	"CMPXCHG8B":  {asm.AX, asm.BX, asm.CX, asm.DX},
+	"CMPXCHG16B": {asm.AX, asm.BX, asm.CX, asm.DX},
+	"XLAT":       {asm.AX, asm.BX},
+	"XLATB":      {asm.AX, asm.BX},
+	"LODSB":      {asm.AX, asm.SI},
+	"LODSW":      {asm.AX, asm.SI},
+	"LODSL":      {asm.AX, asm.SI},
+	"LODSQ":      {asm.AX, asm.SI},
+	"STOSB":      {asm.AX, asm.DI},
+	"STOSW":      {asm.AX, asm.DI},
+	"STOSL":      {asm.AX, asm.DI},
+	"STOSQ":      {asm.AX, asm.DI},
+	"SCASB":      {asm.AX, asm.DI},
+	"SCASW":      {asm.AX, asm.DI},
+	"SCASL":      {asm.AX, asm.DI},
+	"SCASQ":      {asm.AX, asm.DI},
+	"MOVSB":      {asm.SI, asm.DI},
+	"MOVSW":      {asm.SI, asm.DI},
+	"MOVSL":      {asm.SI, asm.DI},
+	"MOVSQ":      {asm.SI, asm.DI},
+	"CMPSB":      {asm.SI, asm.DI},
+	"CMPSW":      {asm.SI, asm.DI},
+	"CMPSL":      {asm.SI, asm.DI},
+	"CMPSQ":      {asm.SI, asm.DI},
+	"REP":        {asm.CX},
+	"REPN":       {asm.CX},
+	"REPE":       {asm.CX},
+	"REPNE":      {asm.CX},
+	"LEAVEW":     {asm.BP, asm.SP},
+	"LEAVEL":     {asm.BP, asm.SP},
+	"LEAVEQ":     {asm.BP, asm.SP},
+}
+
 func (c *amd64Ctx) scanUsedRegs() {
 	markReg := func(r asm.Reg) {
 		if r == "" {
@@ -247,6 +296,21 @@ func (c *amd64Ctx) scanUsedRegs() {
 	for _, blk := range c.blocks {
 		for _, ins := range blk.instrs {
 			op := strings.ToUpper(string(ins.Op))
+			for _, tbl := range []*asm.OpTable{OpTable, x86ExtraScalarTable} {
+				if spec, ok := tbl.Lookup(asm.Op(op)); ok && spec.Implicit != asm.ImplicitNone {
+					for _, p := range x86ImplicitRegBits {
+						if spec.Implicit&p.bit != 0 {
+							markReg(p.reg)
+						}
+					}
+				}
+			}
+			for _, r := range x86ExtraImplicitRegs[op] {
+				markReg(r)
+			}
+			if len(ins.Args) == 1 && (op == "IMULW" || op == "IMULL" || op == "IMULQ") {
+				markReg(asm.DX)
+			}
 			if explicit, mask, ok := x86PackedString(asm.Op(op)); ok {
 				if explicit {
 					markReg(asm.DX)
