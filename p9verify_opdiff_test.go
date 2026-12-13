@@ -45,6 +45,9 @@ func buildOpDiffSFile(t *testing.T, tgt opDiffTarget) (string, map[string]FuncSi
 	sigs := make(map[string]FuncSig, len(tgt.cases))
 	frameArgs := tgt.ptrSize * 2
 	for _, tc := range tgt.cases {
+		if tc.vecKind < 0 || tc.vecKind >= len(opDiffVectors) {
+			t.Fatalf("case %s: vector kind %d out of range [0,%d)", tc.name, tc.vecKind, len(opDiffVectors))
+		}
 		fmt.Fprintf(&sb, "TEXT ·%s(SB), NOSPLIT, $0-%d\n%s\tRET\n\n", tc.name, frameArgs, tc.body)
 		sigs[tc.name] = FuncSig{
 			Name: tc.name,

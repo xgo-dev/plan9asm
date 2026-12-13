@@ -224,79 +224,6 @@ func TestX86DuplicateOpSpecsAgreeOnImplicit(t *testing.T) {
 	}
 }
 
-func TestImplicitDIAllocatedForPopalAndMaskmov(t *testing.T) {
-	// Reproduces 386 POPAL -> MASKMOVOU where DI is only ever accessed implicitly:
-	// POPAL restores DI from the stack and MASKMOVOU uses DI as the masked store destination.
-	// Without allocating %reg_DI, MASKMOVOU silently passed `inttoptr i64 0 to ptr`.
-	src := `TEXT ·popalMaskmov(SB),NOSPLIT,$0-4
-	MOVL	dst+0(FP), AX
-	PUSHL	AX
-	PUSHL	AX
-	PUSHL	AX
-	PUSHL	AX
-	PUSHL	AX
-	PUSHL	AX
-	PUSHL	AX
-	PUSHL	AX
-	POPAL
-	MASKMOVOU	X1, X0
-	RET
-`
-	file, err := asm.Parse(asm.ArchAMD64, src)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sig := asm.FuncSig{
-		Name: "example.popalMaskmov",
-		Args: []asm.LLVMType{asm.I32},
-		Ret:  asm.Void,
-		Frame: asm.FrameLayout{
-			Params: []asm.FrameSlot{{Offset: 0, Type: asm.I32, Index: 0, Field: -1}},
-		},
-	}
-	var out strings.Builder
-	if err := TranslateFunc(&out, file.Funcs[0], sig, testResolveSym("example"), nil, "386", "", asm.X87Auto, false); err != nil {
-		t.Fatalf("TranslateFunc(POPAL+MASKMOVOU) error = %v", err)
-	}
-	ir := out.String()
-	if !strings.Contains(ir, "%reg_DI = alloca i64") {
-		t.Fatalf("expected %%reg_DI alloca for POPAL -> MASKMOVOU, got:\n%s", ir)
-	}
-	if strings.Contains(ir, "inttoptr i64 0 to ptr") {
-		t.Fatalf("MASKMOVOU passed NULL inttoptr i64 0 instead of loaded %%reg_DI:\n%s", ir)
-	}
-	reStoreDI := regexp.MustCompile(`store i64 %[A-Za-z0-9_]+, ptr %reg_DI\b`)
-	reLoadDI := regexp.MustCompile(`(%[A-Za-z0-9_]+) = load i64, ptr %reg_DI\b`)
-	stLoc := reStoreDI.FindStringIndex(ir)
-	ldMatch := reLoadDI.FindStringSubmatchIndex(ir)
-	if stLoc == nil || ldMatch == nil || stLoc[0] >= ldMatch[0] {
-		t.Fatalf("expected POPAL store to %%reg_DI before MASKMOVOU load from %%reg_DI:\n%s", ir)
-	}
-	diVal := ir[ldMatch[2]:ldMatch[3]]
-	if !strings.Contains(ir, "inttoptr i64 "+diVal+" to ptr") {
-		t.Fatalf("expected MASKMOVOU destination ptr from loaded %%reg_DI (%s), got:\n%s", diVal, ir)
-	}
-
-	// Also verify standalone MASKMOVQ / VMASKMOVDQU allocate implicit DI via implicitRegByteEffects.
-	for _, op := range []string{"MASKMOVQ", "MASKMOVOU", "VMASKMOVDQU"} {
-		s := "TEXT ·m(SB),NOSPLIT,$0-0\n\t" + op + " X1, X0\n\tRET\n"
-		if op == "MASKMOVQ" {
-			s = "TEXT ·m(SB),NOSPLIT,$0-0\n\tMASKMOVQ M1, M0\n\tRET\n"
-		}
-		f, err := asm.Parse(asm.ArchAMD64, s)
-		if err != nil {
-			t.Fatalf("parse %s: %v", op, err)
-		}
-		var b strings.Builder
-		if err := TranslateFunc(&b, f.Funcs[0], asm.FuncSig{Name: "example.m", Ret: asm.Void}, testResolveSym("example"), nil, "amd64", "", asm.X87Auto, false); err != nil {
-			t.Fatalf("TranslateFunc(%s) error = %v", op, err)
-		}
-		if !strings.Contains(b.String(), "%reg_DI = alloca i64") || strings.Contains(b.String(), "inttoptr i64 0 to ptr") {
-			t.Fatalf("%s did not allocate/load %%reg_DI:\n%s", op, b.String())
-		}
-	}
-}
-
 func TestX86StrictAllocasAndImplicitRegsCoverage(t *testing.T) {
 	if len(AllOpSpecs()) == 0 {
 		t.Fatalf("AllOpSpecs() returned empty slice")
@@ -404,6 +331,23 @@ func TestX86StrictAllocasAndImplicitRegsCoverage(t *testing.T) {
 		}
 	})
 
+	t.Run("386_int3_keeps_only_base_registers", func(t *testing.T) {
+		f, err := asm.Parse(asm.ArchAMD64, "TEXT ·breakpoint(SB),NOSPLIT,$0-0\nINT $3\nRET\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		s := asm.FuncSig{Name: "example.breakpoint", Ret: asm.Void}
+		if err := TranslateFunc(&out, f.Funcs[0], s, testResolveSym("example"), nil, "386", "i386-unknown-linux-gnu", asm.X87Auto, false); err != nil {
+			t.Fatal(err)
+		}
+		for _, reg := range []string{"BX", "CX", "DX", "SI", "DI", "BP"} {
+			if strings.Contains(out.String(), "%reg_"+reg+" = alloca") {
+				t.Errorf("INT $3 allocated a syscall register %s", reg)
+			}
+		}
+	})
+
 	t.Run("call_multi_field_return_allocates_abi_return_regs", func(t *testing.T) {
 		src := `TEXT ·caller(SB),NOSPLIT,$0-0
 	CALL	·callee(SB)
@@ -445,6 +389,37 @@ func TestX86StrictAllocasAndImplicitRegsCoverage(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "read of unallocated register R15") {
 				t.Errorf("%s with missing R15: got %v", op, err)
 			}
+		}
+	})
+
+	t.Run("tailcall_requires_all_explicit_argument_registers", func(t *testing.T) {
+		src := "TEXT ·caller(SB),NOSPLIT,$0-0\nJMP ·callee(SB)\n"
+		f, err := asm.Parse(asm.ArchAMD64, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sig := asm.FuncSig{Name: "example.caller", Ret: asm.Void}
+		sigs := map[string]asm.FuncSig{"example.callee": {
+			Args: []asm.LLVMType{asm.I64, asm.I64}, ArgRegs: []asm.Reg{asm.AX}, Ret: asm.Void,
+		}}
+		var out strings.Builder
+		err = TranslateFunc(&out, f.Funcs[0], sig, testResolveSym("example"), sigs, "amd64", "x86_64-unknown-linux-gnu", asm.X87Auto, false)
+		if err == nil || !strings.Contains(err.Error(), "1 argument registers for 2 arguments") {
+			t.Fatalf("JMP with missing argument register: %v", err)
+		}
+	})
+
+	t.Run("386_indirect_call_rejects_dynamic_stack_size", func(t *testing.T) {
+		src := "TEXT ·caller(SB),NOSPLIT,$0-0\nSUBL AX, SP\nCALL *foo(SB)\nRET\n"
+		f, err := asm.Parse(asm.ArchAMD64, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		sig := asm.FuncSig{Name: "example.caller", Ret: asm.Void}
+		err = TranslateFunc(&out, f.Funcs[0], sig, testResolveSym("example"), nil, "386", "i386-unknown-linux-gnu", asm.X87Auto, false)
+		if !errors.Is(err, asm.ErrProbeNeedsContext) || !strings.Contains(err.Error(), "outgoing stack size") {
+			t.Fatalf("CALL with indeterminate outgoing size: %v", err)
 		}
 	})
 
@@ -492,23 +467,7 @@ func TestX86StrictAllocasAndImplicitRegsCoverage(t *testing.T) {
 		}
 	})
 
-	t.Run("386_jmp_to_symbol_offset_allocates_stack", func(t *testing.T) {
-		src := "TEXT ·tail(SB),NOSPLIT,$0-0\n\tJMP sym+8(SB)\n"
-		f, err := asm.Parse(asm.ArchAMD64, src)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var out strings.Builder
-		sig := asm.FuncSig{Name: "example.tail", Ret: asm.Void}
-		if err := TranslateFunc(&out, f.Funcs[0], sig, testResolveSym("example"), nil, "386", "i386-unknown-linux-gnu", asm.X87Auto, false); err != nil {
-			t.Fatalf("TranslateFunc(JMP sym+8(SB)): %v", err)
-		}
-		if ir := out.String(); !strings.Contains(ir, "%local_stack = alloca") || !strings.Contains(ir, "call i32 ") {
-			t.Fatalf("expected local stack and 386 indirect call, got:\n%s", ir)
-		}
-	})
-
-	t.Run("386_indirect_call_passes_stack_args_and_rejects_indeterminate_abi", func(t *testing.T) {
+	t.Run("386_indirect_call_passes_stack_args", func(t *testing.T) {
 		src := `TEXT ·pushAndCall(SB),NOSPLIT,$0-0
 	PUSHL	$7
 	CALL	*foo(SB)
@@ -520,25 +479,131 @@ func TestX86StrictAllocasAndImplicitRegsCoverage(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := asm.FuncSig{Name: "example.pushAndCall", Ret: asm.I32}
-		var out strings.Builder
-		if err := TranslateFunc(&out, f.Funcs[0], s, testResolveSym("example"), nil, "386", "i386-unknown-linux-gnu", asm.X87Auto, false); err != nil {
-			t.Fatalf("TranslateFunc(386 PUSHL $7; CALL *foo(SB)) error = %v", err)
-		}
-		ir := out.String()
-		if !strings.Contains(ir, "store i32 7, ptr ") || !strings.Contains(ir, "call i32 ") || strings.Contains(ir, "call i64 ") {
-			t.Fatalf("expected 386 cdecl i32 stack-arg indirect call, got:\n%s", ir)
-		}
-		if !strings.Contains(ir, "zext i32 ") {
-			t.Fatalf("expected i32 return zero-extended into AX slot, got:\n%s", ir)
-		}
-
-		// Indeterminate calling conventions (Windows 386 stdcall vs cdecl, or unspecified OS) must fail closed.
-		for _, badTriple := range []string{"i686-pc-windows-msvc", "i386-pc-windows-gnu", ""} {
-			var errOut strings.Builder
-			err := TranslateFunc(&errOut, f.Funcs[0], s, testResolveSym("example"), nil, "386", badTriple, asm.X87Auto, false)
-			if err == nil || !errors.Is(err, asm.ErrProbeNeedsContext) {
-				t.Fatalf("TranslateFunc(386 indirect call, triple=%q) error = %v, want ErrProbeNeedsContext", badTriple, err)
+		for _, triple := range []string{"i386-unknown-linux-gnu", "i686-pc-windows-msvc", ""} {
+			var out strings.Builder
+			if err := TranslateFunc(&out, f.Funcs[0], s, testResolveSym("example"), nil, "386", triple, asm.X87Auto, false); err != nil {
+				t.Fatalf("TranslateFunc(386 PUSHL $7; CALL *foo(SB), triple=%q) error = %v", triple, err)
+			}
+			ir := out.String()
+			if !strings.Contains(ir, "store i32 7, ptr ") || !strings.Contains(ir, "call i32 ") || strings.Contains(ir, "call i64 ") {
+				t.Fatalf("expected 386 i32 stack-arg indirect call for triple=%q, got:\n%s", triple, ir)
+			}
+			if !strings.Contains(ir, "zext i32 ") {
+				t.Fatalf("expected i32 return zero-extended into AX slot for triple=%q, got:\n%s", triple, ir)
 			}
 		}
+
+		// Windows/386 stdlib asmstdcall pattern (CALL 0(BX) after copying args to SP) must also lower cleanly.
+		winSrc := `TEXT ·asmstdcall(SB),NOSPLIT,$0-4
+	MOVL	fn+0(FP), BX
+	MOVL	SP, BP
+	CALL	0(BX)
+	MOVL	BP, SP
+	RET
+`
+		wf, err := asm.Parse(asm.ArchAMD64, winSrc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws := asm.FuncSig{
+			Name:  "example.asmstdcall",
+			Args:  []asm.LLVMType{asm.Ptr},
+			Ret:   asm.Void,
+			Frame: asm.FrameLayout{Params: []asm.FrameSlot{{Offset: 0, Type: asm.Ptr, Index: 0, Field: -1}}},
+		}
+		var winOut strings.Builder
+		if err := TranslateFunc(&winOut, wf.Funcs[0], ws, testResolveSym("example"), nil, "386", "i686-pc-windows-msvc", asm.X87Auto, false); err != nil {
+			t.Fatalf("TranslateFunc(windows/386 CALL 0(BX)) error = %v", err)
+		}
+		if !strings.Contains(winOut.String(), "load ptr, ptr ") || !strings.Contains(winOut.String(), "call i32 ") {
+			t.Fatalf("expected pointer-width load + i32 stack-arg indirect call for windows/386 CALL 0(BX):\n%s", winOut.String())
+		}
+
+		// Offset-adjusted JMP sym+8(SB) also lowers through tailCallIndirectAddrAndRet and must allocate local_stack on 386.
+		jmpSrc := "TEXT ·jmpOff(SB),NOSPLIT,$0-0\n\tJMP\tsym+8(SB)\n"
+		jf, err := asm.Parse(asm.ArchAMD64, jmpSrc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var jmpOut strings.Builder
+		if err := TranslateFunc(&jmpOut, jf.Funcs[0], asm.FuncSig{Name: "example.jmpOff", Ret: asm.Void}, testResolveSym("example"), nil, "386", "i386-unknown-linux-gnu", asm.X87Auto, false); err != nil {
+			t.Fatalf("TranslateFunc(386 JMP sym+8(SB)) error = %v", err)
+		}
+		if !strings.Contains(jmpOut.String(), "%local_stack = alloca") || !strings.Contains(jmpOut.String(), "call i32 ") {
+			t.Fatalf("expected 386 JMP sym+8(SB) to allocate local_stack and pass i32 stack args, got:\n%s", jmpOut.String())
+		}
 	})
+}
+
+func TestImplicitDIAllocatedForPopalAndMaskmov(t *testing.T) {
+	// Reproduces 386 POPAL -> MASKMOVOU where DI is only ever accessed implicitly:
+	// POPAL restores DI from the stack and MASKMOVOU uses DI as the masked store destination.
+	// Without allocating %reg_DI, MASKMOVOU silently passed `inttoptr i64 0 to ptr`.
+	src := `TEXT ·popalMaskmov(SB),NOSPLIT,$0-4
+	MOVL	dst+0(FP), AX
+	PUSHL	AX
+	PUSHL	AX
+	PUSHL	AX
+	PUSHL	AX
+	PUSHL	AX
+	PUSHL	AX
+	PUSHL	AX
+	PUSHL	AX
+	POPAL
+	MASKMOVOU	X1, X0
+	RET
+`
+	file, err := asm.Parse(asm.ArchAMD64, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := asm.FuncSig{
+		Name: "example.popalMaskmov",
+		Args: []asm.LLVMType{asm.I32},
+		Ret:  asm.Void,
+		Frame: asm.FrameLayout{
+			Params: []asm.FrameSlot{{Offset: 0, Type: asm.I32, Index: 0, Field: -1}},
+		},
+	}
+	var out strings.Builder
+	if err := TranslateFunc(&out, file.Funcs[0], sig, testResolveSym("example"), nil, "386", "", asm.X87Auto, false); err != nil {
+		t.Fatalf("TranslateFunc(POPAL+MASKMOVOU) error = %v", err)
+	}
+	ir := out.String()
+	if !strings.Contains(ir, "%reg_DI = alloca i64") {
+		t.Fatalf("expected %%reg_DI alloca for POPAL -> MASKMOVOU, got:\n%s", ir)
+	}
+	if strings.Contains(ir, "inttoptr i64 0 to ptr") {
+		t.Fatalf("MASKMOVOU passed NULL inttoptr i64 0 instead of loaded %%reg_DI:\n%s", ir)
+	}
+	reStoreDI := regexp.MustCompile(`store i64 %[A-Za-z0-9_]+, ptr %reg_DI\b`)
+	reLoadDI := regexp.MustCompile(`(%[A-Za-z0-9_]+) = load i64, ptr %reg_DI\b`)
+	stLoc := reStoreDI.FindStringIndex(ir)
+	ldMatch := reLoadDI.FindStringSubmatchIndex(ir)
+	if stLoc == nil || ldMatch == nil || stLoc[0] >= ldMatch[0] {
+		t.Fatalf("expected POPAL store to %%reg_DI before MASKMOVOU load from %%reg_DI:\n%s", ir)
+	}
+	diVal := ir[ldMatch[2]:ldMatch[3]]
+	if !strings.Contains(ir, "inttoptr i64 "+diVal+" to ptr") {
+		t.Fatalf("expected MASKMOVOU destination ptr from loaded %%reg_DI (%s), got:\n%s", diVal, ir)
+	}
+
+	// Also verify standalone MASKMOVQ / VMASKMOVDQU allocate implicit DI via implicitRegByteEffects.
+	for _, op := range []string{"MASKMOVQ", "MASKMOVOU", "VMASKMOVDQU"} {
+		s := "TEXT ·m(SB),NOSPLIT,$0-0\n\t" + op + " X1, X0\n\tRET\n"
+		if op == "MASKMOVQ" {
+			s = "TEXT ·m(SB),NOSPLIT,$0-0\n\tMASKMOVQ M1, M0\n\tRET\n"
+		}
+		f, err := asm.Parse(asm.ArchAMD64, s)
+		if err != nil {
+			t.Fatalf("parse %s: %v", op, err)
+		}
+		var b strings.Builder
+		if err := TranslateFunc(&b, f.Funcs[0], asm.FuncSig{Name: "example.m", Ret: asm.Void}, testResolveSym("example"), nil, "amd64", "", asm.X87Auto, false); err != nil {
+			t.Fatalf("TranslateFunc(%s) error = %v", op, err)
+		}
+		if !strings.Contains(b.String(), "%reg_DI = alloca i64") || strings.Contains(b.String(), "inttoptr i64 0 to ptr") {
+			t.Fatalf("%s did not allocate/load %%reg_DI:\n%s", op, b.String())
+		}
+	}
 }

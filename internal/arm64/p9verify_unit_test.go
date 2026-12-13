@@ -53,6 +53,28 @@ func firstLoadOfSlot(t *testing.T, ir, slot string) string {
 	return matches[0][1]
 }
 
+func TestNEONNarrowRejectsMismatchedWidths(t *testing.T) {
+	for _, op := range []string{
+		"VXTN V0.B16, V1.H4",
+		"VSHRN $3, V0.B16, V1.H4",
+		"VSQXTN V0.B16, V1.H4",
+		"VFCVTN V0.S4, V1.S2",
+	} {
+		t.Run(op, func(t *testing.T) {
+			f, err := asm.Parse(asm.ArchARM64, "TEXT ·narrow(SB),NOSPLIT,$0-0\n"+op+"\nRET\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out strings.Builder
+			sig := asm.FuncSig{Name: "narrow", Ret: asm.Void}
+			err = TranslateFunc(&out, f.Funcs[0], sig, func(s string) string { return s }, nil, false, "aarch64-unknown-linux-gnu")
+			if err == nil || !strings.Contains(err.Error(), "invalid narrowing widths") {
+				t.Fatalf("TranslateFunc(%s) = %v", op, err)
+			}
+		})
+	}
+}
+
 func TestARM64OpDiffFixesUnit(t *testing.T) {
 	// 1. VBSL / VBIT / VBIF exact mask and operand pairing (reverts immediately fail).
 	t.Run("vbsl_vbit_vbif_operand_order", func(t *testing.T) {

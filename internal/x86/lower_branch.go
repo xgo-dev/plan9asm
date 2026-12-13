@@ -161,52 +161,27 @@ func (c *amd64Ctx) indirectStarTargetAddr(s string) (string, error) {
 	return c.loadReg(asm.Reg(strings.ToUpper(inner)))
 }
 
-func isSysV386Triple(triple string) bool {
-	if isWindowsTriple(triple) {
-		return false
-	}
-	for _, p := range strings.Split(strings.ToLower(strings.TrimSpace(triple)), "-") {
-		base := strings.TrimRight(p, "0123456789.")
-		switch base {
-		case "linux", "freebsd", "netbsd", "openbsd", "dragonfly", "solaris", "illumos", "darwin", "android":
-			return true
-		}
-	}
-	return false
-}
-
 func (c *amd64Ctx) callIndirectAddr(addr string) error {
 	em := asm.NewIREmitter(c.b, c.newTmp)
 	fptr := c.ptrFromAddrI64(addr)
 	if c.goarch == "386" {
-		if !isSysV386Triple(c.targetTriple) {
-			return fmt.Errorf("%w: 386 indirect call has indeterminate calling convention for target %q", asm.ErrProbeNeedsContext, c.targetTriple)
-		}
-		if c.localStackSlot == "" {
-			return fmt.Errorf("386 indirect call requires simulated local stack for stack arguments")
-		}
-		spVal, err := c.loadReg(asm.SP)
-		if err != nil {
-			return err
-		}
-		spPtr := c.ptrFromAddrI64(spVal)
-		var vals [6]string
-		for i := range vals {
-			vals[i] = em.LoadAlign("i32", c.spOffsetPtr(em, spPtr, int64(i*4)), 1)
-		}
-		// SysV i386 cdecl passes arguments on the stack at 0(SP), 4(SP), ...
-		// and returns a 32-bit integer in EAX.
-		ret := em.Call("i32", fptr, fmt.Sprintf("i32 %s, i32 %s, i32 %s, i32 %s, i32 %s, i32 %s", vals[0], vals[1], vals[2], vals[3], vals[4], vals[5]))
-		return c.storeReg(asm.AX, em.ZExt("i32", ret, "i64"))
+		return c.call386Stack(fptr)
 	}
-	argRegs := [6]asm.Reg{asm.DI, asm.SI, asm.DX, asm.CX, asm.Reg("R8"), asm.Reg("R9")}
-	var vals [6]string
-	for i, r := range argRegs {
-		vals[i] = c.loadRegOrZero(r)
+	regs := amd64CArgumentRegs(c.targetTriple)
+	args := make([]string, 0, len(regs))
+	for _, r := range regs {
+		args = append(args, "i64 "+c.loadRegOrZero(r))
 	}
-	// Model as a generic C-ABI style call carrying register arguments.
-	ret := em.Call("i64", fptr, fmt.Sprintf("i64 %s, i64 %s, i64 %s, i64 %s, i64 %s, i64 %s", vals[0], vals[1], vals[2], vals[3], vals[4], vals[5]))
+	ret := em.Call("i64", fptr, strings.Join(args, ", "))
 	return c.storeReg(asm.AX, ret)
+}
+
+func amd64CArgumentRegs(triple string) []asm.Reg {
+	if isWindowsTriple(triple) {
+		return []asm.Reg{asm.CX, asm.DX, "R8", "R9"}
+	}
+	return []asm.Reg{asm.DI, asm.SI, asm.DX, asm.CX, "R8", "R9"}
+
 }
 
 func (c *amd64Ctx) tailCallIndirectAddrAndRet(addr string) error {
@@ -216,7 +191,7 @@ func (c *amd64Ctx) tailCallIndirectAddrAndRet(addr string) error {
 	return c.lowerRET()
 }
 
-// A signature with explicit register assignments describes required inputs.
+// loadCallArg requires the registers explicitly assigned by a signature.
 func (c *amd64Ctx) loadCallArg(r asm.Reg, explicit bool) (string, error) {
 	if explicit {
 		return c.loadReg(r)
@@ -489,6 +464,10 @@ func (c *amd64Ctx) tailCallAndRet(symOp asm.Operand) error {
 		csig.Name = callee
 	}
 	callee = asm.FuncSigSymbol(callee, csig)
+	explicit := len(csig.ArgRegs) != 0
+	if explicit && len(csig.ArgRegs) < len(csig.Args) {
+		return fmt.Errorf("amd64 tailcall %q: %d argument registers for %d arguments", callee, len(csig.ArgRegs), len(csig.Args))
+	}
 
 	useLLVMArgs := len(csig.ArgRegs) == 0 && len(csig.Args) == len(c.sig.Args) && csig.Ret == c.sig.Ret
 	for j := 0; useLLVMArgs && j < len(csig.Args); j++ {
@@ -496,7 +475,7 @@ func (c *amd64Ctx) tailCallAndRet(symOp asm.Operand) error {
 			useLLVMArgs = false
 		}
 	}
-	sysV := []asm.Reg{asm.DI, asm.SI, asm.DX, asm.CX, asm.Reg("R8"), asm.Reg("R9")}
+	argRegs := amd64CArgumentRegs("")
 	args := make([]string, 0, len(csig.Args))
 	for i, toTy := range csig.Args {
 		if useLLVMArgs {
@@ -511,14 +490,14 @@ func (c *amd64Ctx) tailCallAndRet(symOp asm.Operand) error {
 			continue
 		}
 		var r asm.Reg
-		if i < len(csig.ArgRegs) {
+		if explicit {
 			r = csig.ArgRegs[i]
-		} else if i < len(sysV) {
-			r = sysV[i]
+		} else if i < len(argRegs) {
+			r = argRegs[i]
 		} else {
 			return fmt.Errorf("amd64 tailcall: missing arg reg for %q arg %d", callee, i)
 		}
-		v, err := c.loadCallArg(r, i < len(csig.ArgRegs))
+		v, err := c.loadCallArg(r, explicit)
 		if err != nil {
 			return fmt.Errorf("amd64 tailcall %q: %w", callee, err)
 		}

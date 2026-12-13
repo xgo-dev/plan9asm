@@ -1010,6 +1010,9 @@ func (c *arm64Ctx) lowerNEONWidenNarrow(spec asm.OpSpec, ins asm.Instr) error {
 			srcOp, dstOp = ins.Args[0], ins.Args[1]
 		}
 		srcSh, dstSh := parseNEONShape(srcOp.Reg, spec.Float), parseNEONShape(dstOp.Reg, spec.Float)
+		if srcSh.elemBits != 2*dstSh.elemBits {
+			return fmt.Errorf("arm64 %s has invalid narrowing widths: %q", spec.Op, ins.Raw)
+		}
 		sv, err := c.loadVShape(srcOp.Reg, srcSh)
 		if err != nil {
 			return err
@@ -1025,9 +1028,6 @@ func (c *arm64Ctx) lowerNEONWidenNarrow(spec asm.OpSpec, ins asm.Instr) error {
 			//   VSQXTN* : signed -> signed   [-2^(w-1), 2^(w-1)-1]
 			//   VSQXTUN*: signed -> unsigned [0, 2^w - 1]
 			//   VUQXTN* : unsigned -> unsigned [0, 2^w - 1]
-			if dstSh.elemBits > 32 || srcSh.elemBits != 2*dstSh.elemBits {
-				return fmt.Errorf("arm64 %s has invalid narrowing widths: %q", spec.Op, ins.Raw)
-			}
 			orig := sv
 			srcTy := srcSh.vecTy()
 			maskTy := fmt.Sprintf("<%d x i1>", srcSh.lanes)

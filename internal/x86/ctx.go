@@ -79,6 +79,8 @@ type amd64Ctx struct {
 	vstackSlot         string // [64 x i64] virtual stack for PUSHQ/POPQ
 	vspSlot            string // i64 virtual stack pointer (next free slot)
 	stackFrame         x86StackFrame
+	stackCallWords     map[int]int64
+	indirect386Words   int64
 	classicStackOffset int64
 	localStackSlot     string // byte-addressable backing storage for x86 SP references
 	classicFrame       string // contiguous classic Go ABI frame used by 386 FP addressing
@@ -217,11 +219,11 @@ var x86ExtraImplicitRegs = map[string][]asm.Reg{
 	"LEAVEW":  {asm.BP, asm.SP},
 	"LEAVEL":  {asm.BP, asm.SP},
 	"LEAVEQ":  {asm.BP, asm.SP},
+	"SYSCALL": {asm.AX, asm.DI, asm.SI, asm.DX, asm.Reg("R10"), asm.Reg("R8"), asm.Reg("R9"), asm.CX, asm.Reg("R11"), asm.SP},
 	"PUSHAL":  x86RegisterSaveOrder[:],
 	"POPAL":   x86RegisterSaveOrder[:],
 	"PUSHAW":  x86RegisterSaveOrder[:],
 	"POPAW":   x86RegisterSaveOrder[:],
-	"SYSCALL": {asm.AX, asm.DI, asm.SI, asm.DX, asm.Reg("R10"), asm.Reg("R8"), asm.Reg("R9"), asm.CX, asm.Reg("R11"), asm.SP},
 }
 
 func (c *amd64Ctx) isKnownBlock(name string) bool {
@@ -390,7 +392,7 @@ func (c *amd64Ctx) scanUsedRegs() {
 					"PUSHW", "POPW", "PUSHFW", "POPFW", "LEAVEL", "LEAVEW", "ADJSP":
 					markReg(asm.SP)
 				case "INT":
-					if len(ins.Args) != 1 || ins.Args[0].Kind != asm.OpImm || ins.Args[0].Imm != 0x80 {
+					if linux, _ := syscallTarget("386", c.targetTriple); !linux || !is386Int80(ins) {
 						break
 					}
 					for _, r := range []asm.Reg{asm.AX, asm.BX, asm.CX, asm.DX, asm.SI, asm.DI, asm.BP} {
@@ -865,12 +867,7 @@ func (c *amd64Ctx) stackOffsetRange() (minOff, maxOff int64) {
 					maxOff = end
 				}
 			}
-			if c.goarch == "386" && c.isIndirectCallOrJump(strings.ToUpper(string(ins.Op)), ins) {
-				// SysV i386 indirect calls read 6 i32 stack arguments from 0(SP)..20(SP).
-				if maxOff < 24 {
-					maxOff = 24
-				}
-			}
+
 			if strings.EqualFold(string(ins.Op), "CALL") && len(ins.Args) == 1 && ins.Args[0].Kind == asm.OpSym && c.resolve != nil && c.sigs != nil {
 				raw := strings.TrimSpace(ins.Args[0].Sym)
 				if strings.HasSuffix(raw, "(SB)") {

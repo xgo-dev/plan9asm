@@ -2683,7 +2683,7 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 					}
 					handled = true
 				}
-			case goarch == "386" && op == "INT" && len(ins.Args) == 1 && ins.Args[0].Kind == asm.OpImm && ins.Args[0].Imm == 0x80 && ins.Args[0].ImmRaw == "":
+			case goarch == "386" && is386Int80(ins):
 				if linuxSyscall {
 					if err := checkGPRead(st, asm.AX, wordMask, ins.Raw); err != nil {
 						return nil, err
@@ -4451,7 +4451,7 @@ func (s *abi0State) resolveFrameOperands(ins, prev asm.Instr, goarch string, lin
 		op == "CMPQ" || op == "TESTQ" || op == "CMPL" || op == "CMPW" || op == "CMPB" || op == "TESTL" || op == "TESTW" || op == "TESTB" ||
 		isX86CondJumpOp(op):
 		// No register modification and no FP pointer escape.
-	case op == "INT" && goarch == "386" && linuxSyscall && len(a) == 1 && a[0].Kind == asm.OpImm && a[0].Imm == 0x80 && a[0].ImmRaw == "":
+	case goarch == "386" && linuxSyscall && is386Int80(ins):
 		// Linux INT $0x80 preserves non-AX registers and returns status in AX.
 		clearFull(asm.AX)
 	case op == "CALL":

@@ -209,6 +209,9 @@ func TranslateFuncWithOptions(b *strings.Builder, fn asm.Func, sig asm.FuncSig, 
 }
 
 func TranslateFuncWithFeatureAttrs(b *strings.Builder, fn asm.Func, sig asm.FuncSig, opt asm.Options, featureAttrRef func(string) string, usedSymbols map[string]bool) error {
+	if ok, err := translateWindows386StdCall(b, fn, sig, opt); ok {
+		return err
+	}
 	if ok, err := translateWindows386Entry(b, fn, sig, opt); ok {
 		return err
 	}
@@ -271,6 +274,9 @@ func TranslateFuncWithFeatureAttrs(b *strings.Builder, fn asm.Func, sig asm.Func
 		}
 	}
 	c.volatileGlobals = opt.VolatileGlobals
+	if c.goarch == "386" {
+		c.find386StackCallWords()
+	}
 	if err := c.emitEntryAllocas(); err != nil {
 		return err
 	}
@@ -365,6 +371,14 @@ func (c *amd64Ctx) lowerInstr(bi int, ii int, ins asm.Instr, emitBr amd64EmitBr,
 	c.allowSPWrite = models386SPWrite(ins)
 	defer func() { c.allowSPWrite = false }()
 	op := strings.ToUpper(string(ins.Op))
+	c.indirect386Words = 0
+	if c.goarch == "386" && c.isIndirectCallOrJump(op, ins) {
+		words, known := c.stackCallWords[c.blockBase[bi]+ii]
+		if !known && op == "CALL" {
+			return false, fmt.Errorf("%w: cannot determine the 386 indirect call's outgoing stack size", asm.ErrProbeNeedsContext)
+		}
+		c.indirect386Words = words
+	}
 	locked := c.lockPrefix
 	if op != "LOCK" {
 		c.lockPrefix = false

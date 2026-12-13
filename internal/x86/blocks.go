@@ -183,3 +183,34 @@ func bindPCBranches(instrs []asm.Instr) ([]asm.Instr, error) {
 	}
 	return result, nil
 }
+
+func (c *amd64Ctx) localBranchBlock(bi, ii int, opnd asm.Operand) (int, bool) {
+	var name string
+	switch opnd.Kind {
+	case asm.OpIdent:
+		name = opnd.Ident
+	case asm.OpLabel:
+		name = opnd.Sym
+	case asm.OpReg:
+		name = string(opnd.Reg)
+	case asm.OpSym:
+		s := strings.TrimSpace(opnd.Sym)
+		if strings.HasPrefix(s, "*") || strings.HasSuffix(s, "(SB)") {
+			return -1, false
+		}
+		s = strings.TrimSuffix(s, "<>")
+		name = s
+	case asm.OpMem:
+		if strings.EqualFold(string(opnd.Mem.Base), "PC") {
+			tgt := c.blockBase[bi] + ii + int(opnd.Mem.Off)
+			idx, ok := c.blockByIdx[tgt]
+			return idx, ok
+		}
+	}
+	for i, block := range c.blocks {
+		if block.name == name {
+			return i, true
+		}
+	}
+	return -1, false
+}

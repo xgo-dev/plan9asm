@@ -168,11 +168,97 @@ TEXT ·ksh64(SB),NOSPLIT,$0-16
 				t.Fatalf("opt failed on 386 PUSHL $7; CALL *foo(SB): %v\n%s", err, out)
 			}
 			optIR := string(out)
-			if !strings.Contains(optIR, "(i32 7,") {
+			if !strings.Contains(optIR, "(i32 7)") {
 				t.Fatalf("expected pushed arg 7 to be forwarded as first i32 call arg after optimization, got:\n%s", optIR)
 			}
 		}
 	})
+}
+
+func TestX86IndirectCallArgumentValues(t *testing.T) {
+	opt := findLLVM22Tool("opt")
+	if opt == "" {
+		t.Skip("opt not found")
+	}
+	for _, tc := range []struct {
+		name, goarch, triple, args, target, want string
+		ret                                      LLVMType
+	}{
+		{"i386_seventh", "386", "i386-unknown-linux-gnu",
+			"PUSHL $77\nPUSHL $6\nPUSHL $5\nPUSHL $4\nPUSHL $3\nPUSHL $2\nPUSHL $1\n",
+			"define internal i32 @callee(i32 %a, i32 %b, i32 %c, i32 %d, i32 %e, i32 %f, i32 %g) { ret i32 %g }",
+			"", I32},
+		{"windows_amd64_first", "amd64", "x86_64-pc-windows-msvc", "MOVQ $7, CX\nMOVQ $99, DI\n",
+			"define internal i64 @callee(i64 %a, i64 %b, i64 %c, i64 %d) { ret i64 %a }",
+			"ret i64 7", I64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := "TEXT ·icall(SB),NOSPLIT,$0-0\n" + tc.args + "CALL *foo(SB)\nRET\n"
+			f, err := Parse(ArchAMD64, src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ll, err := Translate(f, Options{
+				TargetTriple: tc.triple, Goarch: tc.goarch,
+				Sigs:       map[string]FuncSig{"icall": {Name: "icall", Ret: tc.ret}},
+				ResolveSym: func(s string) string { return strings.TrimPrefix(s, "·") },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(ll, "@foo = external global i8") {
+				t.Fatalf("missing function pointer declaration:\n%s", ll)
+			}
+			ir := strings.Replace(ll, "@foo = external global i8", "@foo = private constant ptr @callee", 1) + "\n" + tc.target + "\n"
+			if tc.goarch == "386" {
+				call := regexp.MustCompile(`call i32 %[^ (]+\((i32 [^,()]+, ){6}i32 [^,()]+\)`)
+				if !call.MatchString(ll) {
+					t.Fatalf("expected seven i386 stack arguments:\n%s", ll)
+				}
+				t.Run("execute", func(t *testing.T) { runI386SeventhArgument(t, ir) })
+				return
+			}
+			cmd := exec.Command(opt, "-S", "-passes=default<O2>")
+			cmd.Stdin = strings.NewReader(ir)
+			out, err := cmd.CombinedOutput()
+			if err != nil || !strings.Contains(string(out), tc.want) {
+				t.Fatalf("expected %q in optimized indirect call: %v\n%s", tc.want, err, out)
+			}
+		})
+	}
+}
+
+func runI386SeventhArgument(t *testing.T, ir string) {
+	t.Helper()
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" && runtime.GOARCH != "386" {
+		t.Skip("requires a host that can execute i386 Linux binaries")
+	}
+	llc, lld := findLLVM22Tool("llc"), findLLVM22Tool("ld.lld")
+	if llc == "" || lld == "" {
+		t.Skip("llc and ld.lld are required")
+	}
+	ir += `
+define void @_start() noreturn {
+  %v = call i32 @icall()
+  %bad = icmp ne i32 %v, 77
+  %status = zext i1 %bad to i32
+  call void asm sideeffect "int $$0x80", "{ax},{bx},~{memory}"(i32 1, i32 %status)
+  unreachable
+}
+`
+	dir := t.TempDir()
+	obj, bin := filepath.Join(dir, "call.o"), filepath.Join(dir, "call")
+	cmd := exec.Command(llc, "-filetype=obj", "-O2", "-o", obj)
+	cmd.Stdin = strings.NewReader(ir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("compile i386 test: %v\n%s", err, out)
+	}
+	if out, err := exec.Command(lld, "-m", "elf_i386", "-o", bin, obj).CombinedOutput(); err != nil {
+		t.Fatalf("link i386 test: %v\n%s", err, out)
+	}
+	if out, err := exec.Command(bin).CombinedOutput(); err != nil {
+		t.Fatalf("i386 callee did not receive 77 as its seventh argument: %v\n%s", err, out)
+	}
 }
 
 type p9VerifyCorpusCase struct {
