@@ -224,6 +224,49 @@ var x86ExtraImplicitRegs = map[string][]asm.Reg{
 	"SYSCALL": {asm.AX, asm.DI, asm.SI, asm.DX, asm.Reg("R10"), asm.Reg("R8"), asm.Reg("R9"), asm.CX, asm.Reg("R11"), asm.SP},
 }
 
+func (c *amd64Ctx) isKnownBlock(name string) bool {
+	for _, blk := range c.blocks {
+		if blk.name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *amd64Ctx) isIndirectCallOrJump(op string, ins asm.Instr) bool {
+	if len(ins.Args) != 1 {
+		return false
+	}
+	arg := ins.Args[0]
+	switch op {
+	case "CALL":
+		switch arg.Kind {
+		case asm.OpReg, asm.OpMem:
+			return true
+		case asm.OpSym:
+			s := strings.TrimSpace(arg.Sym)
+			if strings.HasPrefix(s, "*") {
+				return true
+			}
+			if base, off, ok := asm.ParseSBRef(s); ok && base != "" && off != 0 {
+				return true
+			}
+		}
+	case "JMP":
+		switch arg.Kind {
+		case asm.OpReg:
+			return !c.isKnownBlock(string(arg.Reg))
+		case asm.OpMem:
+			return !strings.EqualFold(string(arg.Mem.Base), "PC")
+		case asm.OpImm:
+			return true
+		case asm.OpSym:
+			return strings.HasPrefix(strings.TrimSpace(arg.Sym), "*")
+		}
+	}
+	return false
+}
+
 func (c *amd64Ctx) scanUsedRegs() {
 	markReg := func(r asm.Reg) {
 		if r == "" {
@@ -349,6 +392,10 @@ func (c *amd64Ctx) scanUsedRegs() {
 				}
 			}
 			if c.goarch == "386" {
+				if c.isIndirectCallOrJump(op, ins) {
+					markReg(asm.SP)
+					markReg(asm.AX)
+				}
 				switch op {
 				case "PUSHL", "POPL", "PUSHFL", "POPFL", "PUSHAL", "POPAL", "PUSHAW", "POPAW",
 					"PUSHW", "POPW", "PUSHFW", "POPFW", "LEAVEL", "LEAVEW", "ADJSP":
@@ -824,6 +871,12 @@ func (c *amd64Ctx) stackOffsetRange() (minOff, maxOff int64) {
 				}
 				if end := arg.Mem.Off + width; end > maxOff {
 					maxOff = end
+				}
+			}
+			if c.goarch == "386" && c.isIndirectCallOrJump(strings.ToUpper(string(ins.Op)), ins) {
+				// SysV i386 indirect calls read 6 i32 stack arguments from 0(SP)..20(SP).
+				if maxOff < 24 {
+					maxOff = 24
 				}
 			}
 			if strings.EqualFold(string(ins.Op), "CALL") && len(ins.Args) == 1 && ins.Args[0].Kind == asm.OpSym && c.resolve != nil && c.sigs != nil {

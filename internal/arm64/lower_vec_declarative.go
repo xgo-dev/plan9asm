@@ -1025,21 +1025,36 @@ func (c *arm64Ctx) lowerNEONWidenNarrow(spec asm.OpSpec, ins asm.Instr) error {
 			//   VSQXTN* : signed -> signed   [-2^(w-1), 2^(w-1)-1]
 			//   VSQXTUN*: signed -> unsigned [0, 2^w - 1]
 			//   VUQXTN* : unsigned -> unsigned [0, 2^w - 1]
+			orig := sv
 			srcTy := srcSh.vecTy()
 			maskTy := fmt.Sprintf("<%d x i1>", srcSh.lanes)
+			var satMask string
 			if strings.HasPrefix(string(spec.Op), "VSQXTUN") {
 				loV := neonSplatInt(srcSh, 0)
 				hiV := neonSplatInt(srcSh, (int64(1)<<uint(dstSh.elemBits))-1)
-				sv = em.SelectVec(maskTy, em.ICmp("slt", srcTy, sv, loV), srcTy, loV, sv)
-				sv = em.SelectVec(maskTy, em.ICmp("sgt", srcTy, sv, hiV), srcTy, hiV, sv)
+				ltMask := em.ICmp("slt", srcTy, orig, loV)
+				gtMask := em.ICmp("sgt", srcTy, orig, hiV)
+				sv = em.SelectVec(maskTy, ltMask, srcTy, loV, orig)
+				sv = em.SelectVec(maskTy, gtMask, srcTy, hiV, sv)
+				satMask = em.Bin("or", maskTy, ltMask, gtMask)
 			} else if spec.Signed {
 				loV := neonSplatInt(srcSh, -(int64(1) << uint(dstSh.elemBits-1)))
 				hiV := neonSplatInt(srcSh, (int64(1)<<uint(dstSh.elemBits-1))-1)
-				sv = em.SelectVec(maskTy, em.ICmp("slt", srcTy, sv, loV), srcTy, loV, sv)
-				sv = em.SelectVec(maskTy, em.ICmp("sgt", srcTy, sv, hiV), srcTy, hiV, sv)
+				ltMask := em.ICmp("slt", srcTy, orig, loV)
+				gtMask := em.ICmp("sgt", srcTy, orig, hiV)
+				sv = em.SelectVec(maskTy, ltMask, srcTy, loV, orig)
+				sv = em.SelectVec(maskTy, gtMask, srcTy, hiV, sv)
+				satMask = em.Bin("or", maskTy, ltMask, gtMask)
 			} else {
 				hiV := neonSplatInt(srcSh, (int64(1)<<uint(dstSh.elemBits))-1)
-				sv = em.SelectVec(maskTy, em.ICmp("ugt", srcTy, sv, hiV), srcTy, hiV, sv)
+				gtMask := em.ICmp("ugt", srcTy, orig, hiV)
+				sv = em.SelectVec(maskTy, gtMask, srcTy, hiV, orig)
+				satMask = gtMask
+			}
+			if c.explicitFPEnvironment {
+				if err := c.emitArm64FPSRQC(em, satMask, srcSh.lanes, spec.Op); err != nil {
+					return err
+				}
 			}
 		}
 		narrow := em.Cast(castOp, srcSh.vecTy(), sv, halfSh.vecTy())
@@ -1055,6 +1070,23 @@ func (c *arm64Ctx) lowerNEONWidenNarrow(spec asm.OpSpec, ins asm.Instr) error {
 		return c.storeVShape(dstOp.Reg, joined, neonShape{lanes: fullN, elemBits: dstSh.elemBits, float: spec.Float})
 	}
 	return fmt.Errorf("arm64: unhandled NEON widen/narrow %s", spec.Op)
+}
+
+func (c *arm64Ctx) emitArm64FPSRQC(em asm.IREmitter, satMask string, lanes int, op asm.Op) error {
+	if !c.nativeAArch64 {
+		return fmt.Errorf("%w: arm64 %s with explicit FPCR/FPSR access requires a native AArch64 target to preserve FPSR.QC", asm.ErrProbeNeedsContext, op)
+	}
+	bitsTy := fmt.Sprintf("i%d", lanes)
+	maskTy := fmt.Sprintf("<%d x i1>", lanes)
+	bits := em.Cast("bitcast", maskTy, satMask, bitsTy)
+	anySat := em.ICmp("ne", bitsTy, bits, "0")
+	// FPSR.QC is bit 27 (0x08000000). Use asm sideeffect + ~{memory} so the
+	// cumulative saturation update is ordered with MRS/MSR FPSR and cannot be
+	// dead-code-eliminated even when the vector destination is unused.
+	qcBit := em.Select(anySat, "i64", "134217728", "0")
+	tmp := c.newTmp()
+	fmt.Fprintf(c.b, "  %%%s = call i64 asm sideeffect \"mrs $0, fpsr\\0Aorr $0, $0, $1\\0Amsr fpsr, $0\", \"=&r,r,~{memory}\"(i64 %s)\n", tmp, qcBit)
+	return nil
 }
 
 func neonSplatInt(sh neonShape, val int64) string {

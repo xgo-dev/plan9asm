@@ -27,7 +27,7 @@ func (c *amd64Ctx) lowerBranch(bi int, ii int, op asm.Op, ins asm.Instr, emitBr 
 			if err != nil {
 				return true, false, err
 			}
-			return true, false, c.callIndirectAddr(em.LoadAlign("i64", c.ptrFromAddrI64(addr), 1))
+			return true, false, c.callIndirectAddr(em.PtrToInt(em.LoadAlign("ptr", c.ptrFromAddrI64(addr), 1), "i64"))
 		case asm.OpSym:
 			s := strings.TrimSpace(ins.Args[0].Sym)
 			if strings.HasPrefix(s, "*") {
@@ -108,7 +108,7 @@ func (c *amd64Ctx) lowerBranch(bi int, ii int, op asm.Op, ins asm.Instr, emitBr 
 			if err != nil {
 				return true, false, err
 			}
-			return true, true, c.tailCallIndirectAddrAndRet(em.LoadAlign("i64", c.ptrFromAddrI64(addr), 1))
+			return true, true, c.tailCallIndirectAddrAndRet(em.PtrToInt(em.LoadAlign("ptr", c.ptrFromAddrI64(addr), 1), "i64"))
 		}
 		fallthrough
 	case asm.OpImm:
@@ -161,9 +161,44 @@ func (c *amd64Ctx) indirectStarTargetAddr(s string) (string, error) {
 	return c.loadReg(asm.Reg(strings.ToUpper(inner)))
 }
 
+func isSysV386Triple(triple string) bool {
+	if isWindowsTriple(triple) {
+		return false
+	}
+	for _, p := range strings.Split(strings.ToLower(strings.TrimSpace(triple)), "-") {
+		base := strings.TrimRight(p, "0123456789.")
+		switch base {
+		case "linux", "freebsd", "netbsd", "openbsd", "dragonfly", "solaris", "illumos", "darwin", "android":
+			return true
+		}
+	}
+	return false
+}
+
 func (c *amd64Ctx) callIndirectAddr(addr string) error {
 	em := asm.NewIREmitter(c.b, c.newTmp)
-	fptr := em.IntToPtr("i64", addr)
+	fptr := c.ptrFromAddrI64(addr)
+	if c.goarch == "386" {
+		if !isSysV386Triple(c.targetTriple) {
+			return fmt.Errorf("%w: 386 indirect call has indeterminate calling convention for target %q", asm.ErrProbeNeedsContext, c.targetTriple)
+		}
+		if c.localStackSlot == "" {
+			return fmt.Errorf("386 indirect call requires simulated local stack for stack arguments")
+		}
+		spVal, err := c.loadReg(asm.SP)
+		if err != nil {
+			return err
+		}
+		spPtr := c.ptrFromAddrI64(spVal)
+		var vals [6]string
+		for i := range vals {
+			vals[i] = em.LoadAlign("i32", c.spOffsetPtr(em, spPtr, int64(i*4)), 1)
+		}
+		// SysV i386 cdecl passes arguments on the stack at 0(SP), 4(SP), ...
+		// and returns a 32-bit integer in EAX.
+		ret := em.Call("i32", fptr, fmt.Sprintf("i32 %s, i32 %s, i32 %s, i32 %s, i32 %s, i32 %s", vals[0], vals[1], vals[2], vals[3], vals[4], vals[5]))
+		return c.storeReg(asm.AX, em.ZExt("i32", ret, "i64"))
+	}
 	argRegs := [6]asm.Reg{asm.DI, asm.SI, asm.DX, asm.CX, asm.Reg("R8"), asm.Reg("R9")}
 	var vals [6]string
 	for i, r := range argRegs {

@@ -1,6 +1,7 @@
 package x86
 
 import (
+	"errors"
 	"regexp"
 	"strings"
 	"testing"
@@ -466,6 +467,40 @@ func TestX86StrictAllocasAndImplicitRegsCoverage(t *testing.T) {
 		var outBad strings.Builder
 		if err := TranslateFunc(&outBad, fnBad, s, testResolveSym("example"), nil, "amd64", "x86_64-unknown-linux-gnu", asm.X87Auto, false); err == nil {
 			t.Fatalf("expected error for malformed CALL *(SB)")
+		}
+	})
+
+	t.Run("386_indirect_call_passes_stack_args_and_rejects_indeterminate_abi", func(t *testing.T) {
+		src := `TEXT ·pushAndCall(SB),NOSPLIT,$0-0
+	PUSHL	$7
+	CALL	*foo(SB)
+	POPL	CX
+	RET
+`
+		f, err := asm.Parse(asm.ArchAMD64, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := asm.FuncSig{Name: "example.pushAndCall", Ret: asm.I32}
+		var out strings.Builder
+		if err := TranslateFunc(&out, f.Funcs[0], s, testResolveSym("example"), nil, "386", "i386-unknown-linux-gnu", asm.X87Auto, false); err != nil {
+			t.Fatalf("TranslateFunc(386 PUSHL $7; CALL *foo(SB)) error = %v", err)
+		}
+		ir := out.String()
+		if !strings.Contains(ir, "store i32 7, ptr ") || !strings.Contains(ir, "call i32 ") || strings.Contains(ir, "call i64 ") {
+			t.Fatalf("expected 386 cdecl i32 stack-arg indirect call, got:\n%s", ir)
+		}
+		if !strings.Contains(ir, "zext i32 ") {
+			t.Fatalf("expected i32 return zero-extended into AX slot, got:\n%s", ir)
+		}
+
+		// Indeterminate calling conventions (Windows 386 stdcall vs cdecl, or unspecified OS) must fail closed.
+		for _, badTriple := range []string{"i686-pc-windows-msvc", "i386-pc-windows-gnu", ""} {
+			var errOut strings.Builder
+			err := TranslateFunc(&errOut, f.Funcs[0], s, testResolveSym("example"), nil, "386", badTriple, asm.X87Auto, false)
+			if err == nil || !errors.Is(err, asm.ErrProbeNeedsContext) {
+				t.Fatalf("TranslateFunc(386 indirect call, triple=%q) error = %v, want ErrProbeNeedsContext", badTriple, err)
+			}
 		}
 	})
 }
