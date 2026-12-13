@@ -502,5 +502,19 @@ func TestX86StrictAllocasAndImplicitRegsCoverage(t *testing.T) {
 				t.Fatalf("TranslateFunc(386 indirect call, triple=%q) error = %v, want ErrProbeNeedsContext", badTriple, err)
 			}
 		}
+
+		// Offset-adjusted JMP sym+8(SB) also lowers through tailCallIndirectAddrAndRet and must allocate local_stack on 386.
+		jmpSrc := "TEXT ·jmpOff(SB),NOSPLIT,$0-0\n\tJMP\tsym+8(SB)\n"
+		jf, err := asm.Parse(asm.ArchAMD64, jmpSrc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var jmpOut strings.Builder
+		if err := TranslateFunc(&jmpOut, jf.Funcs[0], asm.FuncSig{Name: "example.jmpOff", Ret: asm.Void}, testResolveSym("example"), nil, "386", "i386-unknown-linux-gnu", asm.X87Auto, false); err != nil {
+			t.Fatalf("TranslateFunc(386 JMP sym+8(SB)) error = %v", err)
+		}
+		if !strings.Contains(jmpOut.String(), "%local_stack = alloca") || !strings.Contains(jmpOut.String(), "call i32 ") {
+			t.Fatalf("expected 386 JMP sym+8(SB) to allocate local_stack and pass i32 stack args, got:\n%s", jmpOut.String())
+		}
 	})
 }

@@ -261,7 +261,13 @@ func (c *amd64Ctx) isIndirectCallOrJump(op string, ins asm.Instr) bool {
 		case asm.OpImm:
 			return true
 		case asm.OpSym:
-			return strings.HasPrefix(strings.TrimSpace(arg.Sym), "*")
+			s := strings.TrimSpace(arg.Sym)
+			if strings.HasPrefix(s, "*") {
+				return true
+			}
+			if base, off, ok := asm.ParseSBRef(s); ok && base != "" && off != 0 {
+				return true
+			}
 		}
 	}
 	return false
