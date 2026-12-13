@@ -8,174 +8,165 @@ import (
 	"github.com/xgo-dev/plan9asm/internal/asm"
 )
 
+func arm64NEONLoHi(op string, base asm.OpSpec, hiReadWrite bool) []asm.OpSpec {
+	lo, hi := base, base
+	lo.Op, hi.Op = asm.Op(op), asm.Op(op+"2")
+	hi.LLVMOp = base.LLVMOp + "2"
+	if lo.Effect == asm.EffectNone {
+		lo.Effect = asm.EffectWriteOnly
+	}
+	if hiReadWrite {
+		hi.Effect = asm.EffectReadWrite
+	} else if hi.Effect == asm.EffectNone {
+		hi.Effect = lo.Effect
+	}
+	return []asm.OpSpec{lo, hi}
+}
+
 // arm64NEONSpecs declaratively models AArch64 NEON/ASIMD instructions so one
 // lane-geometry engine lowers all `.B8/.B16/.H4/.H8/.S2/.S4/.D2` shapes cleanly.
-var arm64NEONSpecs = []asm.OpSpec{
-	// Integer unary
-	{Op: "VABS", Family: asm.FamilyVecUnary, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "abs"},
-	{Op: "VSQABS", Family: asm.FamilyVecUnary, Signed: true, Saturating: true, Effect: asm.EffectWriteOnly, LLVMOp: "sqabs"},
-	{Op: "VNEG", Family: asm.FamilyVecUnary, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "neg"},
-	{Op: "VSQNEG", Family: asm.FamilyVecUnary, Signed: true, Saturating: true, Effect: asm.EffectWriteOnly, LLVMOp: "sqneg"},
-	{Op: "VNOT", Family: asm.FamilyVecUnary, Effect: asm.EffectWriteOnly, LLVMOp: "not"},
-	{Op: "VCLZ", Family: asm.FamilyVecUnary, Effect: asm.EffectWriteOnly, LLVMOp: "clz"},
-	{Op: "VCLS", Family: asm.FamilyVecUnary, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "cls"},
-	{Op: "VCNT", Family: asm.FamilyVecUnary, Effect: asm.EffectWriteOnly, LLVMOp: "ctpop"},
-	{Op: "VRBIT", Family: asm.FamilyVecUnary, Effect: asm.EffectWriteOnly, LLVMOp: "bitreverse"},
-	{Op: "VREV16", Family: asm.FamilyVecUnary, Effect: asm.EffectWriteOnly, LLVMOp: "rev16"},
-
-	// Integer binary
-	{Op: "VSUB", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "sub"},
-	{Op: "VMUL", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "mul"},
-	{Op: "VBIC", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "bic"},
-	{Op: "VORN", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "orn"},
-	{Op: "VSMAX", Family: asm.FamilyVecBinOp, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "smax"},
-	{Op: "VSMIN", Family: asm.FamilyVecBinOp, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "smin"},
-	{Op: "VUMAX", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "umax"},
-	{Op: "VUMIN", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "umin"},
-	{Op: "VSQADD", Family: asm.FamilyVecBinOp, Signed: true, Saturating: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "sadd.sat"},
-	{Op: "VUQADD", Family: asm.FamilyVecBinOp, Saturating: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "uadd.sat"},
-	{Op: "VSQSUB", Family: asm.FamilyVecBinOp, Signed: true, Saturating: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "ssub.sat"},
-	{Op: "VUQSUB", Family: asm.FamilyVecBinOp, Saturating: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "usub.sat"},
-	{Op: "VSHADD", Family: asm.FamilyVecBinOp, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "shadd"},
-	{Op: "VUHADD", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "uhadd"},
-	{Op: "VSRHADD", Family: asm.FamilyVecBinOp, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "srhadd"},
-	{Op: "VURHADD", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "urhadd"},
-	{Op: "VCMTST", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "cmtst"},
-	{Op: "VBSL", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "bsl"},
-	{Op: "VBIT", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "bit"},
-	{Op: "VBIF", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "bif"},
-	{Op: "VMLA", Family: asm.FamilyVecFMA, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "mla"},
-	{Op: "VMLS", Family: asm.FamilyVecFMA, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "mls"},
-
-	// Integer compare (reg-reg or $0)
-	{Op: "VCMGE", Family: asm.FamilyCompare, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "sge"},
-	{Op: "VCMGT", Family: asm.FamilyCompare, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "sgt"},
-	{Op: "VCMLE", Family: asm.FamilyCompare, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "sle"},
-	{Op: "VCMLT", Family: asm.FamilyCompare, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "slt"},
-	{Op: "VCMHI", Family: asm.FamilyCompare, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "ugt"},
-	{Op: "VCMHS", Family: asm.FamilyCompare, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "uge"},
-
-	// Integer shifts
-	{Op: "VSSHL", Family: asm.FamilyVecShift, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "sshl"},
-	{Op: "VUSHL", Family: asm.FamilyVecShift, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "ushl"},
-	{Op: "VSQSHL", Family: asm.FamilyVecShift, Signed: true, Saturating: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "sqshl"},
-	{Op: "VUQSHL", Family: asm.FamilyVecShift, Saturating: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "uqshl"},
-	{Op: "VSSHR", Family: asm.FamilyVecShift, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "ashr"},
-	{Op: "VSRSHR", Family: asm.FamilyVecShift, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "srshr"},
-	{Op: "VSLI", Family: asm.FamilyVecShift, Effect: asm.EffectReadWrite, LLVMOp: "sli"},
-	{Op: "VUSRA", Family: asm.FamilyVecShift, Effect: asm.EffectReadWrite, LLVMOp: "usra"},
-
-	// Float binary / unary / FMA / cmp / cvt
-	{Op: "VFADD", Family: asm.FamilyVecBinOp, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "fadd"},
-	{Op: "VFSUB", Family: asm.FamilyVecBinOp, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "fsub"},
-	{Op: "VFMUL", Family: asm.FamilyVecBinOp, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "fmul"},
-	{Op: "VFDIV", Family: asm.FamilyVecBinOp, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "fdiv"},
-	{Op: "VFMAX", Family: asm.FamilyVecBinOp, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "maximum"},
-	{Op: "VFMIN", Family: asm.FamilyVecBinOp, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "minimum"},
-	{Op: "VFMAXNM", Family: asm.FamilyVecBinOp, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "maxnum"},
-	{Op: "VFMINNM", Family: asm.FamilyVecBinOp, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "minnum"},
-	{Op: "VFABS", Family: asm.FamilyVecUnary, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fabs"},
-	{Op: "VFNEG", Family: asm.FamilyVecUnary, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fneg"},
-	{Op: "VFSQRT", Family: asm.FamilyVecUnary, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "sqrt"},
-	{Op: "VFRINTM", Family: asm.FamilyVecUnary, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "floor"},
-	{Op: "VFRINTN", Family: asm.FamilyVecUnary, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "roundeven"},
-	{Op: "VFRINTP", Family: asm.FamilyVecUnary, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "ceil"},
-	{Op: "VFRINTZ", Family: asm.FamilyVecUnary, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "trunc"},
-	{Op: "VFCVTZS", Family: asm.FamilyVecUnary, Float: true, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "fptosi"},
-	{Op: "VFCVTZU", Family: asm.FamilyVecUnary, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fptoui"},
-	{Op: "VSCVTF", Family: asm.FamilyVecUnary, Float: true, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "sitofp"},
-	{Op: "VUCVTF", Family: asm.FamilyVecUnary, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "uitofp"},
-	{Op: "VFMLA", Family: asm.FamilyVecFMA, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "fmla"},
-	{Op: "VFMLS", Family: asm.FamilyVecFMA, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "fmls"},
-	{Op: "VFCMEQ", Family: asm.FamilyCompare, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "oeq"},
-	{Op: "VFCMGE", Family: asm.FamilyCompare, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "oge"},
-	{Op: "VFCMGT", Family: asm.FamilyCompare, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "ogt"},
-	{Op: "VFCMLE", Family: asm.FamilyCompare, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "ole"},
-	{Op: "VFCMLT", Family: asm.FamilyCompare, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "olt"},
-
-	// Pairwise, reductions, permutes, widens, narrows
-	{Op: "VADDV", Family: asm.FamilyVecShuffle, Effect: asm.EffectWriteOnly, LLVMOp: "reduce_add"},
-	{Op: "VSMAXV", Family: asm.FamilyVecShuffle, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "reduce_smax"},
-	{Op: "VSMINV", Family: asm.FamilyVecShuffle, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "reduce_smin"},
-	{Op: "VUMAXV", Family: asm.FamilyVecShuffle, Effect: asm.EffectWriteOnly, LLVMOp: "reduce_umax"},
-	{Op: "VUMINV", Family: asm.FamilyVecShuffle, Effect: asm.EffectWriteOnly, LLVMOp: "reduce_umin"},
-	{Op: "VFMAXV", Family: asm.FamilyVecShuffle, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "reduce_fmax"},
-	{Op: "VFMINV", Family: asm.FamilyVecShuffle, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "reduce_fmin"},
-	{Op: "VFMAXNMV", Family: asm.FamilyVecShuffle, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "reduce_fmaxnm"},
-	{Op: "VFMINNMV", Family: asm.FamilyVecShuffle, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "reduce_fminnm"},
-	{Op: "VSMAXP", Family: asm.FamilyVecShuffle, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "pair_smax"},
-	{Op: "VSMINP", Family: asm.FamilyVecShuffle, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "pair_smin"},
-	{Op: "VUMAXP", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "pair_umax"},
-	{Op: "VUMINP", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "pair_umin"},
-	{Op: "VFADDP", Family: asm.FamilyVecShuffle, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "pair_fadd"},
-	{Op: "VFMAXP", Family: asm.FamilyVecShuffle, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "pair_fmax"},
-	{Op: "VFMINP", Family: asm.FamilyVecShuffle, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "pair_fmin"},
-	{Op: "VFMAXNMP", Family: asm.FamilyVecShuffle, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "pair_fmaxnm"},
-	{Op: "VFMINNMP", Family: asm.FamilyVecShuffle, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "pair_fminnm"},
-	{Op: "VTRN1", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "trn1"},
-	{Op: "VTRN2", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "trn2"},
-	{Op: "VUZP1", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "uzp1"},
-	{Op: "VUZP2", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "uzp2"},
-	{Op: "VTBX", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "tbx"},
-
-	// Widening / narrowing / long ops
-	{Op: "VSXTL", Family: asm.FamilyVecShuffle, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "widen"},
-	{Op: "VSXTL2", Family: asm.FamilyVecShuffle, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "widen2"},
-	{Op: "VUXTL", Family: asm.FamilyVecShuffle, Effect: asm.EffectWriteOnly, LLVMOp: "widen"},
-	{Op: "VUXTL2", Family: asm.FamilyVecShuffle, Effect: asm.EffectWriteOnly, LLVMOp: "widen2"},
-	{Op: "VSSHLL", Family: asm.FamilyVecShuffle, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "shll"},
-	{Op: "VSSHLL2", Family: asm.FamilyVecShuffle, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "shll2"},
-	{Op: "VUSHLL", Family: asm.FamilyVecShuffle, Effect: asm.EffectWriteOnly, LLVMOp: "shll"},
-	{Op: "VUSHLL2", Family: asm.FamilyVecShuffle, Effect: asm.EffectWriteOnly, LLVMOp: "shll2"},
-	{Op: "VSMULL", Family: asm.FamilyVecShuffle, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "mull"},
-	{Op: "VSMULL2", Family: asm.FamilyVecShuffle, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "mull2"},
-	{Op: "VUMULL", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "mull"},
-	{Op: "VUMULL2", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "mull2"},
-	{Op: "VSMLAL", Family: asm.FamilyVecShuffle, Signed: true, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "mlal"},
-	{Op: "VSMLAL2", Family: asm.FamilyVecShuffle, Signed: true, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "mlal2"},
-	{Op: "VUMLAL", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "mlal"},
-	{Op: "VUMLAL2", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "mlal2"},
-	{Op: "VSMLSL", Family: asm.FamilyVecShuffle, Signed: true, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "mlsl"},
-	{Op: "VSMLSL2", Family: asm.FamilyVecShuffle, Signed: true, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "mlsl2"},
-	{Op: "VUMLSL", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "mlsl"},
-	{Op: "VUMLSL2", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "mlsl2"},
-	{Op: "VUADDW", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "uaddw"},
-	{Op: "VUADDW2", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "uaddw2"},
-	{Op: "VXTN", Family: asm.FamilyVecShuffle, Effect: asm.EffectWriteOnly, LLVMOp: "xtn"},
-	{Op: "VXTN2", Family: asm.FamilyVecShuffle, Effect: asm.EffectReadWrite, LLVMOp: "xtn2"},
-	{Op: "VSQXTN", Family: asm.FamilyVecShuffle, Signed: true, Saturating: true, Effect: asm.EffectWriteOnly, LLVMOp: "xtn"},
-	{Op: "VSQXTN2", Family: asm.FamilyVecShuffle, Signed: true, Saturating: true, Effect: asm.EffectReadWrite, LLVMOp: "xtn2"},
-	{Op: "VUQXTN", Family: asm.FamilyVecShuffle, Saturating: true, Effect: asm.EffectWriteOnly, LLVMOp: "xtn"},
-	{Op: "VUQXTN2", Family: asm.FamilyVecShuffle, Saturating: true, Effect: asm.EffectReadWrite, LLVMOp: "xtn2"},
-	{Op: "VSQXTUN", Family: asm.FamilyVecShuffle, Signed: true, Saturating: true, Effect: asm.EffectWriteOnly, LLVMOp: "xtn"},
-	{Op: "VSQXTUN2", Family: asm.FamilyVecShuffle, Signed: true, Saturating: true, Effect: asm.EffectReadWrite, LLVMOp: "xtn2"},
-	{Op: "VSHRN", Family: asm.FamilyVecShuffle, Effect: asm.EffectWriteOnly, LLVMOp: "shrn"},
-	{Op: "VSHRN2", Family: asm.FamilyVecShuffle, Effect: asm.EffectReadWrite, LLVMOp: "shrn2"},
-	{Op: "VFCVTL", Family: asm.FamilyVecShuffle, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fcvtl"},
-	{Op: "VFCVTL2", Family: asm.FamilyVecShuffle, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fcvtl2"},
-	{Op: "VFCVTN", Family: asm.FamilyVecShuffle, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fcvtn"},
-	{Op: "VFCVTN2", Family: asm.FamilyVecShuffle, Float: true, Effect: asm.EffectReadWrite, LLVMOp: "fcvtn2"},
-
-	// Immediate vector moves & multi-register struct load/store
-	{Op: "VMOVS", Family: asm.FamilyMove, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "vmovimm"},
-	{Op: "VMOVD", Family: asm.FamilyMove, Width: 64, Effect: asm.EffectWriteOnly, LLVMOp: "vmovimm"},
-	{Op: "VMOVQ", Family: asm.FamilyMove, Width: 128, Effect: asm.EffectWriteOnly, LLVMOp: "vmovimm"},
-	{Op: "VLD1R", Family: asm.FamilyMove, LLVMOp: "vldnr"},
-	{Op: "VLD4R", Family: asm.FamilyMove, LLVMOp: "vldnr"},
-	{Op: "VREV32", Family: asm.FamilyVecUnary, LLVMOp: "rev32"},
-	{Op: "VREV64", Family: asm.FamilyVecUnary, LLVMOp: "rev64"},
-	{Op: "VZIP1", Family: asm.FamilyVecShuffle, LLVMOp: "zip1"},
-	{Op: "VZIP2", Family: asm.FamilyVecShuffle, LLVMOp: "zip2"},
-	{Op: "VTBL", Family: asm.FamilyVecShuffle, LLVMOp: "tbl"},
-	{Op: "VLD2", Family: asm.FamilyMove, Effect: asm.EffectWriteOnly, LLVMOp: "vldn"},
-	{Op: "VLD2R", Family: asm.FamilyMove, Effect: asm.EffectWriteOnly, LLVMOp: "vldnr"},
-	{Op: "VLD3", Family: asm.FamilyMove, Effect: asm.EffectWriteOnly, LLVMOp: "vldn"},
-	{Op: "VLD3R", Family: asm.FamilyMove, Effect: asm.EffectWriteOnly, LLVMOp: "vldnr"},
-	{Op: "VLD4", Family: asm.FamilyMove, Effect: asm.EffectWriteOnly, LLVMOp: "vldn"},
-	{Op: "VST2", Family: asm.FamilyMove, Effect: asm.EffectReadOnly, LLVMOp: "vstn"},
-	{Op: "VST3", Family: asm.FamilyMove, Effect: asm.EffectReadOnly, LLVMOp: "vstn"},
-	{Op: "VST4", Family: asm.FamilyMove, Effect: asm.EffectReadOnly, LLVMOp: "vstn"},
-}
+var arm64NEONSpecs = asm.MergeOpSpecs(
+	// Widening / narrowing / long Lo+Hi pairs
+	arm64NEONLoHi("VSXTL", asm.OpSpec{Family: asm.FamilyVecShuffle, Signed: true, LLVMOp: "widen"}, false),
+	arm64NEONLoHi("VUXTL", asm.OpSpec{Family: asm.FamilyVecShuffle, LLVMOp: "widen"}, false),
+	arm64NEONLoHi("VSSHLL", asm.OpSpec{Family: asm.FamilyVecShuffle, Signed: true, LLVMOp: "shll"}, false),
+	arm64NEONLoHi("VUSHLL", asm.OpSpec{Family: asm.FamilyVecShuffle, LLVMOp: "shll"}, false),
+	arm64NEONLoHi("VSMULL", asm.OpSpec{Family: asm.FamilyVecShuffle, Signed: true, ThreeOp: true, LLVMOp: "mull"}, false),
+	arm64NEONLoHi("VUMULL", asm.OpSpec{Family: asm.FamilyVecShuffle, ThreeOp: true, LLVMOp: "mull"}, false),
+	arm64NEONLoHi("VSMLAL", asm.OpSpec{Family: asm.FamilyVecShuffle, Signed: true, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "mlal"}, true),
+	arm64NEONLoHi("VUMLAL", asm.OpSpec{Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "mlal"}, true),
+	arm64NEONLoHi("VSMLSL", asm.OpSpec{Family: asm.FamilyVecShuffle, Signed: true, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "mlsl"}, true),
+	arm64NEONLoHi("VUMLSL", asm.OpSpec{Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "mlsl"}, true),
+	arm64NEONLoHi("VUADDW", asm.OpSpec{Family: asm.FamilyVecShuffle, ThreeOp: true, LLVMOp: "uaddw"}, false),
+	arm64NEONLoHi("VXTN", asm.OpSpec{Family: asm.FamilyVecShuffle, LLVMOp: "xtn"}, true),
+	arm64NEONLoHi("VSQXTN", asm.OpSpec{Family: asm.FamilyVecShuffle, Signed: true, Saturating: true, LLVMOp: "xtn"}, true),
+	arm64NEONLoHi("VUQXTN", asm.OpSpec{Family: asm.FamilyVecShuffle, Saturating: true, LLVMOp: "xtn"}, true),
+	arm64NEONLoHi("VSQXTUN", asm.OpSpec{Family: asm.FamilyVecShuffle, Signed: true, Saturating: true, LLVMOp: "xtn"}, true),
+	arm64NEONLoHi("VSHRN", asm.OpSpec{Family: asm.FamilyVecShuffle, LLVMOp: "shrn"}, true),
+	arm64NEONLoHi("VFCVTL", asm.OpSpec{Family: asm.FamilyVecShuffle, Float: true, LLVMOp: "fcvtl"}, false),
+	arm64NEONLoHi("VFCVTN", asm.OpSpec{Family: asm.FamilyVecShuffle, Float: true, LLVMOp: "fcvtn"}, true),
+	asm.ExpandOps(asm.OpSpec{Family: asm.FamilyMove, Effect: asm.EffectWriteOnly, LLVMOp: "vldnr"}, "VLD1R", "VLD2R", "VLD3R", "VLD4R"),
+	asm.ExpandOps(asm.OpSpec{Family: asm.FamilyMove, Effect: asm.EffectWriteOnly, LLVMOp: "vldn"}, "VLD2", "VLD3", "VLD4"),
+	asm.ExpandOps(asm.OpSpec{Family: asm.FamilyMove, Effect: asm.EffectReadOnly, LLVMOp: "vstn"}, "VST2", "VST3", "VST4"),
+	[]asm.OpSpec{
+		// Integer unary
+		{Op: "VABS", Family: asm.FamilyVecUnary, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "abs"},
+		{Op: "VSQABS", Family: asm.FamilyVecUnary, Signed: true, Saturating: true, Effect: asm.EffectWriteOnly, LLVMOp: "sqabs"},
+		{Op: "VNEG", Family: asm.FamilyVecUnary, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "neg"},
+		{Op: "VSQNEG", Family: asm.FamilyVecUnary, Signed: true, Saturating: true, Effect: asm.EffectWriteOnly, LLVMOp: "sqneg"},
+		{Op: "VNOT", Family: asm.FamilyVecUnary, Effect: asm.EffectWriteOnly, LLVMOp: "not"},
+		{Op: "VCLZ", Family: asm.FamilyVecUnary, Effect: asm.EffectWriteOnly, LLVMOp: "clz"},
+		{Op: "VCLS", Family: asm.FamilyVecUnary, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "cls"},
+		{Op: "VCNT", Family: asm.FamilyVecUnary, Effect: asm.EffectWriteOnly, LLVMOp: "ctpop"},
+		{Op: "VRBIT", Family: asm.FamilyVecUnary, Effect: asm.EffectWriteOnly, LLVMOp: "bitreverse"},
+		{Op: "VREV16", Family: asm.FamilyVecUnary, Effect: asm.EffectWriteOnly, LLVMOp: "rev16"},
+		{Op: "VREV32", Family: asm.FamilyVecUnary, Effect: asm.EffectWriteOnly, LLVMOp: "rev32"},
+		{Op: "VREV64", Family: asm.FamilyVecUnary, Effect: asm.EffectWriteOnly, LLVMOp: "rev64"},
+		// Integer binary
+		{Op: "VADD", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "vadd"},
+		{Op: "VSUB", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "sub"},
+		{Op: "VMUL", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "mul"},
+		{Op: "VAND", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "bit_and"},
+		{Op: "VORR", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "bit_or"},
+		{Op: "VEOR", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "bit_xor"},
+		{Op: "VBIC", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "bic"},
+		{Op: "VORN", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "orn"},
+		{Op: "VSMAX", Family: asm.FamilyVecBinOp, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "smax"},
+		{Op: "VSMIN", Family: asm.FamilyVecBinOp, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "smin"},
+		{Op: "VUMAX", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "umax"},
+		{Op: "VUMIN", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "umin"},
+		{Op: "VSQADD", Family: asm.FamilyVecBinOp, Signed: true, Saturating: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "sadd.sat"},
+		{Op: "VUQADD", Family: asm.FamilyVecBinOp, Saturating: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "uadd.sat"},
+		{Op: "VSQSUB", Family: asm.FamilyVecBinOp, Signed: true, Saturating: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "ssub.sat"},
+		{Op: "VUQSUB", Family: asm.FamilyVecBinOp, Saturating: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "usub.sat"},
+		{Op: "VSHADD", Family: asm.FamilyVecBinOp, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "shadd"},
+		{Op: "VUHADD", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "uhadd"},
+		{Op: "VSRHADD", Family: asm.FamilyVecBinOp, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "srhadd"},
+		{Op: "VURHADD", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "urhadd"},
+		{Op: "VCMTST", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "cmtst"},
+		{Op: "VBSL", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "bsl"},
+		{Op: "VBIT", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "bit"},
+		{Op: "VBIF", Family: asm.FamilyVecBinOp, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "bif"},
+		{Op: "VMLA", Family: asm.FamilyVecFMA, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "mla"},
+		{Op: "VMLS", Family: asm.FamilyVecFMA, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "mls"},
+		// Integer compare (reg-reg or $0)
+		{Op: "VCMEQ", Family: asm.FamilyCompare, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "eq"},
+		{Op: "VCMGE", Family: asm.FamilyCompare, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "sge"},
+		{Op: "VCMGT", Family: asm.FamilyCompare, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "sgt"},
+		{Op: "VCMLE", Family: asm.FamilyCompare, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "sle"},
+		{Op: "VCMLT", Family: asm.FamilyCompare, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "slt"},
+		{Op: "VCMHI", Family: asm.FamilyCompare, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "ugt"},
+		{Op: "VCMHS", Family: asm.FamilyCompare, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "uge"},
+		// Integer shifts
+		{Op: "VSSHL", Family: asm.FamilyVecShift, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "sshl"},
+		{Op: "VUSHL", Family: asm.FamilyVecShift, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "ushl"},
+		{Op: "VSQSHL", Family: asm.FamilyVecShift, Signed: true, Saturating: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "sqshl"},
+		{Op: "VUQSHL", Family: asm.FamilyVecShift, Saturating: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "uqshl"},
+		{Op: "VSSHR", Family: asm.FamilyVecShift, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "ashr"},
+		{Op: "VSRSHR", Family: asm.FamilyVecShift, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "srshr"},
+		{Op: "VSLI", Family: asm.FamilyVecShift, Effect: asm.EffectReadWrite, LLVMOp: "sli"},
+		{Op: "VUSRA", Family: asm.FamilyVecShift, Effect: asm.EffectReadWrite, LLVMOp: "usra"},
+		// Float binary / unary / FMA / cmp / cvt
+		{Op: "VFADD", Family: asm.FamilyVecBinOp, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "fadd"},
+		{Op: "VFSUB", Family: asm.FamilyVecBinOp, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "fsub"},
+		{Op: "VFMUL", Family: asm.FamilyVecBinOp, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "fmul"},
+		{Op: "VFDIV", Family: asm.FamilyVecBinOp, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "fdiv"},
+		{Op: "VFMAX", Family: asm.FamilyVecBinOp, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "maximum"},
+		{Op: "VFMIN", Family: asm.FamilyVecBinOp, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "minimum"},
+		{Op: "VFMAXNM", Family: asm.FamilyVecBinOp, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "maxnum"},
+		{Op: "VFMINNM", Family: asm.FamilyVecBinOp, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "minnum"},
+		{Op: "VFABS", Family: asm.FamilyVecUnary, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fabs"},
+		{Op: "VFNEG", Family: asm.FamilyVecUnary, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fneg"},
+		{Op: "VFSQRT", Family: asm.FamilyVecUnary, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "sqrt"},
+		{Op: "VFRINTM", Family: asm.FamilyVecUnary, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "floor"},
+		{Op: "VFRINTN", Family: asm.FamilyVecUnary, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "roundeven"},
+		{Op: "VFRINTP", Family: asm.FamilyVecUnary, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "ceil"},
+		{Op: "VFRINTZ", Family: asm.FamilyVecUnary, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "trunc"},
+		{Op: "VFCVTZS", Family: asm.FamilyVecUnary, Float: true, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "fptosi"},
+		{Op: "VFCVTZU", Family: asm.FamilyVecUnary, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fptoui"},
+		{Op: "VSCVTF", Family: asm.FamilyVecUnary, Float: true, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "sitofp"},
+		{Op: "VUCVTF", Family: asm.FamilyVecUnary, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "uitofp"},
+		{Op: "VFMLA", Family: asm.FamilyVecFMA, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "fmla"},
+		{Op: "VFMLS", Family: asm.FamilyVecFMA, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "fmls"},
+		{Op: "VFCMEQ", Family: asm.FamilyCompare, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "oeq"},
+		{Op: "VFCMGE", Family: asm.FamilyCompare, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "oge"},
+		{Op: "VFCMGT", Family: asm.FamilyCompare, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "ogt"},
+		{Op: "VFCMLE", Family: asm.FamilyCompare, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "ole"},
+		{Op: "VFCMLT", Family: asm.FamilyCompare, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "olt"},
+		// Pairwise, reductions, permutes
+		{Op: "VADDV", Family: asm.FamilyVecShuffle, Effect: asm.EffectWriteOnly, LLVMOp: "reduce_add"},
+		{Op: "VSMAXV", Family: asm.FamilyVecShuffle, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "reduce_smax"},
+		{Op: "VSMINV", Family: asm.FamilyVecShuffle, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "reduce_smin"},
+		{Op: "VUMAXV", Family: asm.FamilyVecShuffle, Effect: asm.EffectWriteOnly, LLVMOp: "reduce_umax"},
+		{Op: "VUMINV", Family: asm.FamilyVecShuffle, Effect: asm.EffectWriteOnly, LLVMOp: "reduce_umin"},
+		{Op: "VFMAXV", Family: asm.FamilyVecShuffle, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "reduce_fmax"},
+		{Op: "VFMINV", Family: asm.FamilyVecShuffle, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "reduce_fmin"},
+		{Op: "VFMAXNMV", Family: asm.FamilyVecShuffle, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "reduce_fmaxnm"},
+		{Op: "VFMINNMV", Family: asm.FamilyVecShuffle, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "reduce_fminnm"},
+		{Op: "VADDP", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "pair_add"},
+		{Op: "VSMAXP", Family: asm.FamilyVecShuffle, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "pair_smax"},
+		{Op: "VSMINP", Family: asm.FamilyVecShuffle, Signed: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "pair_smin"},
+		{Op: "VUMAXP", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "pair_umax"},
+		{Op: "VUMINP", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "pair_umin"},
+		{Op: "VFADDP", Family: asm.FamilyVecShuffle, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "pair_fadd"},
+		{Op: "VFMAXP", Family: asm.FamilyVecShuffle, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "pair_fmax"},
+		{Op: "VFMINP", Family: asm.FamilyVecShuffle, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "pair_fmin"},
+		{Op: "VFMAXNMP", Family: asm.FamilyVecShuffle, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "pair_fmaxnm"},
+		{Op: "VFMINNMP", Family: asm.FamilyVecShuffle, Float: true, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "pair_fminnm"},
+		{Op: "VZIP1", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "zip1"},
+		{Op: "VZIP2", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "zip2"},
+		{Op: "VTRN1", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "trn1"},
+		{Op: "VTRN2", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "trn2"},
+		{Op: "VUZP1", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "uzp1"},
+		{Op: "VUZP2", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "uzp2"},
+		{Op: "VTBL", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectWriteOnly, LLVMOp: "tbl"},
+		{Op: "VTBX", Family: asm.FamilyVecShuffle, ThreeOp: true, Effect: asm.EffectReadWrite, LLVMOp: "tbx"},
+		// Immediate vector moves
+		{Op: "VMOVS", Family: asm.FamilyMove, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "vmovimm"},
+		{Op: "VMOVD", Family: asm.FamilyMove, Width: 64, Effect: asm.EffectWriteOnly, LLVMOp: "vmovimm"},
+		{Op: "VMOVQ", Family: asm.FamilyMove, Width: 128, Effect: asm.EffectWriteOnly, LLVMOp: "vmovimm"},
+	},
+)
 
 var arm64NEONTable = asm.NewOpTable(arm64NEONSpecs)
 
@@ -196,17 +187,9 @@ func (s neonShape) elemTy() string {
 	return fmt.Sprintf("i%d", s.elemBits)
 }
 
-func (s neonShape) vecTy() string {
-	return fmt.Sprintf("<%d x %s>", s.lanes, s.elemTy())
-}
-
-func (s neonShape) fullLanes() int {
-	return 128 / s.elemBits
-}
-
-func (s neonShape) fullVecTy() string {
-	return fmt.Sprintf("<%d x %s>", s.fullLanes(), s.elemTy())
-}
+func (s neonShape) vecTy() string     { return fmt.Sprintf("<%d x %s>", s.lanes, s.elemTy()) }
+func (s neonShape) fullLanes() int    { return 128 / s.elemBits }
+func (s neonShape) fullVecTy() string { return fmt.Sprintf("<%d x %s>", s.fullLanes(), s.elemTy()) }
 
 func (s neonShape) intrSuffix() string {
 	if s.float {
@@ -218,8 +201,7 @@ func (s neonShape) intrSuffix() string {
 func parseNEONShape(r asm.Reg, isFloat bool) neonShape {
 	s := strings.ToUpper(strings.TrimSpace(string(r)))
 	if dot := strings.IndexByte(s, '.'); dot >= 0 && dot+1 < len(s) {
-		arr := s[dot+1:]
-		switch arr {
+		switch s[dot+1:] {
 		case "B8":
 			return neonShape{lanes: 8, elemBits: 8, half64: true}
 		case "B16":
@@ -244,51 +226,45 @@ func parseNEONShape(r asm.Reg, isFloat bool) neonShape {
 	return neonShape{lanes: 2, elemBits: 64}
 }
 
+func neonRangeMask(start, count int) string {
+	m := make([]string, count)
+	for i := 0; i < count; i++ {
+		m[i] = fmt.Sprintf("i32 %d", start+i)
+	}
+	return "<" + strings.Join(m, ", ") + ">"
+}
+
 func (c *arm64Ctx) loadVShape(r asm.Reg, sh neonShape) (string, error) {
 	raw, err := c.loadVReg(r)
 	if err != nil {
 		return "", err
 	}
-	fullTy := sh.fullVecTy()
-	cur := raw
+	em, fullTy, cur := asm.NewIREmitter(c.b, c.newTmp), sh.fullVecTy(), raw
 	if fullTy != "<16 x i8>" {
-		bc := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast <16 x i8> %s to %s\n", bc, raw, fullTy)
-		cur = "%" + bc
+		cur = em.Bitcast("<16 x i8>", raw, fullTy)
 	}
 	if !sh.half64 {
 		return cur, nil
 	}
-	mask := make([]string, sh.lanes)
-	for i := 0; i < sh.lanes; i++ {
-		mask[i] = fmt.Sprintf("i32 %d", i)
-	}
-	sub := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = shufflevector %s %s, %s poison, <%d x i32> <%s>\n", sub, fullTy, cur, fullTy, sh.lanes, strings.Join(mask, ", "))
-	return "%" + sub, nil
+	return em.Shuffle(fullTy, cur, "poison", fmt.Sprintf("<%d x i32>", sh.lanes), neonRangeMask(0, sh.lanes)), nil
 }
 
 func (c *arm64Ctx) storeVShape(dst asm.Reg, val string, sh neonShape) error {
-	cur := val
-	fullTy := sh.fullVecTy()
+	em, fullTy, cur := asm.NewIREmitter(c.b, c.newTmp), sh.fullVecTy(), val
 	if sh.half64 {
-		// Zero-extend low 64 bits into 128-bit V register.
 		fullN := sh.fullLanes()
 		mask := make([]string, fullN)
-		for i := 0; i < sh.lanes; i++ {
-			mask[i] = fmt.Sprintf("i32 %d", i)
+		for i := 0; i < fullN; i++ {
+			if i < sh.lanes {
+				mask[i] = fmt.Sprintf("i32 %d", i)
+			} else {
+				mask[i] = fmt.Sprintf("i32 %d", sh.lanes)
+			}
 		}
-		for i := sh.lanes; i < fullN; i++ {
-			mask[i] = fmt.Sprintf("i32 %d", sh.lanes)
-		}
-		ext := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = shufflevector %s %s, %s zeroinitializer, <%d x i32> <%s>\n", ext, sh.vecTy(), val, sh.vecTy(), fullN, strings.Join(mask, ", "))
-		cur = "%" + ext
+		cur = em.Shuffle(sh.vecTy(), val, "zeroinitializer", fmt.Sprintf("<%d x i32>", fullN), "<"+strings.Join(mask, ", ")+">")
 	}
 	if fullTy != "<16 x i8>" {
-		bc := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast %s %s to <16 x i8>\n", bc, fullTy, cur)
-		cur = "%" + bc
+		cur = em.Bitcast(fullTy, cur, "<16 x i8>")
 	}
 	return c.storeVReg(dst, cur)
 }
@@ -318,12 +294,16 @@ func (c *arm64Ctx) lowerVecDeclarative(op asm.Op, postInc bool, ins asm.Instr) (
 }
 
 func (c *arm64Ctx) lowerNEONMoveStruct(spec asm.OpSpec, postInc bool, ins asm.Instr) error {
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	storePair64 := func(reg asm.Reg, lo, hi string) error {
+		v := em.InsertElem("<2 x i64>", em.InsertElem("<2 x i64>", "undef", "i64", lo, "i32", "0"), "i64", hi, "i32", "1")
+		return c.storeVReg(reg, em.Bitcast("<2 x i64>", v, "<16 x i8>"))
+	}
 	switch spec.LLVMOp {
 	case "vmovimm":
 		if len(ins.Args) == 2 && ins.Args[0].Kind == asm.OpSym && ins.Args[1].Kind == asm.OpReg {
 			s := strings.TrimSpace(ins.Args[0].Sym)
 			if strings.HasPrefix(s, "$") {
-				// Symbolic constant or float immediate (e.g. VMOVS $const_q, V2).
 				imm := int64(0)
 				if iv, ok := arm64ParseDollarInt64(s); ok {
 					imm = iv
@@ -334,112 +314,67 @@ func (c *arm64Ctx) lowerNEONMoveStruct(spec asm.OpSpec, postInc bool, ins asm.In
 						imm = int64(math.Float64bits(fv))
 					}
 				}
-				v0, v1, bc := c.newTmp(), c.newTmp(), c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = insertelement <2 x i64> undef, i64 %d, i32 0\n", v0, imm)
-				fmt.Fprintf(c.b, "  %%%s = insertelement <2 x i64> %%%s, i64 0, i32 1\n", v1, v0)
-				fmt.Fprintf(c.b, "  %%%s = bitcast <2 x i64> %%%s to <16 x i8>\n", bc, v1)
-				return c.storeVReg(ins.Args[1].Reg, "%"+bc)
+				return storePair64(ins.Args[1].Reg, fmt.Sprintf("%d", imm), "0")
 			}
 			p, err := c.ptrFromSB(s)
 			if err != nil {
 				return err
 			}
 			if spec.Width == 128 {
-				ld := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = load <16 x i8>, ptr %s, align 1\n", ld, p)
-				return c.storeVReg(ins.Args[1].Reg, "%"+ld)
+				return c.storeVReg(ins.Args[1].Reg, em.LoadAlign("<16 x i8>", p, 1))
 			}
-			ldTy := "i64"
 			if spec.Width == 32 {
-				ldTy = "i32"
+				return storePair64(ins.Args[1].Reg, em.ZExt("i32", em.LoadAlign("i32", p, 1), "i64"), "0")
 			}
-			ld := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = load %s, ptr %s, align 1\n", ld, ldTy, p)
-			v64 := "%" + ld
-			if spec.Width == 32 {
-				z := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = zext i32 %%%s to i64\n", z, ld)
-				v64 = "%" + z
-			}
-			v0, v1, bc := c.newTmp(), c.newTmp(), c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = insertelement <2 x i64> undef, i64 %s, i32 0\n", v0, v64)
-			fmt.Fprintf(c.b, "  %%%s = insertelement <2 x i64> %%%s, i64 0, i32 1\n", v1, v0)
-			fmt.Fprintf(c.b, "  %%%s = bitcast <2 x i64> %%%s to <16 x i8>\n", bc, v1)
-			return c.storeVReg(ins.Args[1].Reg, "%"+bc)
+			return storePair64(ins.Args[1].Reg, em.LoadAlign("i64", p, 1), "0")
 		}
 		if spec.Width == 128 {
 			if len(ins.Args) != 3 || ins.Args[0].Kind != asm.OpImm || ins.Args[1].Kind != asm.OpImm || ins.Args[2].Kind != asm.OpReg {
 				return fmt.Errorf("arm64 VMOVQ expects $lo, $hi, Vdst: %q", ins.Raw)
 			}
-			v0, v1, bc := c.newTmp(), c.newTmp(), c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = insertelement <2 x i64> undef, i64 %d, i32 0\n", v0, ins.Args[0].Imm)
-			fmt.Fprintf(c.b, "  %%%s = insertelement <2 x i64> %%%s, i64 %d, i32 1\n", v1, v0, ins.Args[1].Imm)
-			fmt.Fprintf(c.b, "  %%%s = bitcast <2 x i64> %%%s to <16 x i8>\n", bc, v1)
-			return c.storeVReg(ins.Args[2].Reg, "%"+bc)
+			return storePair64(ins.Args[2].Reg, fmt.Sprintf("%d", ins.Args[0].Imm), fmt.Sprintf("%d", ins.Args[1].Imm))
 		}
 		if len(ins.Args) != 2 || ins.Args[0].Kind != asm.OpImm || ins.Args[1].Kind != asm.OpReg {
 			return fmt.Errorf("arm64 %s expects $imm, Vdst: %q", spec.Op, ins.Raw)
 		}
-		v0, v1, bc := c.newTmp(), c.newTmp(), c.newTmp()
 		imm := ins.Args[0].Imm
 		if spec.Width == 32 {
 			imm = int64(uint32(imm))
 		}
-		fmt.Fprintf(c.b, "  %%%s = insertelement <2 x i64> undef, i64 %d, i32 0\n", v0, imm)
-		fmt.Fprintf(c.b, "  %%%s = insertelement <2 x i64> %%%s, i64 0, i32 1\n", v1, v0)
-		fmt.Fprintf(c.b, "  %%%s = bitcast <2 x i64> %%%s to <16 x i8>\n", bc, v1)
-		return c.storeVReg(ins.Args[1].Reg, "%"+bc)
+		return storePair64(ins.Args[1].Reg, fmt.Sprintf("%d", imm), "0")
 
 	case "vldn", "vldnr":
 		if len(ins.Args) != 2 || ins.Args[0].Kind != asm.OpMem || ins.Args[1].Kind != asm.OpRegList || len(ins.Args[1].RegList) == 0 {
 			return fmt.Errorf("arm64 %s expects mem, [V...]: %q", spec.Op, ins.Raw)
 		}
-		n := len(ins.Args[1].RegList)
-		sh := parseNEONShape(ins.Args[1].RegList[0], false)
+		n, sh := len(ins.Args[1].RegList), parseNEONShape(ins.Args[1].RegList[0], false)
 		elemBytes := sh.elemBits / 8
 		addr, err := c.neonStructureAddress(ins.Args[0].Mem, postInc)
 		if err != nil {
 			return err
 		}
+		loadAt := func(off int) string {
+			ak := addr
+			if off > 0 {
+				ak = em.Bin("add", "i64", addr, fmt.Sprintf("%d", off))
+			}
+			return em.LoadAlign(sh.elemTy(), em.IntToPtr("i64", ak), 1)
+		}
 		if spec.LLVMOp == "vldnr" {
-			// Load one element per reg and splat across vector lanes.
 			for k, reg := range ins.Args[1].RegList {
-				ak := addr
-				if k > 0 {
-					t := c.newTmp()
-					fmt.Fprintf(c.b, "  %%%s = add i64 %s, %d\n", t, addr, k*elemBytes)
-					ak = "%" + t
-				}
-				pt, ld, ins0, splat := c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = inttoptr i64 %s to ptr\n", pt, ak)
-				fmt.Fprintf(c.b, "  %%%s = load %s, ptr %%%s, align 1\n", ld, sh.elemTy(), pt)
-				fmt.Fprintf(c.b, "  %%%s = insertelement %s undef, %s %%%s, i32 0\n", ins0, sh.vecTy(), sh.elemTy(), ld)
-				fmt.Fprintf(c.b, "  %%%s = shufflevector %s %%%s, %s poison, <%d x i32> zeroinitializer\n", splat, sh.vecTy(), ins0, sh.vecTy(), sh.lanes)
-				if err := c.storeVShape(reg, "%"+splat, sh); err != nil {
+				if err := c.storeVShape(reg, em.Splat(sh.vecTy(), sh.elemTy(), loadAt(k*elemBytes), sh.lanes), sh); err != nil {
 					return err
 				}
 			}
 			return c.neonStructureWriteback(ins.Args[0].Mem, postInc, int64(n*elemBytes))
 		}
-		// De-interleaved load of N vectors across sh.lanes elements.
 		vecs := make([]string, n)
 		for k := range vecs {
 			vecs[k] = "undef"
 		}
 		for lane := 0; lane < sh.lanes; lane++ {
 			for k := 0; k < n; k++ {
-				off := (lane*n + k) * elemBytes
-				ak := addr
-				if off > 0 {
-					t := c.newTmp()
-					fmt.Fprintf(c.b, "  %%%s = add i64 %s, %d\n", t, addr, off)
-					ak = "%" + t
-				}
-				pt, ld, insE := c.newTmp(), c.newTmp(), c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = inttoptr i64 %s to ptr\n", pt, ak)
-				fmt.Fprintf(c.b, "  %%%s = load %s, ptr %%%s, align 1\n", ld, sh.elemTy(), pt)
-				fmt.Fprintf(c.b, "  %%%s = insertelement %s %s, %s %%%s, i32 %d\n", insE, sh.vecTy(), vecs[k], sh.elemTy(), ld, lane)
-				vecs[k] = "%" + insE
+				vecs[k] = em.InsertElem(sh.vecTy(), vecs[k], sh.elemTy(), loadAt((lane*n+k)*elemBytes), "i32", fmt.Sprintf("%d", lane))
 			}
 		}
 		for k, reg := range ins.Args[1].RegList {
@@ -460,8 +395,7 @@ func (c *arm64Ctx) lowerNEONMoveStruct(spec asm.OpSpec, postInc bool, ins asm.In
 		if listArg.Kind != asm.OpRegList || len(listArg.RegList) == 0 || memArg.Kind != asm.OpMem {
 			return fmt.Errorf("arm64 %s expects [V...], mem: %q", spec.Op, ins.Raw)
 		}
-		n := len(listArg.RegList)
-		sh := parseNEONShape(listArg.RegList[0], false)
+		n, sh := len(listArg.RegList), parseNEONShape(listArg.RegList[0], false)
 		elemBytes := sh.elemBits / 8
 		addr, err := c.neonStructureAddress(memArg.Mem, postInc)
 		if err != nil {
@@ -469,24 +403,18 @@ func (c *arm64Ctx) lowerNEONMoveStruct(spec asm.OpSpec, postInc bool, ins asm.In
 		}
 		vecs := make([]string, n)
 		for k, reg := range listArg.RegList {
-			vecs[k], err = c.loadVShape(reg, sh)
-			if err != nil {
+			if vecs[k], err = c.loadVShape(reg, sh); err != nil {
 				return err
 			}
 		}
 		for lane := 0; lane < sh.lanes; lane++ {
 			for k := 0; k < n; k++ {
-				off := (lane*n + k) * elemBytes
 				ak := addr
-				if off > 0 {
-					t := c.newTmp()
-					fmt.Fprintf(c.b, "  %%%s = add i64 %s, %d\n", t, addr, off)
-					ak = "%" + t
+				if off := (lane*n + k) * elemBytes; off > 0 {
+					ak = em.Bin("add", "i64", addr, fmt.Sprintf("%d", off))
 				}
-				ex, pt := c.newTmp(), c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = extractelement %s %s, i32 %d\n", ex, sh.vecTy(), vecs[k], lane)
-				fmt.Fprintf(c.b, "  %%%s = inttoptr i64 %s to ptr\n", pt, ak)
-				fmt.Fprintf(c.b, "  store %s %%%s, ptr %%%s, align 1\n", sh.elemTy(), ex, pt)
+				ex := em.ExtractElem(sh.vecTy(), vecs[k], "i32", fmt.Sprintf("%d", lane))
+				fmt.Fprintf(c.b, "  store %s %s, ptr %s, align 1\n", sh.elemTy(), ex, em.IntToPtr("i64", ak))
 			}
 		}
 		return c.neonStructureWriteback(memArg.Mem, postInc, int64(n*sh.lanes*elemBytes))
@@ -498,56 +426,39 @@ func (c *arm64Ctx) lowerNEONUnary(spec asm.OpSpec, ins asm.Instr) error {
 	if len(ins.Args) != 2 || ins.Args[0].Kind != asm.OpReg || ins.Args[1].Kind != asm.OpReg {
 		return fmt.Errorf("arm64 %s expects Vsrc, Vdst: %q", spec.Op, ins.Raw)
 	}
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	srcFloat := spec.Float && spec.LLVMOp != "sitofp" && spec.LLVMOp != "uitofp"
 	dstFloat := spec.Float && spec.LLVMOp != "fptosi" && spec.LLVMOp != "fptoui"
-	srcSh := parseNEONShape(ins.Args[0].Reg, srcFloat)
-	dstSh := parseNEONShape(ins.Args[1].Reg, dstFloat)
+	srcSh, dstSh := parseNEONShape(ins.Args[0].Reg, srcFloat), parseNEONShape(ins.Args[1].Reg, dstFloat)
 	src, err := c.loadVShape(ins.Args[0].Reg, srcSh)
 	if err != nil {
 		return err
 	}
-	vty := srcSh.vecTy()
-	out := ""
+	vty, suf := srcSh.vecTy(), srcSh.intrSuffix()
+	var out string
 	switch spec.LLVMOp {
-	case "abs":
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.abs.%s(%s %s, i1 false)\n", t, vty, srcSh.intrSuffix(), vty, src)
-		out = "%" + t
+	case "abs", "clz":
+		intr := "@llvm.abs." + suf
+		if spec.LLVMOp == "clz" {
+			intr = "@llvm.ctlz." + suf
+		}
+		out = em.Call(vty, intr, fmt.Sprintf("%s %s, i1 false", vty, src))
 	case "sqabs":
-		neg, isNeg, res := c.newTmp(), c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.ssub.sat.%s(%s zeroinitializer, %s %s)\n", neg, vty, srcSh.intrSuffix(), vty, vty, src)
-		fmt.Fprintf(c.b, "  %%%s = icmp slt %s %s, zeroinitializer\n", isNeg, vty, src)
-		fmt.Fprintf(c.b, "  %%%s = select <%d x i1> %%%s, %s %%%s, %s %s\n", res, srcSh.lanes, isNeg, vty, neg, vty, src)
-		out = "%" + res
+		neg := em.Call(vty, "@llvm.ssub.sat."+suf, fmt.Sprintf("%s zeroinitializer, %s %s", vty, vty, src))
+		out = em.SelectVec(fmt.Sprintf("<%d x i1>", srcSh.lanes), em.ICmp("slt", vty, src, "zeroinitializer"), vty, neg, src)
 	case "neg":
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = sub %s zeroinitializer, %s\n", t, vty, src)
-		out = "%" + t
+		out = em.Bin("sub", vty, "zeroinitializer", src)
 	case "sqneg":
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.ssub.sat.%s(%s zeroinitializer, %s %s)\n", t, vty, srcSh.intrSuffix(), vty, vty, src)
-		out = "%" + t
+		out = em.Call(vty, "@llvm.ssub.sat."+suf, fmt.Sprintf("%s zeroinitializer, %s %s", vty, vty, src))
 	case "not":
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = xor %s %s, %s\n", t, vty, src, neonSplatInt(srcSh, -1))
-		out = "%" + t
-	case "clz":
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.ctlz.%s(%s %s, i1 false)\n", t, vty, srcSh.intrSuffix(), vty, src)
-		out = "%" + t
+		out = em.Bin("xor", vty, src, neonSplatInt(srcSh, -1))
 	case "cls":
-		sign, diff, lz, isZero, sub1, sel := c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = ashr %s %s, %s\n", sign, vty, src, neonSplatInt(srcSh, int64(srcSh.elemBits-1)))
-		fmt.Fprintf(c.b, "  %%%s = xor %s %s, %%%s\n", diff, vty, src, sign)
-		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.ctlz.%s(%s %%%s, i1 false)\n", lz, vty, srcSh.intrSuffix(), vty, diff)
-		fmt.Fprintf(c.b, "  %%%s = icmp eq %s %%%s, zeroinitializer\n", isZero, vty, diff)
-		fmt.Fprintf(c.b, "  %%%s = sub %s %%%s, %s\n", sub1, vty, lz, neonSplatInt(srcSh, 1))
-		fmt.Fprintf(c.b, "  %%%s = select <%d x i1> %%%s, %s %s, %s %%%s\n", sel, srcSh.lanes, isZero, vty, neonSplatInt(srcSh, int64(srcSh.elemBits-1)), vty, sub1)
-		out = "%" + sel
-	case "ctpop", "bitreverse":
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.%s.%s(%s %s)\n", t, vty, spec.LLVMOp, srcSh.intrSuffix(), vty, src)
-		out = "%" + t
+		wM1 := neonSplatInt(srcSh, int64(srcSh.elemBits-1))
+		diff := em.Bin("xor", vty, src, em.Bin("ashr", vty, src, wM1))
+		lz := em.Call(vty, "@llvm.ctlz."+suf, fmt.Sprintf("%s %s, i1 false", vty, diff))
+		out = em.SelectVec(fmt.Sprintf("<%d x i1>", srcSh.lanes), em.ICmp("eq", vty, diff, "zeroinitializer"), vty, wM1, em.Bin("sub", vty, lz, neonSplatInt(srcSh, 1)))
+	case "ctpop", "bitreverse", "fabs", "sqrt", "floor", "roundeven", "ceil", "trunc":
+		out = em.Call(vty, fmt.Sprintf("@llvm.%s.%s", spec.LLVMOp, suf), fmt.Sprintf("%s %s", vty, src))
 	case "rev16", "rev32", "rev64":
 		group := map[string]int{"rev16": 16, "rev32": 32, "rev64": 64}[spec.LLVMOp] / srcSh.elemBits
 		if group < 2 {
@@ -557,23 +468,15 @@ func (c *arm64Ctx) lowerNEONUnary(spec asm.OpSpec, ins asm.Instr) error {
 		for i := 0; i < srcSh.lanes; i++ {
 			mask[i] = fmt.Sprintf("i32 %d", i^(group-1))
 		}
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = shufflevector %s %s, %s poison, <%d x i32> <%s>\n", t, vty, src, vty, srcSh.lanes, strings.Join(mask, ", "))
-		out = "%" + t
+		out = em.Shuffle(vty, src, "poison", fmt.Sprintf("<%d x i32>", srcSh.lanes), "<"+strings.Join(mask, ", ")+">")
 	case "fneg":
 		t := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = fneg %s %s\n", t, vty, src)
 		out = "%" + t
-	case "fabs", "sqrt", "floor", "roundeven", "ceil", "trunc":
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.%s.%s(%s %s)\n", t, vty, spec.LLVMOp, srcSh.intrSuffix(), vty, src)
-		out = "%" + t
 	case "fptosi", "fptoui":
-		out = c.floatToInt(spec.Signed, dstSh.vecTy(), dstSh.intrSuffix(), vty, srcSh.intrSuffix(), src)
+		out = c.floatToInt(spec.Signed, dstSh.vecTy(), dstSh.intrSuffix(), vty, suf, src)
 	case "sitofp", "uitofp":
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = %s %s %s to %s\n", t, spec.LLVMOp, vty, src, dstSh.vecTy())
-		out = "%" + t
+		out = em.Cast(spec.LLVMOp, vty, src, dstSh.vecTy())
 	default:
 		return fmt.Errorf("arm64: unhandled NEON unary %s", spec.Op)
 	}
@@ -581,9 +484,73 @@ func (c *arm64Ctx) lowerNEONUnary(spec asm.OpSpec, ins asm.Instr) error {
 }
 
 func (c *arm64Ctx) lowerNEONBinOp(spec asm.OpSpec, ins asm.Instr) error {
-	if spec.LLVMOp == "bic" && len(ins.Args) == 2 && ins.Args[0].Kind == asm.OpImm && ins.Args[1].Kind == asm.OpReg {
-		return c.lowerARM64NEONImmBitwise("bic", ins.Args[0].Imm, ins.Args[1].Reg)
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	if (spec.LLVMOp == "bic" || spec.LLVMOp == "bit_or") && len(ins.Args) == 2 && ins.Args[0].Kind == asm.OpImm && ins.Args[1].Kind == asm.OpReg {
+		mode := "bic"
+		if spec.LLVMOp == "bit_or" {
+			mode = "or"
+		}
+		return c.lowerARM64NEONImmBitwise(mode, ins.Args[0].Imm, ins.Args[1].Reg)
 	}
+	if spec.LLVMOp == "bit_and" || spec.LLVMOp == "bit_or" || spec.LLVMOp == "bit_xor" {
+		if len(ins.Args) != 3 || ins.Args[0].Kind != asm.OpReg || ins.Args[1].Kind != asm.OpReg || ins.Args[2].Kind != asm.OpReg {
+			return fmt.Errorf("arm64 %s expects reg, reg, reg: %q", spec.Op, ins.Raw)
+		}
+		a, err := c.loadVReg(ins.Args[0].Reg)
+		if err != nil {
+			return err
+		}
+		b, err := c.loadVReg(ins.Args[1].Reg)
+		if err != nil {
+			return err
+		}
+		return c.storeVReg(ins.Args[2].Reg, em.Bin(strings.TrimPrefix(spec.LLVMOp, "bit_"), "<16 x i8>", a, b))
+	}
+	if spec.LLVMOp == "vadd" {
+		if (len(ins.Args) != 2 && len(ins.Args) != 3) || ins.Args[0].Kind != asm.OpReg || ins.Args[len(ins.Args)-1].Kind != asm.OpReg {
+			return fmt.Errorf("arm64 VADD expects reg, reg or reg, reg, reg: %q", ins.Raw)
+		}
+		if len(ins.Args) == 2 && !strings.Contains(string(ins.Args[0].Reg), ".") && !strings.Contains(string(ins.Args[1].Reg), ".") {
+			sv, err := c.loadVReg(ins.Args[0].Reg)
+			if err != nil {
+				return err
+			}
+			dv, err := c.loadVReg(ins.Args[1].Reg)
+			if err != nil {
+				return err
+			}
+			s0 := em.ExtractElem("<2 x i64>", em.Bitcast("<16 x i8>", sv, "<2 x i64>"), "i32", "0")
+			d0 := em.ExtractElem("<2 x i64>", em.Bitcast("<16 x i8>", dv, "<2 x i64>"), "i32", "0")
+			v := em.InsertElem("<2 x i64>", em.InsertElem("<2 x i64>", "undef", "i64", em.Bin("add", "i64", d0, s0), "i32", "0"), "i64", "0", "i32", "1")
+			return c.storeVReg(ins.Args[1].Reg, em.Bitcast("<2 x i64>", v, "<16 x i8>"))
+		}
+		dstArg := ins.Args[len(ins.Args)-1]
+		lhsArg := dstArg
+		if len(ins.Args) == 3 {
+			if ins.Args[1].Kind != asm.OpReg {
+				return fmt.Errorf("arm64 VADD expects reg, reg, reg: %q", ins.Raw)
+			}
+			lhsArg = ins.Args[1]
+		}
+		sh := parseNEONShape(dstArg.Reg, false)
+		if !strings.Contains(string(dstArg.Reg), ".") {
+			if strings.Contains(string(ins.Args[0].Reg), ".") {
+				sh = parseNEONShape(ins.Args[0].Reg, false)
+			} else if len(ins.Args) == 3 {
+				sh = neonShape{lanes: 4, elemBits: 32}
+			}
+		}
+		rhs, err := c.loadVShape(ins.Args[0].Reg, sh)
+		if err != nil {
+			return err
+		}
+		lhs, err := c.loadVShape(lhsArg.Reg, sh)
+		if err != nil {
+			return err
+		}
+		return c.storeVShape(dstArg.Reg, em.Bin("add", sh.vecTy(), lhs, rhs), sh)
+	}
+
 	if (len(ins.Args) != 2 && len(ins.Args) != 3) || ins.Args[0].Kind != asm.OpReg || ins.Args[len(ins.Args)-1].Kind != asm.OpReg {
 		return fmt.Errorf("arm64 %s expects Vsrc1, [Vsrc2,] Vdst: %q", spec.Op, ins.Raw)
 	}
@@ -597,7 +564,6 @@ func (c *arm64Ctx) lowerNEONBinOp(spec asm.OpSpec, ins asm.Instr) error {
 	}
 	sh := parseNEONShape(dstArg.Reg, spec.Float)
 	vty := sh.vecTy()
-	// Plan 9 order: OP Vm, Vn, Vd => Vd = Vn op Vm
 	rhs, err := c.loadVShape(ins.Args[0].Reg, sh)
 	if err != nil {
 		return err
@@ -609,81 +575,43 @@ func (c *arm64Ctx) lowerNEONBinOp(spec asm.OpSpec, ins asm.Instr) error {
 	var out string
 	switch spec.LLVMOp {
 	case "sub", "mul", "fadd", "fsub", "fmul", "fdiv":
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = %s %s %s, %s\n", t, spec.LLVMOp, vty, lhs, rhs)
-		out = "%" + t
+		out = em.Bin(spec.LLVMOp, vty, lhs, rhs)
 	case "bic", "orn":
-		inv, t := c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = xor %s %s, %s\n", inv, vty, rhs, neonSplatInt(sh, -1))
 		opName := "and"
 		if spec.LLVMOp == "orn" {
 			opName = "or"
 		}
-		fmt.Fprintf(c.b, "  %%%s = %s %s %s, %%%s\n", t, opName, vty, lhs, inv)
-		out = "%" + t
+		out = em.Bin(opName, vty, lhs, em.Bin("xor", vty, rhs, neonSplatInt(sh, -1)))
 	case "smax", "smin", "umax", "umin":
 		pred := map[string]string{"smax": "sgt", "smin": "slt", "umax": "ugt", "umin": "ult"}[spec.LLVMOp]
-		cmp, sel := c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = icmp %s %s %s, %s\n", cmp, pred, vty, lhs, rhs)
-		fmt.Fprintf(c.b, "  %%%s = select <%d x i1> %%%s, %s %s, %s %s\n", sel, sh.lanes, cmp, vty, lhs, vty, rhs)
-		out = "%" + sel
+		out = em.SelectVec(fmt.Sprintf("<%d x i1>", sh.lanes), em.ICmp(pred, vty, lhs, rhs), vty, lhs, rhs)
 	case "sadd.sat", "uadd.sat", "ssub.sat", "usub.sat", "maximum", "minimum", "maxnum", "minnum":
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.%s.%s(%s %s, %s %s)\n", t, vty, spec.LLVMOp, sh.intrSuffix(), vty, lhs, vty, rhs)
-		out = "%" + t
+		out = em.Call(vty, fmt.Sprintf("@llvm.%s.%s", spec.LLVMOp, sh.intrSuffix()), fmt.Sprintf("%s %s, %s %s", vty, lhs, vty, rhs))
 	case "shadd", "uhadd", "srhadd", "urhadd":
-		wBits := sh.elemBits * 2
-		wTy := fmt.Sprintf("<%d x i%d>", sh.lanes, wBits)
-		extOp := "zext"
+		wSh := neonShape{lanes: sh.lanes, elemBits: sh.elemBits * 2}
+		wTy, extOp, shiftOp := wSh.vecTy(), "zext", "lshr"
 		if spec.Signed {
-			extOp = "sext"
+			extOp, shiftOp = "sext", "ashr"
 		}
-		lw, rw, sum := c.newTmp(), c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = %s %s %s to %s\n", lw, extOp, vty, lhs, wTy)
-		fmt.Fprintf(c.b, "  %%%s = %s %s %s to %s\n", rw, extOp, vty, rhs, wTy)
-		fmt.Fprintf(c.b, "  %%%s = add %s %%%s, %%%s\n", sum, wTy, lw, rw)
-		cur := "%" + sum
+		cur := em.Bin("add", wTy, em.Cast(extOp, vty, lhs, wTy), em.Cast(extOp, vty, rhs, wTy))
 		if strings.Contains(spec.LLVMOp, "rh") {
-			wSh := neonShape{lanes: sh.lanes, elemBits: wBits}
-			r := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = add %s %s, %s\n", r, wTy, cur, neonSplatInt(wSh, 1))
-			cur = "%" + r
+			cur = em.Bin("add", wTy, cur, neonSplatInt(wSh, 1))
 		}
-		wSh := neonShape{lanes: sh.lanes, elemBits: wBits}
-		shiftOp := "lshr"
-		if spec.Signed {
-			shiftOp = "ashr"
-		}
-		shv, tr := c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = %s %s %s, %s\n", shv, shiftOp, wTy, cur, neonSplatInt(wSh, 1))
-		fmt.Fprintf(c.b, "  %%%s = trunc %s %%%s to %s\n", tr, wTy, shv, vty)
-		out = "%" + tr
+		out = em.Trunc(wTy, em.Bin(shiftOp, wTy, cur, neonSplatInt(wSh, 1)), vty)
 	case "cmtst":
-		andv, nz, sx := c.newTmp(), c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = and %s %s, %s\n", andv, vty, lhs, rhs)
-		fmt.Fprintf(c.b, "  %%%s = icmp ne %s %%%s, zeroinitializer\n", nz, vty, andv)
-		fmt.Fprintf(c.b, "  %%%s = sext <%d x i1> %%%s to %s\n", sx, sh.lanes, nz, vty)
-		out = "%" + sx
+		out = em.SExt(fmt.Sprintf("<%d x i1>", sh.lanes), em.ICmp("ne", vty, em.Bin("and", vty, lhs, rhs), "zeroinitializer"), vty)
 	case "bsl", "bit", "bif":
 		dstV, err := c.loadVShape(ins.Args[2].Reg, sh)
 		if err != nil {
 			return err
 		}
-		var mask, onOne, onZero string
-		switch spec.LLVMOp {
-		case "bsl":
-			mask, onOne, onZero = dstV, rhs, lhs
-		case "bit":
+		mask, onOne, onZero := dstV, rhs, lhs
+		if spec.LLVMOp == "bit" {
 			mask, onOne, onZero = lhs, rhs, dstV
-		case "bif":
+		} else if spec.LLVMOp == "bif" {
 			mask, onOne, onZero = lhs, dstV, rhs
 		}
-		nmask, p1, p2, res := c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = xor %s %s, %s\n", nmask, vty, mask, neonSplatInt(sh, -1))
-		fmt.Fprintf(c.b, "  %%%s = and %s %s, %s\n", p1, vty, onOne, mask)
-		fmt.Fprintf(c.b, "  %%%s = and %s %s, %%%s\n", p2, vty, onZero, nmask)
-		fmt.Fprintf(c.b, "  %%%s = or %s %%%s, %%%s\n", res, vty, p1, p2)
-		out = "%" + res
+		out = em.Bin("or", vty, em.Bin("and", vty, onOne, mask), em.Bin("and", vty, onZero, em.Bin("xor", vty, mask, neonSplatInt(sh, -1))))
 	default:
 		return fmt.Errorf("arm64: unhandled NEON binop %s", spec.Op)
 	}
@@ -694,7 +622,7 @@ func (c *arm64Ctx) lowerNEONFMA(spec asm.OpSpec, ins asm.Instr) error {
 	if len(ins.Args) != 3 || ins.Args[0].Kind != asm.OpReg || ins.Args[1].Kind != asm.OpReg || ins.Args[2].Kind != asm.OpReg {
 		return fmt.Errorf("arm64 %s expects Va, Vb, Vdst: %q", spec.Op, ins.Raw)
 	}
-	sh := parseNEONShape(ins.Args[2].Reg, spec.Float)
+	em, sh := asm.NewIREmitter(c.b, c.newTmp), parseNEONShape(ins.Args[2].Reg, spec.Float)
 	vty := sh.vecTy()
 	a, err := c.loadVShape(ins.Args[0].Reg, sh)
 	if err != nil {
@@ -714,53 +642,46 @@ func (c *arm64Ctx) lowerNEONFMA(spec asm.OpSpec, ins asm.Instr) error {
 			fmt.Fprintf(c.b, "  %%%s = fneg %s %s\n", na, vty, a)
 			a = "%" + na
 		}
-		res := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.fma.%s(%s %s, %s %s, %s %s)\n", res, vty, sh.intrSuffix(), vty, a, vty, b, vty, dst)
-		return c.storeVShape(ins.Args[2].Reg, "%"+res, sh)
+		return c.storeVShape(ins.Args[2].Reg, em.Call(vty, "@llvm.fma."+sh.intrSuffix(), fmt.Sprintf("%s %s, %s %s, %s %s", vty, a, vty, b, vty, dst)), sh)
 	}
-	prod, res := c.newTmp(), c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = mul %s %s, %s\n", prod, vty, a, b)
-	if spec.LLVMOp == "mla" {
-		fmt.Fprintf(c.b, "  %%%s = add %s %s, %%%s\n", res, vty, dst, prod)
-	} else {
-		fmt.Fprintf(c.b, "  %%%s = sub %s %s, %%%s\n", res, vty, dst, prod)
+	binOp := "add"
+	if spec.LLVMOp != "mla" {
+		binOp = "sub"
 	}
-	return c.storeVShape(ins.Args[2].Reg, "%"+res, sh)
+	return c.storeVShape(ins.Args[2].Reg, em.Bin(binOp, vty, dst, em.Bin("mul", vty, a, b)), sh)
 }
 
 func (c *arm64Ctx) lowerNEONCompare(spec asm.OpSpec, ins asm.Instr) error {
 	if len(ins.Args) != 3 || ins.Args[1].Kind != asm.OpReg || ins.Args[2].Kind != asm.OpReg {
 		return fmt.Errorf("arm64 %s expects src1/$0, Vsrc2, Vdst: %q", spec.Op, ins.Raw)
 	}
-	sh := parseNEONShape(ins.Args[1].Reg, spec.Float)
-	dstSh := parseNEONShape(ins.Args[2].Reg, false)
+	if spec.LLVMOp == "eq" && ins.Args[0].Kind != asm.OpReg && ins.Args[0].Kind != asm.OpImm {
+		return fmt.Errorf("arm64 VCMEQ expects reg/$0, reg, reg: %q", ins.Raw)
+	}
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	sh, dstSh := parseNEONShape(ins.Args[1].Reg, spec.Float), parseNEONShape(ins.Args[2].Reg, false)
+	if spec.LLVMOp == "eq" && ins.Args[0].Kind == asm.OpReg {
+		sh = dstSh
+	}
 	lhs, err := c.loadVShape(ins.Args[1].Reg, sh)
 	if err != nil {
 		return err
 	}
-	var rhs string
+	rhs := "zeroinitializer"
 	if ins.Args[0].Kind == asm.OpReg {
-		rhs, err = c.loadVShape(ins.Args[0].Reg, sh)
-		if err != nil {
+		if rhs, err = c.loadVShape(ins.Args[0].Reg, sh); err != nil {
 			return err
 		}
-	} else {
-		// Compare against zero ($0 or $(0.0)).
-		rhs = "zeroinitializer"
 	}
-	cmp, sx := c.newTmp(), c.newTmp()
+	var cmp string
 	if spec.Float {
-		fmt.Fprintf(c.b, "  %%%s = fcmp %s %s %s, %s\n", cmp, spec.LLVMOp, sh.vecTy(), lhs, rhs)
+		cmp = em.FCmp(spec.LLVMOp, sh.vecTy(), lhs, rhs)
 	} else {
-		fmt.Fprintf(c.b, "  %%%s = icmp %s %s %s, %s\n", cmp, spec.LLVMOp, sh.vecTy(), lhs, rhs)
+		cmp = em.ICmp(spec.LLVMOp, sh.vecTy(), lhs, rhs)
 	}
-	fmt.Fprintf(c.b, "  %%%s = sext <%d x i1> %%%s to %s\n", sx, sh.lanes, cmp, dstSh.vecTy())
-	return c.storeVShape(ins.Args[2].Reg, "%"+sx, dstSh)
+	return c.storeVShape(ins.Args[2].Reg, em.SExt(fmt.Sprintf("<%d x i1>", sh.lanes), cmp, dstSh.vecTy()), dstSh)
 }
 
-// SSHL and USHL take a signed low-byte shift count in each lane. SQSHL and
-// UQSHL also set the sticky FPSR.QC bit on saturation. Run the instruction on
-// native targets so a later FPSR read observes the same architectural state.
 func (c *arm64Ctx) lowerNEONVariableShift(spec asm.OpSpec, ins asm.Instr, sh neonShape, src string) error {
 	if !c.nativeAArch64 {
 		return fmt.Errorf("%w: %s needs native AArch64 shift semantics", asm.ErrProbeNeedsContext, spec.Op)
@@ -788,9 +709,7 @@ func (c *arm64Ctx) lowerNEONVariableShift(spec asm.OpSpec, ins asm.Instr, sh neo
 		if err != nil {
 			return err
 		}
-		operands = append(operands, vty+" "+amount)
-		cons += ",w"
-		shift = reg(2)
+		operands, cons, shift = append(operands, vty+" "+amount), cons+",w", reg(2)
 	case asm.OpImm:
 		if !spec.Saturating || spec.LLVMOp == "var_rshl" || arg.ImmRaw != "" || arg.Imm < 0 || arg.Imm >= int64(sh.elemBits) {
 			return fmt.Errorf("arm64 %s invalid immediate: %q", spec.Op, ins.Raw)
@@ -812,7 +731,7 @@ func (c *arm64Ctx) lowerNEONShift(spec asm.OpSpec, ins asm.Instr) error {
 	if neonShiftShape(ins.Args[1].Reg) != sh {
 		return fmt.Errorf("arm64 %s incompatible lane shapes: %q", spec.Op, ins.Raw)
 	}
-	vty := sh.vecTy()
+	em, vty := asm.NewIREmitter(c.b, c.newTmp), sh.vecTy()
 	src, err := c.loadVShape(ins.Args[1].Reg, sh)
 	if err != nil {
 		return err
@@ -836,54 +755,55 @@ func (c *arm64Ctx) lowerNEONShift(spec asm.OpSpec, ins asm.Instr) error {
 	var out string
 	switch spec.LLVMOp {
 	case "ashr", "srshr", "usra", "imm_rshr":
-		// For n == width an unsigned quotient is zero and a signed quotient
-		// is its sign. Add the top discarded bit *after* shifting so rounding
-		// an all-ones lane cannot wrap before the division.
 		out = "zeroinitializer"
 		if spec.Signed || count.Imm != int64(sh.elemBits) {
 			op := "lshr"
 			if spec.Signed {
 				op = "ashr"
 			}
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = %s %s %s, %s\n", t, op, vty, src, shiftVec)
-			out = "%" + t
+			out = em.Bin(op, vty, src, shiftVec)
 		}
 		if spec.LLVMOp == "srshr" || spec.SubOp&1 != 0 {
-			round, bit, sum := c.newTmp(), c.newTmp(), c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = lshr %s %s, %s\n", round, vty, src, neonSplatInt(sh, count.Imm-1))
-			fmt.Fprintf(c.b, "  %%%s = and %s %%%s, %s\n", bit, vty, round, neonSplatInt(sh, 1))
-			fmt.Fprintf(c.b, "  %%%s = add %s %s, %%%s\n", sum, vty, out, bit)
-			out = "%" + sum
+			bit := em.Bin("and", vty, em.Bin("lshr", vty, src, neonSplatInt(sh, count.Imm-1)), neonSplatInt(sh, 1))
+			out = em.Bin("add", vty, out, bit)
 		}
 		if spec.Effect == asm.EffectReadWrite {
 			dst, err := c.loadVShape(ins.Args[2].Reg, sh)
 			if err != nil {
 				return err
 			}
-			sum := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = add %s %s, %s\n", sum, vty, dst, out)
-			out = "%" + sum
+			out = em.Bin("add", vty, dst, out)
 		}
 	case "sli":
 		dstV, err := c.loadVShape(ins.Args[2].Reg, sh)
 		if err != nil {
 			return err
 		}
-		amt := ins.Args[0].Imm
-		lowMask := (uint64(1) << uint(amt)) - 1
-		shv, kept, res := c.newTmp(), c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = shl %s %s, %s\n", shv, vty, src, shiftVec)
-		fmt.Fprintf(c.b, "  %%%s = and %s %s, %s\n", kept, vty, dstV, neonSplatInt(sh, int64(lowMask)))
-		fmt.Fprintf(c.b, "  %%%s = or %s %%%s, %%%s\n", res, vty, shv, kept)
-		out = "%" + res
+		out = em.Bin("or", vty, em.Bin("shl", vty, src, shiftVec), em.Bin("and", vty, dstV, neonSplatInt(sh, int64((uint64(1)<<uint(ins.Args[0].Imm))-1))))
 	default:
 		return fmt.Errorf("arm64: unhandled NEON shift %s", spec.Op)
 	}
 	return c.storeVShape(ins.Args[2].Reg, out, sh)
 }
 
+func (c *arm64Ctx) emitNEONCombine(em asm.IREmitter, kind string, sh neonShape, a, b string) string {
+	elemTy := sh.elemTy()
+	switch kind {
+	case "add":
+		return em.Bin("add", elemTy, a, b)
+	case "fadd":
+		return em.Bin("fadd", elemTy, a, b)
+	case "smax", "smin", "umax", "umin":
+		pred := map[string]string{"smax": "sgt", "smin": "slt", "umax": "ugt", "umin": "ult"}[kind]
+		return em.Select(em.ICmp(pred, elemTy, a, b), elemTy, a, b)
+	default:
+		intr := map[string]string{"fmax": "maximum", "fmin": "minimum", "fmaxnm": "maxnum", "fminnm": "minnum"}[kind]
+		return em.Call(elemTy, fmt.Sprintf("@llvm.%s.f%d", intr, sh.elemBits), fmt.Sprintf("%s %s, %s %s", elemTy, a, elemTy, b))
+	}
+}
+
 func (c *arm64Ctx) lowerNEONShuffleWidenReduce(spec asm.OpSpec, ins asm.Instr) error {
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	switch {
 	case strings.HasPrefix(spec.LLVMOp, "reduce_"):
 		if len(ins.Args) != 2 || ins.Args[0].Kind != asm.OpReg || ins.Args[1].Kind != asm.OpReg {
@@ -894,42 +814,25 @@ func (c *arm64Ctx) lowerNEONShuffleWidenReduce(spec asm.OpSpec, ins asm.Instr) e
 		if err != nil {
 			return err
 		}
-		acc := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = extractelement %s %s, i32 0\n", acc, sh.vecTy(), src)
-		cur := "%" + acc
+		kind, cur := strings.TrimPrefix(spec.LLVMOp, "reduce_"), em.ExtractElem(sh.vecTy(), src, "i32", "0")
 		for i := 1; i < sh.lanes; i++ {
-			e := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = extractelement %s %s, i32 %d\n", e, sh.vecTy(), src, i)
-			nxt := c.newTmp()
-			switch spec.LLVMOp {
-			case "reduce_add":
-				fmt.Fprintf(c.b, "  %%%s = add %s %s, %%%s\n", nxt, sh.elemTy(), cur, e)
-			case "reduce_smax", "reduce_smin", "reduce_umax", "reduce_umin":
-				pred := map[string]string{"reduce_smax": "sgt", "reduce_smin": "slt", "reduce_umax": "ugt", "reduce_umin": "ult"}[spec.LLVMOp]
-				cmp := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = icmp %s %s %s, %%%s\n", cmp, pred, sh.elemTy(), cur, e)
-				fmt.Fprintf(c.b, "  %%%s = select i1 %%%s, %s %s, %s %%%s\n", nxt, cmp, sh.elemTy(), cur, sh.elemTy(), e)
-			default:
-				intr := map[string]string{
-					"reduce_fmax": "maximum", "reduce_fmin": "minimum",
-					"reduce_fmaxnm": "maxnum", "reduce_fminnm": "minnum",
-				}[spec.LLVMOp]
-				suf := fmt.Sprintf("f%d", sh.elemBits)
-				fmt.Fprintf(c.b, "  %%%s = call %s @llvm.%s.%s(%s %s, %s %%%s)\n", nxt, sh.elemTy(), intr, suf, sh.elemTy(), cur, sh.elemTy(), e)
-			}
-			cur = "%" + nxt
+			cur = c.emitNEONCombine(em, kind, sh, cur, em.ExtractElem(sh.vecTy(), src, "i32", fmt.Sprintf("%d", i)))
 		}
-		// Place scalar result into lane 0 of destination V register (zeroing upper lanes).
 		dstSh := neonShape{lanes: sh.fullLanes(), elemBits: sh.elemBits, float: sh.float}
-		ins0 := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = insertelement %s zeroinitializer, %s %s, i32 0\n", ins0, dstSh.vecTy(), sh.elemTy(), cur)
-		return c.storeVShape(ins.Args[1].Reg, "%"+ins0, dstSh)
+		return c.storeVShape(ins.Args[1].Reg, em.InsertElem(dstSh.vecTy(), "zeroinitializer", sh.elemTy(), cur, "i32", "0"), dstSh)
 
 	case strings.HasPrefix(spec.LLVMOp, "pair_"):
 		if len(ins.Args) != 3 || ins.Args[0].Kind != asm.OpReg || ins.Args[1].Kind != asm.OpReg || ins.Args[2].Kind != asm.OpReg {
 			return fmt.Errorf("arm64 %s expects Vm, Vn, Vd: %q", spec.Op, ins.Raw)
 		}
 		sh := parseNEONShape(ins.Args[2].Reg, spec.Float)
+		if spec.LLVMOp == "pair_add" && !strings.Contains(string(ins.Args[2].Reg), ".") {
+			if strings.Contains(string(ins.Args[0].Reg), ".") {
+				sh = parseNEONShape(ins.Args[0].Reg, false)
+			} else if strings.Contains(string(ins.Args[1].Reg), ".") {
+				sh = parseNEONShape(ins.Args[1].Reg, false)
+			}
+		}
 		b, err := c.loadVShape(ins.Args[0].Reg, sh)
 		if err != nil {
 			return err
@@ -938,36 +841,18 @@ func (c *arm64Ctx) lowerNEONShuffleWidenReduce(spec asm.OpSpec, ins asm.Instr) e
 		if err != nil {
 			return err
 		}
-		cur := "undef"
-		half := sh.lanes / 2
+		if spec.LLVMOp == "pair_add" && sh.elemBits == 64 {
+			a, b = b, a // historical Plan 9 VADDP.D2 order: first arg -> low, second -> high
+		}
+		kind, cur, half := strings.TrimPrefix(spec.LLVMOp, "pair_"), "undef", sh.lanes/2
 		for i := 0; i < sh.lanes; i++ {
 			src, idx := a, i*2
 			if i >= half {
 				src, idx = b, (i-half)*2
 			}
-			e0, e1 := c.newTmp(), c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = extractelement %s %s, i32 %d\n", e0, sh.vecTy(), src, idx)
-			fmt.Fprintf(c.b, "  %%%s = extractelement %s %s, i32 %d\n", e1, sh.vecTy(), src, idx+1)
-			r := c.newTmp()
-			switch spec.LLVMOp {
-			case "pair_fadd":
-				fmt.Fprintf(c.b, "  %%%s = fadd %s %%%s, %%%s\n", r, sh.elemTy(), e0, e1)
-			case "pair_smax", "pair_smin", "pair_umax", "pair_umin":
-				pred := map[string]string{"pair_smax": "sgt", "pair_smin": "slt", "pair_umax": "ugt", "pair_umin": "ult"}[spec.LLVMOp]
-				cmp := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = icmp %s %s %%%s, %%%s\n", cmp, pred, sh.elemTy(), e0, e1)
-				fmt.Fprintf(c.b, "  %%%s = select i1 %%%s, %s %%%s, %s %%%s\n", r, cmp, sh.elemTy(), e0, sh.elemTy(), e1)
-			default:
-				intr := map[string]string{
-					"pair_fmax": "maximum", "pair_fmin": "minimum",
-					"pair_fmaxnm": "maxnum", "pair_fminnm": "minnum",
-				}[spec.LLVMOp]
-				suf := fmt.Sprintf("f%d", sh.elemBits)
-				fmt.Fprintf(c.b, "  %%%s = call %s @llvm.%s.%s(%s %%%s, %s %%%s)\n", r, sh.elemTy(), intr, suf, sh.elemTy(), e0, sh.elemTy(), e1)
-			}
-			insv := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = insertelement %s %s, %s %%%s, i32 %d\n", insv, sh.vecTy(), cur, sh.elemTy(), r, i)
-			cur = "%" + insv
+			e0 := em.ExtractElem(sh.vecTy(), src, "i32", fmt.Sprintf("%d", idx))
+			e1 := em.ExtractElem(sh.vecTy(), src, "i32", fmt.Sprintf("%d", idx+1))
+			cur = em.InsertElem(sh.vecTy(), cur, sh.elemTy(), c.emitNEONCombine(em, kind, sh, e0, e1), "i32", fmt.Sprintf("%d", i))
 		}
 		return c.storeVShape(ins.Args[2].Reg, cur, sh)
 
@@ -994,17 +879,9 @@ func (c *arm64Ctx) lowerNEONShuffleWidenReduce(spec asm.OpSpec, ins asm.Instr) e
 					idx += sh.lanes / 2
 				}
 			case "trn1":
-				if i%2 == 0 {
-					idx = i
-				} else {
-					idx = sh.lanes + i - 1
-				}
+				idx = i + (i%2)*(sh.lanes-1)
 			case "trn2":
-				if i%2 == 0 {
-					idx = i + 1
-				} else {
-					idx = sh.lanes + i
-				}
+				idx = i + 1 + (i%2)*(sh.lanes-1)
 			case "uzp1":
 				idx = i * 2
 			case "uzp2":
@@ -1012,9 +889,7 @@ func (c *arm64Ctx) lowerNEONShuffleWidenReduce(spec asm.OpSpec, ins asm.Instr) e
 			}
 			mask[i] = fmt.Sprintf("i32 %d", idx)
 		}
-		out := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = shufflevector %s %s, %s %s, <%d x i32> <%s>\n", out, sh.vecTy(), a, sh.vecTy(), b, sh.lanes, strings.Join(mask, ", "))
-		return c.storeVShape(ins.Args[2].Reg, "%"+out, sh)
+		return c.storeVShape(ins.Args[2].Reg, em.Shuffle(sh.vecTy(), a, b, fmt.Sprintf("<%d x i32>", sh.lanes), "<"+strings.Join(mask, ", ")+">"), sh)
 
 	case spec.LLVMOp == "tbx" || spec.LLVMOp == "tbl":
 		return c.lowerTableLookup(ins, spec.LLVMOp == "tbx")
@@ -1023,8 +898,8 @@ func (c *arm64Ctx) lowerNEONShuffleWidenReduce(spec asm.OpSpec, ins asm.Instr) e
 }
 
 func (c *arm64Ctx) lowerNEONWidenNarrow(spec asm.OpSpec, ins asm.Instr) error {
-	base := strings.TrimSuffix(spec.LLVMOp, "2")
-	isHigh := strings.HasSuffix(spec.LLVMOp, "2")
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	base, isHigh := strings.TrimSuffix(spec.LLVMOp, "2"), strings.HasSuffix(spec.LLVMOp, "2")
 	extractHalf := func(reg asm.Reg, sh neonShape, high bool) (string, neonShape, error) {
 		v, err := c.loadVShape(reg, sh)
 		if err != nil {
@@ -1033,18 +908,12 @@ func (c *arm64Ctx) lowerNEONWidenNarrow(spec asm.OpSpec, ins asm.Instr) error {
 		if sh.half64 {
 			return v, sh, nil
 		}
-		halfLanes := sh.lanes / 2
-		start := 0
+		halfLanes, start := sh.lanes/2, 0
 		if high {
 			start = halfLanes
 		}
-		mask := make([]string, halfLanes)
-		for i := 0; i < halfLanes; i++ {
-			mask[i] = fmt.Sprintf("i32 %d", start+i)
-		}
-		sub := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = shufflevector %s %s, %s poison, <%d x i32> <%s>\n", sub, sh.vecTy(), v, sh.vecTy(), halfLanes, strings.Join(mask, ", "))
-		return "%" + sub, neonShape{lanes: halfLanes, elemBits: sh.elemBits, half64: true, float: sh.float}, nil
+		sub := em.Shuffle(sh.vecTy(), v, "poison", fmt.Sprintf("<%d x i32>", halfLanes), neonRangeMask(start, halfLanes))
+		return sub, neonShape{lanes: halfLanes, elemBits: sh.elemBits, half64: true, float: sh.float}, nil
 	}
 	extOp := "zext"
 	if spec.Signed {
@@ -1056,37 +925,29 @@ func (c *arm64Ctx) lowerNEONWidenNarrow(spec asm.OpSpec, ins asm.Instr) error {
 		if len(ins.Args) != 2 || ins.Args[0].Kind != asm.OpReg || ins.Args[1].Kind != asm.OpReg {
 			return fmt.Errorf("arm64 %s expects Vsrc, Vdst: %q", spec.Op, ins.Raw)
 		}
-		srcSh := parseNEONShape(ins.Args[0].Reg, spec.Float)
-		dstSh := parseNEONShape(ins.Args[1].Reg, spec.Float)
+		srcSh, dstSh := parseNEONShape(ins.Args[0].Reg, spec.Float), parseNEONShape(ins.Args[1].Reg, spec.Float)
 		hv, hSh, err := extractHalf(ins.Args[0].Reg, srcSh, isHigh)
 		if err != nil {
 			return err
 		}
-		out := c.newTmp()
+		op := extOp
 		if spec.Float {
-			fmt.Fprintf(c.b, "  %%%s = fpext %s %s to %s\n", out, hSh.vecTy(), hv, dstSh.vecTy())
-		} else {
-			fmt.Fprintf(c.b, "  %%%s = %s %s %s to %s\n", out, extOp, hSh.vecTy(), hv, dstSh.vecTy())
+			op = "fpext"
 		}
-		return c.storeVShape(ins.Args[1].Reg, "%"+out, dstSh)
+		return c.storeVShape(ins.Args[1].Reg, em.Cast(op, hSh.vecTy(), hv, dstSh.vecTy()), dstSh)
 
 	case "shll":
 		if len(ins.Args) != 3 || ins.Args[0].Kind != asm.OpImm || ins.Args[1].Kind != asm.OpReg || ins.Args[2].Kind != asm.OpReg {
 			return fmt.Errorf("arm64 %s expects $imm, Vsrc, Vdst: %q", spec.Op, ins.Raw)
 		}
-		srcSh := parseNEONShape(ins.Args[1].Reg, false)
-		dstSh := parseNEONShape(ins.Args[2].Reg, false)
+		srcSh, dstSh := parseNEONShape(ins.Args[1].Reg, false), parseNEONShape(ins.Args[2].Reg, false)
 		hv, hSh, err := extractHalf(ins.Args[1].Reg, srcSh, isHigh)
 		if err != nil {
 			return err
 		}
-		ext := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = %s %s %s to %s\n", ext, extOp, hSh.vecTy(), hv, dstSh.vecTy())
-		out := "%" + ext
+		out := em.Cast(extOp, hSh.vecTy(), hv, dstSh.vecTy())
 		if ins.Args[0].Imm > 0 {
-			shv := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = shl %s %%%s, %s\n", shv, dstSh.vecTy(), ext, neonSplatInt(dstSh, ins.Args[0].Imm))
-			out = "%" + shv
+			out = em.Bin("shl", dstSh.vecTy(), out, neonSplatInt(dstSh, ins.Args[0].Imm))
 		}
 		return c.storeVShape(ins.Args[2].Reg, out, dstSh)
 
@@ -1094,8 +955,7 @@ func (c *arm64Ctx) lowerNEONWidenNarrow(spec asm.OpSpec, ins asm.Instr) error {
 		if len(ins.Args) != 3 || ins.Args[0].Kind != asm.OpReg || ins.Args[1].Kind != asm.OpReg || ins.Args[2].Kind != asm.OpReg {
 			return fmt.Errorf("arm64 %s expects Va, Vb, Vdst: %q", spec.Op, ins.Raw)
 		}
-		srcSh := parseNEONShape(ins.Args[0].Reg, false)
-		dstSh := parseNEONShape(ins.Args[2].Reg, false)
+		srcSh, dstSh := parseNEONShape(ins.Args[0].Reg, false), parseNEONShape(ins.Args[2].Reg, false)
 		ha, hSh, err := extractHalf(ins.Args[0].Reg, srcSh, isHigh)
 		if err != nil {
 			return err
@@ -1104,23 +964,17 @@ func (c *arm64Ctx) lowerNEONWidenNarrow(spec asm.OpSpec, ins asm.Instr) error {
 		if err != nil {
 			return err
 		}
-		ea, eb, prod := c.newTmp(), c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = %s %s %s to %s\n", ea, extOp, hSh.vecTy(), ha, dstSh.vecTy())
-		fmt.Fprintf(c.b, "  %%%s = %s %s %s to %s\n", eb, extOp, hSh.vecTy(), hb, dstSh.vecTy())
-		fmt.Fprintf(c.b, "  %%%s = mul %s %%%s, %%%s\n", prod, dstSh.vecTy(), ea, eb)
-		out := "%" + prod
+		out := em.Bin("mul", dstSh.vecTy(), em.Cast(extOp, hSh.vecTy(), ha, dstSh.vecTy()), em.Cast(extOp, hSh.vecTy(), hb, dstSh.vecTy()))
 		if base == "mlal" || base == "mlsl" {
 			acc, err := c.loadVShape(ins.Args[2].Reg, dstSh)
 			if err != nil {
 				return err
 			}
-			r := c.newTmp()
-			if base == "mlal" {
-				fmt.Fprintf(c.b, "  %%%s = add %s %s, %s\n", r, dstSh.vecTy(), acc, out)
-			} else {
-				fmt.Fprintf(c.b, "  %%%s = sub %s %s, %s\n", r, dstSh.vecTy(), acc, out)
+			binOp := "add"
+			if base == "mlsl" {
+				binOp = "sub"
 			}
-			out = "%" + r
+			out = em.Bin(binOp, dstSh.vecTy(), acc, out)
 		}
 		return c.storeVShape(ins.Args[2].Reg, out, dstSh)
 
@@ -1128,8 +982,7 @@ func (c *arm64Ctx) lowerNEONWidenNarrow(spec asm.OpSpec, ins asm.Instr) error {
 		if len(ins.Args) != 3 || ins.Args[0].Kind != asm.OpReg || ins.Args[1].Kind != asm.OpReg || ins.Args[2].Kind != asm.OpReg {
 			return fmt.Errorf("arm64 %s expects Vnarrow, Vwide, Vdst: %q", spec.Op, ins.Raw)
 		}
-		nSh := parseNEONShape(ins.Args[0].Reg, false)
-		wSh := parseNEONShape(ins.Args[2].Reg, false)
+		nSh, wSh := parseNEONShape(ins.Args[0].Reg, false), parseNEONShape(ins.Args[2].Reg, false)
 		hn, hSh, err := extractHalf(ins.Args[0].Reg, nSh, isHigh)
 		if err != nil {
 			return err
@@ -1138,10 +991,7 @@ func (c *arm64Ctx) lowerNEONWidenNarrow(spec asm.OpSpec, ins asm.Instr) error {
 		if err != nil {
 			return err
 		}
-		ext, sum := c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext %s %s to %s\n", ext, hSh.vecTy(), hn, wSh.vecTy())
-		fmt.Fprintf(c.b, "  %%%s = add %s %s, %%%s\n", sum, wSh.vecTy(), wv, ext)
-		return c.storeVShape(ins.Args[2].Reg, "%"+sum, wSh)
+		return c.storeVShape(ins.Args[2].Reg, em.Bin("add", wSh.vecTy(), wv, em.ZExt(hSh.vecTy(), hn, wSh.vecTy())), wSh)
 
 	case "xtn", "shrn", "fcvtn":
 		var srcOp, dstOp asm.Operand
@@ -1157,40 +1007,29 @@ func (c *arm64Ctx) lowerNEONWidenNarrow(spec asm.OpSpec, ins asm.Instr) error {
 			}
 			srcOp, dstOp = ins.Args[0], ins.Args[1]
 		}
-		srcSh := parseNEONShape(srcOp.Reg, spec.Float)
-		dstSh := parseNEONShape(dstOp.Reg, spec.Float)
+		srcSh, dstSh := parseNEONShape(srcOp.Reg, spec.Float), parseNEONShape(dstOp.Reg, spec.Float)
 		sv, err := c.loadVShape(srcOp.Reg, srcSh)
 		if err != nil {
 			return err
 		}
 		if base == "shrn" && shiftAmt > 0 {
-			shv := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = lshr %s %s, %s\n", shv, srcSh.vecTy(), sv, neonSplatInt(srcSh, shiftAmt))
-			sv = "%" + shv
+			sv = em.Bin("lshr", srcSh.vecTy(), sv, neonSplatInt(srcSh, shiftAmt))
 		}
-		halfSh := neonShape{lanes: srcSh.lanes, elemBits: dstSh.elemBits, half64: true, float: spec.Float}
-		narrow := c.newTmp()
+		halfSh, castOp := neonShape{lanes: srcSh.lanes, elemBits: dstSh.elemBits, half64: true, float: spec.Float}, "trunc"
 		if spec.Float {
-			fmt.Fprintf(c.b, "  %%%s = fptrunc %s %s to %s\n", narrow, srcSh.vecTy(), sv, halfSh.vecTy())
-		} else {
-			fmt.Fprintf(c.b, "  %%%s = trunc %s %s to %s\n", narrow, srcSh.vecTy(), sv, halfSh.vecTy())
+			castOp = "fptrunc"
 		}
+		narrow := em.Cast(castOp, srcSh.vecTy(), sv, halfSh.vecTy())
 		if !isHigh {
-			return c.storeVShape(dstOp.Reg, "%"+narrow, halfSh)
+			return c.storeVShape(dstOp.Reg, narrow, halfSh)
 		}
-		// High half: preserve low 64 bits of dst, insert narrowed half into upper 64 bits.
 		oldLow, _, err := extractHalf(dstOp.Reg, dstSh, false)
 		if err != nil {
 			return err
 		}
 		fullN := halfSh.lanes * 2
-		mask := make([]string, fullN)
-		for i := 0; i < fullN; i++ {
-			mask[i] = fmt.Sprintf("i32 %d", i)
-		}
-		joined := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = shufflevector %s %s, %s %%%s, <%d x i32> <%s>\n", joined, halfSh.vecTy(), oldLow, halfSh.vecTy(), narrow, fullN, strings.Join(mask, ", "))
-		return c.storeVShape(dstOp.Reg, "%"+joined, neonShape{lanes: fullN, elemBits: dstSh.elemBits, float: spec.Float})
+		joined := em.Shuffle(halfSh.vecTy(), oldLow, narrow, fmt.Sprintf("<%d x i32>", fullN), neonRangeMask(0, fullN))
+		return c.storeVShape(dstOp.Reg, joined, neonShape{lanes: fullN, elemBits: dstSh.elemBits, float: spec.Float})
 	}
 	return fmt.Errorf("arm64: unhandled NEON widen/narrow %s", spec.Op)
 }

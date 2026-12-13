@@ -2,53 +2,44 @@ package arm64
 
 import (
 	"fmt"
-	"github.com/xgo-dev/plan9asm/internal/asm"
 	"strconv"
 	"strings"
+
+	"github.com/xgo-dev/plan9asm/internal/asm"
 )
 
-func (c *arm64Ctx) imm64(n int64) string {
-	return strconv.FormatInt(n, 10)
-}
+func (c *arm64Ctx) imm64(n int64) string { return strconv.FormatInt(n, 10) }
 
 // addrI64 computes an i64 address from a MemRef.
 // If postInc is true, mem.Off is treated as post-increment (address displacement is 0).
 func (c *arm64Ctx) addrI64(mem asm.MemRef, postInc bool) (addr string, base asm.Reg, inc int64, err error) {
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	base = mem.Base
-	baseVal, err := c.loadReg(base)
+	sum, err := c.loadReg(base)
 	if err != nil {
 		return "", "", 0, err
 	}
 	off := c.stack.Displacement(mem)
 	if postInc {
-		inc = off
-		off = 0
+		inc, off = off, 0
 	}
-	sum := baseVal
 	if mem.Index != "" {
 		idxVal, err := c.loadReg(mem.Index)
 		if err != nil {
 			return "", "", 0, err
 		}
 		if mem.IndexExt != "" {
-			idxVal, err = c.extendReg64(idxVal, mem.IndexExt)
-			if err != nil {
+			if idxVal, err = c.extendReg64(idxVal, mem.IndexExt); err != nil {
 				return "", "", 0, err
 			}
 		}
 		if mem.Scale != 0 && mem.Scale != 1 {
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = mul i64 %s, %s\n", t, idxVal, c.imm64(mem.Scale))
-			idxVal = "%" + t
+			idxVal = em.Bin("mul", "i64", idxVal, c.imm64(mem.Scale))
 		}
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = add i64 %s, %s\n", t, sum, idxVal)
-		sum = "%" + t
+		sum = em.Bin("add", "i64", sum, idxVal)
 	}
 	if off != 0 {
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = add i64 %s, %s\n", t, sum, c.imm64(off))
-		sum = "%" + t
+		sum = em.Bin("add", "i64", sum, c.imm64(off))
 	}
 	if c.curPreInc && !postInc && base != "" && off != 0 {
 		if err := c.storeReg(base, sum); err != nil {
@@ -66,86 +57,50 @@ func (c *arm64Ctx) updatePostInc(base asm.Reg, inc int64) error {
 	if err != nil {
 		return err
 	}
-	t := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = add i64 %s, %s\n", t, baseVal, c.imm64(inc))
-	return c.storeReg(base, "%"+t)
+	return c.storeReg(base, asm.NewIREmitter(c.b, c.newTmp).Bin("add", "i64", baseVal, c.imm64(inc)))
 }
 
 func (c *arm64Ctx) loadMem(mem asm.MemRef, bits int, postInc bool) (string, error) {
 	if err := validateARM64MemoryIndex(mem, bits); err != nil {
 		return "", err
 	}
+	if bits != 64 && bits != 32 && bits != 16 && bits != 8 {
+		return "", fmt.Errorf("arm64: unsupported load bits %d", bits)
+	}
 	addr, base, inc, err := c.addrI64(mem, postInc)
 	if err != nil {
 		return "", err
 	}
-	pt := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = inttoptr i64 %s to ptr\n", pt, addr)
-	ptr := "%" + pt
-
-	switch bits {
-	case 64:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = load i64, ptr %s\n", t, ptr)
-		if err := c.updatePostInc(base, inc); err != nil {
-			return "", err
-		}
-		return "%" + t, nil
-	case 32:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = load i32, ptr %s\n", t, ptr)
-		z := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i32 %%%s to i64\n", z, t)
-		if err := c.updatePostInc(base, inc); err != nil {
-			return "", err
-		}
-		return "%" + z, nil
-	case 16:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = load i16, ptr %s\n", t, ptr)
-		z := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i16 %%%s to i64\n", z, t)
-		if err := c.updatePostInc(base, inc); err != nil {
-			return "", err
-		}
-		return "%" + z, nil
-	case 8:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = load i8, ptr %s\n", t, ptr)
-		z := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i8 %%%s to i64\n", z, t)
-		if err := c.updatePostInc(base, inc); err != nil {
-			return "", err
-		}
-		return "%" + z, nil
-	default:
-		return "", fmt.Errorf("arm64: unsupported load bits %d", bits)
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	ty := fmt.Sprintf("i%d", bits)
+	val := em.Load(ty, em.IntToPtr("i64", addr))
+	if bits < 64 {
+		val = em.ZExt(ty, val, "i64")
 	}
+	if err := c.updatePostInc(base, inc); err != nil {
+		return "", err
+	}
+	return val, nil
 }
 
 func (c *arm64Ctx) storeMem(mem asm.MemRef, bits int, postInc bool, v64 string) error {
 	if err := validateARM64MemoryIndex(mem, bits); err != nil {
 		return err
 	}
+	if bits != 64 && bits != 32 && bits != 16 && bits != 8 && bits != 1 {
+		return fmt.Errorf("arm64: unsupported store bits %d", bits)
+	}
 	addr, base, inc, err := c.addrI64(mem, postInc)
 	if err != nil {
 		return err
 	}
-	pt := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = inttoptr i64 %s to ptr\n", pt, addr)
-	ptr := "%" + pt
-
-	switch bits {
-	case 64:
-		fmt.Fprintf(c.b, "  store i64 %s, ptr %s\n", v64, ptr)
-	case 32, 16, 8, 1:
-		dstTy := fmt.Sprintf("i%d", bits)
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to %s\n", t, v64, dstTy)
-		fmt.Fprintf(c.b, "  store %s %%%s, ptr %s\n", dstTy, t, ptr)
-	default:
-		return fmt.Errorf("arm64: unsupported store bits %d", bits)
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	ptr := em.IntToPtr("i64", addr)
+	ty, val := fmt.Sprintf("i%d", bits), v64
+	if bits < 64 {
+		val = em.Trunc("i64", v64, ty)
 	}
+	em.Store(ty, val, ptr)
 	return c.updatePostInc(base, inc)
 }
 
@@ -163,7 +118,25 @@ func validateARM64MemoryIndex(mem asm.MemRef, bits int) error {
 	return nil
 }
 
+func (c *arm64Ctx) applyShiftOp(v, ty string, bits int, op asm.ShiftOp, amt int64) (string, error) {
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	amtStr := fmt.Sprintf("%d", amt)
+	switch op {
+	case asm.ShiftLeft:
+		return em.Bin("shl", ty, v, amtStr), nil
+	case asm.ShiftRight:
+		return em.Bin("lshr", ty, v, amtStr), nil
+	case asm.ShiftArith:
+		return em.Bin("ashr", ty, v, amtStr), nil
+	case asm.ShiftRotate:
+		return c.rotateInt(v, ty, bits, amtStr), nil
+	default:
+		return "", fmt.Errorf("arm64: unsupported shift op %q", op)
+	}
+}
+
 func (c *arm64Ctx) eval64(op asm.Operand, postInc bool) (string, error) {
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	switch op.Kind {
 	case asm.OpTLSOffset:
 		return asm.EmitTLSOffset(c.b, c.newTmp, op.Sym, 64), nil
@@ -176,16 +149,13 @@ func (c *arm64Ctx) eval64(op asm.Operand, postInc bool) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		v, err = c.extendReg64(v, op.Ext)
-		if err != nil || op.ShiftOp == "" || op.ShiftAmount == 0 {
+		if v, err = c.extendReg64(v, op.Ext); err != nil || op.ShiftOp == "" || op.ShiftAmount == 0 {
 			return v, err
 		}
 		if op.ShiftOp != asm.ShiftLeft || op.ShiftAmount < 0 || op.ShiftAmount > 4 {
 			return "", fmt.Errorf("arm64: invalid extended-register shift: %s", op)
 		}
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = shl i64 %s, %d\n", t, v, op.ShiftAmount)
-		return "%" + t, nil
+		return em.Bin("shl", "i64", v, fmt.Sprintf("%d", op.ShiftAmount)), nil
 	case asm.OpRegShift:
 		v, err := c.loadReg(op.Reg)
 		if err != nil {
@@ -197,20 +167,7 @@ func (c *arm64Ctx) eval64(op asm.Operand, postInc bool) (string, error) {
 		if op.ShiftAmount < 0 || op.ShiftAmount > 63 {
 			return "", fmt.Errorf("arm64: shift out of range: %s", op)
 		}
-		t := c.newTmp()
-		switch op.ShiftOp {
-		case asm.ShiftRight:
-			fmt.Fprintf(c.b, "  %%%s = lshr i64 %s, %d\n", t, v, op.ShiftAmount)
-		case asm.ShiftLeft:
-			fmt.Fprintf(c.b, "  %%%s = shl i64 %s, %d\n", t, v, op.ShiftAmount)
-		case asm.ShiftArith:
-			fmt.Fprintf(c.b, "  %%%s = ashr i64 %s, %d\n", t, v, op.ShiftAmount)
-		case asm.ShiftRotate:
-			return c.rotateInt(v, "i64", 64, fmt.Sprintf("%d", op.ShiftAmount)), nil
-		default:
-			return "", fmt.Errorf("arm64: unsupported shift op %q", op.ShiftOp)
-		}
-		return "%" + t, nil
+		return c.applyShiftOp(v, "i64", 64, op.ShiftOp, op.ShiftAmount)
 	case asm.OpFP:
 		return c.evalFPValue64(op)
 	case asm.OpFPAddr:
@@ -225,10 +182,7 @@ func (c *arm64Ctx) eval64(op asm.Operand, postInc bool) (string, error) {
 		}
 		if mem, ok := asm.ParseMem(sym); ok {
 			addr, _, _, err := c.addrI64(mem, false)
-			if err != nil {
-				return "", err
-			}
-			return addr, nil
+			return addr, err
 		}
 		if !strings.Contains(sym, "(SB)") && !strings.Contains(sym, "·") && !strings.Contains(sym, "/") && !strings.Contains(sym, ".") {
 			return "0", nil
@@ -237,15 +191,11 @@ func (c *arm64Ctx) eval64(op asm.Operand, postInc bool) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		t := c.newTmp()
 		if addrOnly {
-			fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %s to i64\n", t, p)
-			return "%" + t, nil
+			return em.PtrToInt(p, "i64"), nil
 		}
-		fmt.Fprintf(c.b, "  %%%s = load i64, ptr %s, align 1\n", t, p)
-		return "%" + t, nil
+		return em.LoadAlign("i64", p, 1), nil
 	case asm.OpIdent:
-		// Keep parser/lowering permissive for pseudo operands like NZCV.
 		return "0", nil
 	default:
 		return "", fmt.Errorf("arm64: unsupported operand for i64: %s", op.String())
@@ -253,11 +203,7 @@ func (c *arm64Ctx) eval64(op asm.Operand, postInc bool) (string, error) {
 }
 
 func (c *arm64Ctx) eval32(op asm.Operand) (string, error) {
-	truncate := func(value string) string {
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i32\n", t, value)
-		return "%" + t
-	}
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	switch op.Kind {
 	case asm.OpImm:
 		return strconv.FormatUint(uint64(uint32(op.Imm)), 10), nil
@@ -266,7 +212,7 @@ func (c *arm64Ctx) eval32(op asm.Operand) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return truncate(v), nil
+		return em.Trunc("i64", v, "i32"), nil
 	case asm.OpRegExtend:
 		v, err := c.loadReg(op.Reg)
 		if err != nil {
@@ -278,32 +224,24 @@ func (c *arm64Ctx) eval32(op asm.Operand) (string, error) {
 			fromType, extend = "i8", "zext"
 		case asm.ExtendUXTH:
 			fromType, extend = "i16", "zext"
-		case asm.ExtendUXTW, asm.ExtendUXTX:
+		case asm.ExtendUXTW, asm.ExtendUXTX, asm.ExtendSXTW, asm.ExtendSXTX:
 			fromType = "i32"
 		case asm.ExtendSXTB:
 			fromType, extend = "i8", "sext"
 		case asm.ExtendSXTH:
 			fromType, extend = "i16", "sext"
-		case asm.ExtendSXTW, asm.ExtendSXTX:
-			fromType = "i32"
 		default:
 			return "", fmt.Errorf("arm64: unsupported register extension %q", op.Ext)
 		}
-		tr := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to %s\n", tr, v, fromType)
-		value := "%" + tr
+		value := em.Trunc("i64", v, fromType)
 		if extend != "" {
-			ex := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = %s %s %s to i32\n", ex, extend, fromType, value)
-			value = "%" + ex
+			value = em.Cast(extend, fromType, value, "i32")
 		}
 		if op.ShiftOp != "" && op.ShiftAmount != 0 {
 			if op.ShiftOp != asm.ShiftLeft || op.ShiftAmount < 0 || op.ShiftAmount > 4 {
 				return "", fmt.Errorf("arm64: invalid extended-register shift: %s", op)
 			}
-			shifted := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = shl i32 %s, %d\n", shifted, value, op.ShiftAmount)
-			value = "%" + shifted
+			value = em.Bin("shl", "i32", value, fmt.Sprintf("%d", op.ShiftAmount))
 		}
 		return value, nil
 	case asm.OpRegShift:
@@ -314,70 +252,31 @@ func (c *arm64Ctx) eval32(op asm.Operand) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		v = truncate(v)
-		t := c.newTmp()
-		switch op.ShiftOp {
-		case asm.ShiftLeft:
-			fmt.Fprintf(c.b, "  %%%s = shl i32 %s, %d\n", t, v, op.ShiftAmount)
-		case asm.ShiftRight:
-			fmt.Fprintf(c.b, "  %%%s = lshr i32 %s, %d\n", t, v, op.ShiftAmount)
-		case asm.ShiftArith:
-			fmt.Fprintf(c.b, "  %%%s = ashr i32 %s, %d\n", t, v, op.ShiftAmount)
-		case asm.ShiftRotate:
-			return c.rotateInt(v, "i32", 32, fmt.Sprintf("%d", op.ShiftAmount)), nil
-		default:
-			return "", fmt.Errorf("arm64: unsupported 32-bit shift op %q", op.ShiftOp)
-		}
-		return "%" + t, nil
+		return c.applyShiftOp(em.Trunc("i64", v, "i32"), "i32", 32, op.ShiftOp, op.ShiftAmount)
 	default:
 		return "", fmt.Errorf("arm64: unsupported operand for i32: %s", op.String())
 	}
 }
 
 func (c *arm64Ctx) rotateInt(value, typeName string, bits int, shift string) string {
-	inv := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = sub %s %d, %s\n", inv, typeName, bits, shift)
-	masked := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = and %s %%%s, %d\n", masked, typeName, inv, bits-1)
-	right := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = lshr %s %s, %s\n", right, typeName, value, shift)
-	left := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = shl %s %s, %%%s\n", left, typeName, value, masked)
-	out := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = or %s %%%s, %%%s\n", out, typeName, right, left)
-	return "%" + out
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	masked := em.Bin("and", typeName, em.Bin("sub", typeName, fmt.Sprintf("%d", bits), shift), fmt.Sprintf("%d", bits-1))
+	return em.Bin("or", typeName, em.Bin("lshr", typeName, value, shift), em.Bin("shl", typeName, value, masked))
 }
 
 func (c *arm64Ctx) extendReg64(v string, ext asm.ExtendOp) (string, error) {
-	switch ext {
-	case asm.ExtendUXTX, asm.ExtendSXTX:
+	if ext == asm.ExtendUXTX || ext == asm.ExtendSXTX {
 		return v, nil
 	}
-
-	var fromTy string
-	var extOp string
-	switch ext {
-	case asm.ExtendUXTB:
-		fromTy, extOp = "i8", "zext"
-	case asm.ExtendUXTH:
-		fromTy, extOp = "i16", "zext"
-	case asm.ExtendUXTW:
-		fromTy, extOp = "i32", "zext"
-	case asm.ExtendSXTB:
-		fromTy, extOp = "i8", "sext"
-	case asm.ExtendSXTH:
-		fromTy, extOp = "i16", "sext"
-	case asm.ExtendSXTW:
-		fromTy, extOp = "i32", "sext"
-	default:
+	spec := map[asm.ExtendOp][2]string{
+		asm.ExtendUXTB: {"i8", "zext"}, asm.ExtendUXTH: {"i16", "zext"}, asm.ExtendUXTW: {"i32", "zext"},
+		asm.ExtendSXTB: {"i8", "sext"}, asm.ExtendSXTH: {"i16", "sext"}, asm.ExtendSXTW: {"i32", "sext"},
+	}[ext]
+	if spec[0] == "" {
 		return "", fmt.Errorf("arm64: unsupported register extension %q", ext)
 	}
-
-	tr := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to %s\n", tr, v, fromTy)
-	ex := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = %s %s %%%s to i64\n", ex, extOp, fromTy, tr)
-	return "%" + ex, nil
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	return em.Cast(spec[1], spec[0], em.Trunc("i64", v, spec[0]), "i64"), nil
 }
 
 func (c *arm64Ctx) evalFPValue64(op asm.Operand) (string, error) {
@@ -389,51 +288,23 @@ func (c *arm64Ctx) evalFPValue64(op asm.Operand) (string, error) {
 	if idx < 0 || idx >= len(c.sig.Args) {
 		return "", fmt.Errorf("arm64: FP slot %s invalid arg index %d", op.String(), idx)
 	}
-	arg := fmt.Sprintf("%%arg%d", idx)
-
-	ty := slot.Type
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	arg, ty := fmt.Sprintf("%%arg%d", idx), slot.Type
 	if c.fpFrameBytes != 0 {
-		ptr := c.framePtr(op.FPOffset)
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = load %s, ptr %s, align 1\n", t, ty, ptr)
-		arg = "%" + t
+		arg = em.LoadAlign(string(ty), c.framePtr(op.FPOffset), 1)
 	} else if path := slot.ExtractIndices(); path != "" {
-		aggTy := c.sig.Args[idx]
 		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = extractvalue %s %s, %s\n", t, aggTy, arg, path)
+		fmt.Fprintf(c.b, "  %%%s = extractvalue %s %s, %s\n", t, c.sig.Args[idx], arg, path)
 		arg = "%" + t
 	}
-
-	switch string(ty) {
-	case "i64":
-		return arg, nil
-	case "i32", "i16", "i8", "i1":
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext %s %s to i64\n", t, ty, arg)
-		return "%" + t, nil
-	case "double":
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast double %s to i64\n", t, arg)
-		return "%" + t, nil
-	case "float":
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast float %s to i32\n", t, arg)
-		z := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i32 %%%s to i64\n", z, t)
-		return "%" + z, nil
-	case "ptr":
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %s to i64\n", t, arg)
-		return "%" + t, nil
-	default:
-		return "", fmt.Errorf("arm64: FP slot %s unsupported arg type %q", op.String(), ty)
+	if out, ok, err := arm64ValueAsI64(c, ty, arg); ok || err != nil {
+		return out, err
 	}
+	return "", fmt.Errorf("arm64: FP slot %s unsupported arg type %q", op.String(), ty)
 }
 
 func (c *arm64Ctx) framePtr(off int64) string {
-	t := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = getelementptr i8, ptr %%fp_frame, i64 %d\n", t, off)
-	return "%" + t
+	return asm.NewIREmitter(c.b, c.newTmp).GEP("i8", "%fp_frame", "i64", fmt.Sprintf("%d", off))
 }
 
 func (c *arm64Ctx) evalFPAddr64(op asm.Operand) (string, error) {
@@ -445,7 +316,5 @@ func (c *arm64Ctx) evalFPAddr64(op asm.Operand) (string, error) {
 		return "", fmt.Errorf("%w: unbound arm64 FP address %s", asm.ErrProbeNeedsContext, op.String())
 	}
 	c.markFPResultAddrTaken(op.FPOffset)
-	t := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %s to i64\n", t, p)
-	return "%" + t, nil
+	return asm.NewIREmitter(c.b, c.newTmp).PtrToInt(p, "i64"), nil
 }

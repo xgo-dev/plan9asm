@@ -155,6 +155,7 @@ func (c *armCtx) emitEntryAllocasAndArgInit() error {
 	}
 	sort.Strings(regs)
 
+	em := c.em()
 	c.initBlockLabels()
 	c.b.WriteString(c.blockLabel(0) + ":\n")
 	for _, rs := range regs {
@@ -162,16 +163,14 @@ func (c *armCtx) emitEntryAllocasAndArgInit() error {
 		slot := c.slotName(r)
 		c.regSlot[r] = slot
 		fmt.Fprintf(c.b, "  %s = alloca i32\n", slot)
-		fmt.Fprintf(c.b, "  store i32 0, ptr %s\n", slot)
+		em.Store("i32", "0", slot)
 	}
 	c.regSlot[asm.SP] = c.regSlot["R13"]
 	if c.stack.Size != 0 {
 		fmt.Fprintf(c.b, "  %%local_stack = alloca [%d x i8], align 16\n", c.stack.Size)
 		base := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = getelementptr inbounds i8, ptr %%local_stack, i32 %d\n", base, c.stack.Bias)
-		addr := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %%%s to i32\n", addr, base)
-		fmt.Fprintf(c.b, "  store i32 %%%s, ptr %s\n", addr, c.regSlot[asm.SP])
+		em.Store("i32", em.PtrToInt("%"+base, "i32"), c.regSlot[asm.SP])
 	}
 	fregs := make([]string, 0, len(c.usedFRegs))
 	for r := range c.usedFRegs {
@@ -183,21 +182,14 @@ func (c *armCtx) emitEntryAllocasAndArgInit() error {
 		slot := "%" + armLLVMBlockName("freg_"+string(r))
 		c.fRegSlot[r] = slot
 		fmt.Fprintf(c.b, "  %s = alloca i64\n", slot)
-		fmt.Fprintf(c.b, "  store i64 0, ptr %s\n", slot)
+		em.Store("i64", "0", slot)
 	}
 
-	c.flagsNSlot = "%flags_n"
-	c.flagsZSlot = "%flags_z"
-	c.flagsCSlot = "%flags_c"
-	c.flagsVSlot = "%flags_v"
-	fmt.Fprintf(c.b, "  %s = alloca i1\n", c.flagsNSlot)
-	fmt.Fprintf(c.b, "  store i1 false, ptr %s\n", c.flagsNSlot)
-	fmt.Fprintf(c.b, "  %s = alloca i1\n", c.flagsZSlot)
-	fmt.Fprintf(c.b, "  store i1 false, ptr %s\n", c.flagsZSlot)
-	fmt.Fprintf(c.b, "  %s = alloca i1\n", c.flagsCSlot)
-	fmt.Fprintf(c.b, "  store i1 false, ptr %s\n", c.flagsCSlot)
-	fmt.Fprintf(c.b, "  %s = alloca i1\n", c.flagsVSlot)
-	fmt.Fprintf(c.b, "  store i1 false, ptr %s\n", c.flagsVSlot)
+	c.flagsNSlot, c.flagsZSlot, c.flagsCSlot, c.flagsVSlot = "%flags_n", "%flags_z", "%flags_c", "%flags_v"
+	for _, slot := range []string{c.flagsNSlot, c.flagsZSlot, c.flagsCSlot, c.flagsVSlot} {
+		fmt.Fprintf(c.b, "  %s = alloca i1\n", slot)
+		em.Store("i1", "false", slot)
+	}
 
 	for _, block := range c.blocks {
 		n, err := c.sig.Frame.AddressedSize(block.instrs, 4)
@@ -235,7 +227,7 @@ func (c *armCtx) emitEntryAllocasAndArgInit() error {
 		} else {
 			fmt.Fprintf(c.b, "  %s = alloca %s\n", name, p.Type)
 		}
-		fmt.Fprintf(c.b, "  store %s %s, ptr %s, align 1\n", p.Type, value, name)
+		em.StoreAlign(string(p.Type), value, name, 1)
 	}
 
 	for _, r := range c.fpResults {
@@ -243,58 +235,41 @@ func (c *armCtx) emitEntryAllocasAndArgInit() error {
 		c.fpResAllocaIdx[r.Index] = name
 		c.fpResAllocaOff[r.Offset] = name
 		if c.fpFrameBytes != 0 {
-			// Indirect writes based on a parameter can also reach this result.
 			c.fpResAddrTaken[r.Index] = true
 			fmt.Fprintf(c.b, "  %s = getelementptr i8, ptr %%fp_frame, i32 %d\n", name, r.Offset)
 		} else {
 			fmt.Fprintf(c.b, "  %s = alloca %s\n", name, r.Type)
 		}
-		fmt.Fprintf(c.b, "  store %s %s, ptr %s, align 1\n", r.Type, asm.LLVMZeroValue(r.Type), name)
+		em.StoreAlign(string(r.Type), asm.LLVMZeroValue(r.Type), name, 1)
 	}
 
-	if len(c.sig.ArgRegs) > 0 {
-		for i := 0; i < len(c.sig.Args) && i < len(c.sig.ArgRegs); i++ {
-			slot, ok := c.regSlot[c.sig.ArgRegs[i]]
-			if !ok {
-				continue
-			}
-			v, ok, err := armValueAsI32(c, c.sig.Args[i], fmt.Sprintf("%%arg%d", i))
-			if err != nil {
-				return err
-			}
-			if !ok {
-				continue
-			}
-			fmt.Fprintf(c.b, "  store i32 %s, ptr %s\n", v, slot)
+	for i := 0; i < len(c.sig.Args) && i < len(c.sig.ArgRegs); i++ {
+		slot, ok := c.regSlot[c.sig.ArgRegs[i]]
+		if !ok {
+			continue
+		}
+		v, ok, err := armValueAsI32(c, c.sig.Args[i], fmt.Sprintf("%%arg%d", i))
+		if err != nil {
+			return err
+		}
+		if ok {
+			em.Store("i32", v, slot)
 		}
 	}
 	return nil
 }
 
-func armValueAsI32(c *armCtx, ty asm.LLVMType, v string) (out string, ok bool, err error) {
+func armValueAsI32(c *armCtx, ty asm.LLVMType, v string) (string, bool, error) {
+	em := c.em()
 	switch ty {
 	case asm.Ptr:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %s to i32\n", t, v)
-		return "%" + t, true, nil
-	case asm.I1:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i1 %s to i32\n", t, v)
-		return "%" + t, true, nil
-	case asm.I8:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i8 %s to i32\n", t, v)
-		return "%" + t, true, nil
-	case asm.I16:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i16 %s to i32\n", t, v)
-		return "%" + t, true, nil
+		return em.PtrToInt(v, "i32"), true, nil
+	case asm.I1, asm.I8, asm.I16:
+		return em.ZExt(string(ty), v, "i32"), true, nil
 	case asm.I32:
 		return v, true, nil
 	case asm.I64:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i32\n", t, v)
-		return "%" + t, true, nil
+		return em.Trunc("i64", v, "i32"), true, nil
 	default:
 		return "", false, nil
 	}
@@ -305,9 +280,7 @@ func (c *armCtx) loadReg(r asm.Reg) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("arm: unknown reg %s", r)
 	}
-	t := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = load i32, ptr %s\n", t, slot)
-	return "%" + t, nil
+	return c.em().Load("i32", slot), nil
 }
 
 func (c *armCtx) storeReg(r asm.Reg, v string) error {
@@ -315,7 +288,7 @@ func (c *armCtx) storeReg(r asm.Reg, v string) error {
 	if !ok {
 		return fmt.Errorf("arm: unknown reg %s", r)
 	}
-	fmt.Fprintf(c.b, "  store i32 %s, ptr %s\n", v, slot)
+	c.em().Store("i32", v, slot)
 	return nil
 }
 
@@ -324,9 +297,7 @@ func (c *armCtx) loadFReg(r asm.Reg) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("arm: unknown freg %s", r)
 	}
-	t := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = load i64, ptr %s\n", t, slot)
-	return "%" + t, nil
+	return c.em().Load("i64", slot), nil
 }
 
 func (c *armCtx) storeFReg(r asm.Reg, v string) error {
@@ -334,7 +305,7 @@ func (c *armCtx) storeFReg(r asm.Reg, v string) error {
 	if !ok {
 		return fmt.Errorf("arm: unknown freg %s", r)
 	}
-	fmt.Fprintf(c.b, "  store i64 %s, ptr %s\n", v, slot)
+	c.em().Store("i64", v, slot)
 	return nil
 }
 
@@ -343,13 +314,9 @@ func (c *armCtx) ptrFromSB(sym string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("invalid (SB) sym ref: %q", sym)
 	}
-	base = strings.TrimPrefix(base, "$")
-	res := c.resolve(asm.SBDataSymbol(base))
-	p := asm.LLVMGlobal(res)
+	p := asm.LLVMGlobal(c.resolve(asm.SBDataSymbol(strings.TrimPrefix(base, "$"))))
 	if off == 0 {
 		return p, nil
 	}
-	t := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = getelementptr i8, ptr %s, i32 %d\n", t, p, off)
-	return "%" + t, nil
+	return c.em().GEP("i8", p, "i32", fmt.Sprintf("%d", off)), nil
 }

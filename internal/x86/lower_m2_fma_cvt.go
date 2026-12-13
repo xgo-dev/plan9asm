@@ -9,10 +9,6 @@ import (
 
 // M2 Family 1 (FMA3 + 4FMA) and Family 2 (CVT*/VCVT*) declarative specs and
 // parameterized LLVM IR lowering templates.
-//
-// Using compact static tables keeps compile-time SSA size minimal while
-// covering all 62 FMA opcodes (541 forms) and 70 CVT opcodes (344 forms)
-// across XMM/YMM/ZMM, memory, .BCST, K-masking, .Z, and rounding suffixes.
 
 const (
 	fmaModeAdd    uint16 = 0
@@ -46,178 +42,150 @@ func cvtSub(srcKind, dstKind, flags uint16) uint16 {
 	return srcKind | (dstKind << 4) | flags
 }
 
-var x86M2FMACVTSpecs = []asm.OpSpec{
+var x86M2FMACVTSpecs = asm.MergeOpSpecs(
 	// Family 1: FMA3 (58 ops) + 4FMA (4 ops) = 62 ops
-	{Op: "VFMADD132PS", Family: asm.FamilyVecFMA, SubOp: fmaModeAdd | fmaOrder132, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMADD213PS", Family: asm.FamilyVecFMA, SubOp: fmaModeAdd | fmaOrder213, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMADD231PS", Family: asm.FamilyVecFMA, SubOp: fmaModeAdd | fmaOrder231, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMADD132PD", Family: asm.FamilyVecFMA, SubOp: fmaModeAdd | fmaOrder132, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMADD213PD", Family: asm.FamilyVecFMA, SubOp: fmaModeAdd | fmaOrder213, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMADD231PD", Family: asm.FamilyVecFMA, SubOp: fmaModeAdd | fmaOrder231, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMADD132SS", Family: asm.FamilyVecFMA, SubOp: fmaModeAdd | fmaOrder132 | fmaScalarFlag, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMADD213SS", Family: asm.FamilyVecFMA, SubOp: fmaModeAdd | fmaOrder213 | fmaScalarFlag, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMADD231SS", Family: asm.FamilyVecFMA, SubOp: fmaModeAdd | fmaOrder231 | fmaScalarFlag, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMADD132SD", Family: asm.FamilyVecFMA, SubOp: fmaModeAdd | fmaOrder132 | fmaScalarFlag, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMADD213SD", Family: asm.FamilyVecFMA, SubOp: fmaModeAdd | fmaOrder213 | fmaScalarFlag, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMADD231SD", Family: asm.FamilyVecFMA, SubOp: fmaModeAdd | fmaOrder231 | fmaScalarFlag, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-
-	{Op: "VFMSUB132PS", Family: asm.FamilyVecFMA, SubOp: fmaModeSub | fmaOrder132, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMSUB213PS", Family: asm.FamilyVecFMA, SubOp: fmaModeSub | fmaOrder213, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMSUB231PS", Family: asm.FamilyVecFMA, SubOp: fmaModeSub | fmaOrder231, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMSUB132PD", Family: asm.FamilyVecFMA, SubOp: fmaModeSub | fmaOrder132, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMSUB213PD", Family: asm.FamilyVecFMA, SubOp: fmaModeSub | fmaOrder213, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMSUB231PD", Family: asm.FamilyVecFMA, SubOp: fmaModeSub | fmaOrder231, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMSUB132SS", Family: asm.FamilyVecFMA, SubOp: fmaModeSub | fmaOrder132 | fmaScalarFlag, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMSUB213SS", Family: asm.FamilyVecFMA, SubOp: fmaModeSub | fmaOrder213 | fmaScalarFlag, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMSUB231SS", Family: asm.FamilyVecFMA, SubOp: fmaModeSub | fmaOrder231 | fmaScalarFlag, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMSUB132SD", Family: asm.FamilyVecFMA, SubOp: fmaModeSub | fmaOrder132 | fmaScalarFlag, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMSUB213SD", Family: asm.FamilyVecFMA, SubOp: fmaModeSub | fmaOrder213 | fmaScalarFlag, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMSUB231SD", Family: asm.FamilyVecFMA, SubOp: fmaModeSub | fmaOrder231 | fmaScalarFlag, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-
-	{Op: "VFNMADD132PS", Family: asm.FamilyVecFMA, SubOp: fmaModeNAdd | fmaOrder132, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFNMADD213PS", Family: asm.FamilyVecFMA, SubOp: fmaModeNAdd | fmaOrder213, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFNMADD231PS", Family: asm.FamilyVecFMA, SubOp: fmaModeNAdd | fmaOrder231, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFNMADD132PD", Family: asm.FamilyVecFMA, SubOp: fmaModeNAdd | fmaOrder132, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFNMADD213PD", Family: asm.FamilyVecFMA, SubOp: fmaModeNAdd | fmaOrder213, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFNMADD231PD", Family: asm.FamilyVecFMA, SubOp: fmaModeNAdd | fmaOrder231, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFNMADD132SS", Family: asm.FamilyVecFMA, SubOp: fmaModeNAdd | fmaOrder132 | fmaScalarFlag, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFNMADD213SS", Family: asm.FamilyVecFMA, SubOp: fmaModeNAdd | fmaOrder213 | fmaScalarFlag, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFNMADD231SS", Family: asm.FamilyVecFMA, SubOp: fmaModeNAdd | fmaOrder231 | fmaScalarFlag, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFNMADD132SD", Family: asm.FamilyVecFMA, SubOp: fmaModeNAdd | fmaOrder132 | fmaScalarFlag, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFNMADD213SD", Family: asm.FamilyVecFMA, SubOp: fmaModeNAdd | fmaOrder213 | fmaScalarFlag, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFNMADD231SD", Family: asm.FamilyVecFMA, SubOp: fmaModeNAdd | fmaOrder231 | fmaScalarFlag, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-
-	{Op: "VFNMSUB132PS", Family: asm.FamilyVecFMA, SubOp: fmaModeNSub | fmaOrder132, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFNMSUB213PS", Family: asm.FamilyVecFMA, SubOp: fmaModeNSub | fmaOrder213, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFNMSUB231PS", Family: asm.FamilyVecFMA, SubOp: fmaModeNSub | fmaOrder231, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFNMSUB132PD", Family: asm.FamilyVecFMA, SubOp: fmaModeNSub | fmaOrder132, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFNMSUB213PD", Family: asm.FamilyVecFMA, SubOp: fmaModeNSub | fmaOrder213, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFNMSUB231PD", Family: asm.FamilyVecFMA, SubOp: fmaModeNSub | fmaOrder231, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFNMSUB132SS", Family: asm.FamilyVecFMA, SubOp: fmaModeNSub | fmaOrder132 | fmaScalarFlag, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFNMSUB213SS", Family: asm.FamilyVecFMA, SubOp: fmaModeNSub | fmaOrder213 | fmaScalarFlag, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFNMSUB231SS", Family: asm.FamilyVecFMA, SubOp: fmaModeNSub | fmaOrder231 | fmaScalarFlag, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFNMSUB132SD", Family: asm.FamilyVecFMA, SubOp: fmaModeNSub | fmaOrder132 | fmaScalarFlag, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFNMSUB213SD", Family: asm.FamilyVecFMA, SubOp: fmaModeNSub | fmaOrder213 | fmaScalarFlag, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFNMSUB231SD", Family: asm.FamilyVecFMA, SubOp: fmaModeNSub | fmaOrder231 | fmaScalarFlag, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-
-	{Op: "VFMADDSUB132PS", Family: asm.FamilyVecFMA, SubOp: fmaModeAddSub | fmaOrder132, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMADDSUB213PS", Family: asm.FamilyVecFMA, SubOp: fmaModeAddSub | fmaOrder213, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMADDSUB231PS", Family: asm.FamilyVecFMA, SubOp: fmaModeAddSub | fmaOrder231, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMADDSUB132PD", Family: asm.FamilyVecFMA, SubOp: fmaModeAddSub | fmaOrder132, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMADDSUB213PD", Family: asm.FamilyVecFMA, SubOp: fmaModeAddSub | fmaOrder213, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMADDSUB231PD", Family: asm.FamilyVecFMA, SubOp: fmaModeAddSub | fmaOrder231, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-
-	{Op: "VFMSUBADD132PS", Family: asm.FamilyVecFMA, SubOp: fmaModeSubAdd | fmaOrder132, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMSUBADD213PS", Family: asm.FamilyVecFMA, SubOp: fmaModeSubAdd | fmaOrder213, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMSUBADD231PS", Family: asm.FamilyVecFMA, SubOp: fmaModeSubAdd | fmaOrder231, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMSUBADD132PD", Family: asm.FamilyVecFMA, SubOp: fmaModeSubAdd | fmaOrder132, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMSUBADD213PD", Family: asm.FamilyVecFMA, SubOp: fmaModeSubAdd | fmaOrder213, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "VFMSUBADD231PD", Family: asm.FamilyVecFMA, SubOp: fmaModeSubAdd | fmaOrder231, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-
-	{Op: "V4FMADDPS", Family: asm.FamilyVecFMA, SubOp: fmaModeAdd | fmaOrder4x, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "V4FMADDSS", Family: asm.FamilyVecFMA, SubOp: fmaModeAdd | fmaOrder4x | fmaScalarFlag, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "V4FNMADDPS", Family: asm.FamilyVecFMA, SubOp: fmaModeNAdd | fmaOrder4x, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-	{Op: "V4FNMADDSS", Family: asm.FamilyVecFMA, SubOp: fmaModeNAdd | fmaOrder4x | fmaScalarFlag, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
-
+	func() []asm.OpSpec {
+		modes := []struct {
+			pfx       string
+			mode      uint16
+			hasScalar bool
+		}{
+			{"VFMADD", fmaModeAdd, true}, {"VFMSUB", fmaModeSub, true},
+			{"VFNMADD", fmaModeNAdd, true}, {"VFNMSUB", fmaModeNSub, true},
+			{"VFMADDSUB", fmaModeAddSub, false}, {"VFMSUBADD", fmaModeSubAdd, false},
+		}
+		orders := []struct {
+			s string
+			o uint16
+		}{{"132", fmaOrder132}, {"213", fmaOrder213}, {"231", fmaOrder231}}
+		var out []asm.OpSpec
+		for _, m := range modes {
+			for _, o := range orders {
+				out = append(out,
+					asm.OpSpec{Op: asm.Op(m.pfx + o.s + "PS"), Family: asm.FamilyVecFMA, SubOp: m.mode | o.o, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
+					asm.OpSpec{Op: asm.Op(m.pfx + o.s + "PD"), Family: asm.FamilyVecFMA, SubOp: m.mode | o.o, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
+				)
+				if m.hasScalar {
+					out = append(out,
+						asm.OpSpec{Op: asm.Op(m.pfx + o.s + "SS"), Family: asm.FamilyVecFMA, SubOp: m.mode | o.o | fmaScalarFlag, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
+						asm.OpSpec{Op: asm.Op(m.pfx + o.s + "SD"), Family: asm.FamilyVecFMA, SubOp: m.mode | o.o | fmaScalarFlag, LaneBits: 64, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
+					)
+				}
+			}
+		}
+		return out
+	}(),
 	// Family 2: Packed & Scalar Conversions (70 ops)
-	// SSE legacy packed converts (PL = packed int32 / DQ)
-	{Op: "CVTPD2PL", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, cvtMem128Flag), SrcWidth: 64, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
-	{Op: "CVTTPD2PL", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, cvtMem128Flag), SrcWidth: 64, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
-	{Op: "CVTPD2PS", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindFP, cvtMem128Flag), SrcWidth: 64, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
-	{Op: "CVTPL2PD", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindSInt, cvtKindFP, 0), SrcWidth: 32, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
-	{Op: "CVTPL2PS", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindSInt, cvtKindFP, 0), SrcWidth: 32, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
-	{Op: "CVTPS2PD", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindFP, 0), SrcWidth: 32, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
-	{Op: "CVTPS2PL", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, 0), SrcWidth: 32, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
-	{Op: "CVTTPS2PL", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, 0), SrcWidth: 32, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
-
-	// VEX/EVEX packed int <-> fp converts
-	{Op: "VCVTDQ2PD", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindSInt, cvtKindFP, 0), SrcWidth: 32, Width: 64, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTDQ2PS", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindSInt, cvtKindFP, 0), SrcWidth: 32, Width: 32, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTUDQ2PD", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindUInt, cvtKindFP, 0), SrcWidth: 32, Width: 64, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTUDQ2PS", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindUInt, cvtKindFP, 0), SrcWidth: 32, Width: 32, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTQQ2PD", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindSInt, cvtKindFP, 0), SrcWidth: 64, Width: 64, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTQQ2PS", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindSInt, cvtKindFP, 0), SrcWidth: 64, Width: 32, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTQQ2PSX", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindSInt, cvtKindFP, cvtMem128Flag), SrcWidth: 64, Width: 32, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTQQ2PSY", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindSInt, cvtKindFP, cvtMem256Flag), SrcWidth: 64, Width: 32, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTUQQ2PD", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindUInt, cvtKindFP, 0), SrcWidth: 64, Width: 64, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTUQQ2PS", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindUInt, cvtKindFP, 0), SrcWidth: 64, Width: 32, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTUQQ2PSX", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindUInt, cvtKindFP, cvtMem128Flag), SrcWidth: 64, Width: 32, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTUQQ2PSY", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindUInt, cvtKindFP, cvtMem256Flag), SrcWidth: 64, Width: 32, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-
-	{Op: "VCVTPD2DQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, 0), SrcWidth: 64, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTPD2DQX", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, cvtMem128Flag), SrcWidth: 64, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTPD2DQY", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, cvtMem256Flag), SrcWidth: 64, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTTPD2DQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, 0), SrcWidth: 64, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTTPD2DQX", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, cvtMem128Flag), SrcWidth: 64, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTTPD2DQY", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, cvtMem256Flag), SrcWidth: 64, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-
-	{Op: "VCVTPD2UDQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindUInt, 0), SrcWidth: 64, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTPD2UDQX", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindUInt, cvtMem128Flag), SrcWidth: 64, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTPD2UDQY", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindUInt, cvtMem256Flag), SrcWidth: 64, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTTPD2UDQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindUInt, 0), SrcWidth: 64, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTTPD2UDQX", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindUInt, cvtMem128Flag), SrcWidth: 64, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTTPD2UDQY", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindUInt, cvtMem256Flag), SrcWidth: 64, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-
-	{Op: "VCVTPD2PS", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindFP, 0), SrcWidth: 64, Width: 32, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTPD2PSX", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindFP, cvtMem128Flag), SrcWidth: 64, Width: 32, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTPD2PSY", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindFP, cvtMem256Flag), SrcWidth: 64, Width: 32, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTPS2PD", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindFP, 0), SrcWidth: 32, Width: 64, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-
-	{Op: "VCVTPD2QQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, 0), SrcWidth: 64, Width: 64, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTTPD2QQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, 0), SrcWidth: 64, Width: 64, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTPD2UQQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindUInt, 0), SrcWidth: 64, Width: 64, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTTPD2UQQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindUInt, 0), SrcWidth: 64, Width: 64, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-
-	{Op: "VCVTPS2DQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, 0), SrcWidth: 32, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTTPS2DQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, 0), SrcWidth: 32, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTPS2UDQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindUInt, 0), SrcWidth: 32, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTTPS2UDQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindUInt, 0), SrcWidth: 32, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTPS2QQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, 0), SrcWidth: 32, Width: 64, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTTPS2QQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, 0), SrcWidth: 32, Width: 64, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTPS2UQQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindUInt, 0), SrcWidth: 32, Width: 64, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTTPS2UQQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindUInt, 0), SrcWidth: 32, Width: 64, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-
-	// FP16 (F16C / AVX-512)
-	{Op: "VCVTPH2PS", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP16, cvtKindFP, 0), SrcWidth: 16, Width: 32, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTPS2PH", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindFP16, cvtImmFlag), SrcWidth: 32, Width: 16, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-
-	// Scalar VEX/EVEX converts (FP -> GPR and unsigned GPR -> FP)
-	{Op: "VCVTSD2SI", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindFP, cvtKindSInt, cvtScalarFlag), SrcWidth: 64, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTSD2SIQ", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindFP, cvtKindSInt, cvtScalarFlag), SrcWidth: 64, Width: 64, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
-	{Op: "VCVTSD2USI", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindFP, cvtKindUInt, cvtScalarFlag), SrcWidth: 64, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTSD2USIL", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindFP, cvtKindUInt, cvtScalarFlag), SrcWidth: 64, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTSD2USIQ", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindFP, cvtKindUInt, cvtScalarFlag), SrcWidth: 64, Width: 64, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
-	{Op: "VCVTTSD2SI", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindFP, cvtKindSInt, cvtScalarFlag), SrcWidth: 64, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTTSD2SIQ", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindFP, cvtKindSInt, cvtScalarFlag), SrcWidth: 64, Width: 64, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
-	{Op: "VCVTTSD2USI", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindFP, cvtKindUInt, cvtScalarFlag), SrcWidth: 64, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTTSD2USIL", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindFP, cvtKindUInt, cvtScalarFlag), SrcWidth: 64, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTTSD2USIQ", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindFP, cvtKindUInt, cvtScalarFlag), SrcWidth: 64, Width: 64, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
-	{Op: "VCVTSS2SI", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindFP, cvtKindSInt, cvtScalarFlag), SrcWidth: 32, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTSS2SIQ", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindFP, cvtKindSInt, cvtScalarFlag), SrcWidth: 32, Width: 64, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
-	{Op: "VCVTSS2USI", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindFP, cvtKindUInt, cvtScalarFlag), SrcWidth: 32, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTSS2USIL", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindFP, cvtKindUInt, cvtScalarFlag), SrcWidth: 32, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTSS2USIQ", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindFP, cvtKindUInt, cvtScalarFlag), SrcWidth: 32, Width: 64, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
-	{Op: "VCVTTSS2SI", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindFP, cvtKindSInt, cvtScalarFlag), SrcWidth: 32, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTTSS2SIQ", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindFP, cvtKindSInt, cvtScalarFlag), SrcWidth: 32, Width: 64, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
-	{Op: "VCVTTSS2USI", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindFP, cvtKindUInt, cvtScalarFlag), SrcWidth: 32, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTTSS2USIL", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindFP, cvtKindUInt, cvtScalarFlag), SrcWidth: 32, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTTSS2USIQ", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindFP, cvtKindUInt, cvtScalarFlag), SrcWidth: 32, Width: 64, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
-
-	{Op: "VCVTUSI2SD", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindUInt, cvtKindFP, cvtScalarFlag), SrcWidth: 32, Width: 64, Float: true, ThreeOp: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTUSI2SDL", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindUInt, cvtKindFP, cvtScalarFlag), SrcWidth: 32, Width: 64, Float: true, ThreeOp: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTUSI2SDQ", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindUInt, cvtKindFP, cvtScalarFlag), SrcWidth: 64, Width: 64, Float: true, ThreeOp: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTUSI2SS", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindUInt, cvtKindFP, cvtScalarFlag), SrcWidth: 32, Width: 32, Float: true, ThreeOp: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTUSI2SSL", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindUInt, cvtKindFP, cvtScalarFlag), SrcWidth: 32, Width: 32, Float: true, ThreeOp: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-	{Op: "VCVTUSI2SSQ", Family: asm.FamilyFP, SubOp: cvtSub(cvtKindUInt, cvtKindFP, cvtScalarFlag), SrcWidth: 64, Width: 32, Float: true, ThreeOp: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
-}
+	func() []asm.OpSpec {
+		memSuf := []struct {
+			s string
+			f uint16
+		}{{"", 0}, {"X", cvtMem128Flag}, {"Y", cvtMem256Flag}}
+		type narrowDef struct {
+			op               string
+			sk, dk           uint16
+			sw, dw           uint16
+			isFloat, hasMemS bool
+		}
+		defs := []narrowDef{
+			{"VCVTQQ2PS", cvtKindSInt, cvtKindFP, 64, 32, true, true},
+			{"VCVTUQQ2PS", cvtKindUInt, cvtKindFP, 64, 32, true, true},
+			{"VCVTPD2DQ", cvtKindFP, cvtKindSInt, 64, 32, false, true},
+			{"VCVTTPD2DQ", cvtKindFP, cvtKindSInt, 64, 32, false, true},
+			{"VCVTPD2UDQ", cvtKindFP, cvtKindUInt, 64, 32, false, true},
+			{"VCVTTPD2UDQ", cvtKindFP, cvtKindUInt, 64, 32, false, true},
+			{"VCVTPD2PS", cvtKindFP, cvtKindFP, 64, 32, true, true},
+		}
+		var out []asm.OpSpec
+		for _, d := range defs {
+			for _, ms := range memSuf {
+				out = append(out, asm.OpSpec{
+					Op: asm.Op(d.op + ms.s), Family: asm.FamilyVecUnary, SubOp: cvtSub(d.sk, d.dk, ms.f),
+					SrcWidth: d.sw, Width: d.dw, Float: d.isFloat, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt",
+				})
+			}
+		}
+		// Scalar FP -> GPR (20 ops)
+		for _, pfx := range []string{"VCVT", "VCVTT"} {
+			for _, fp := range []struct {
+				s string
+				w uint16
+			}{{"SD", 64}, {"SS", 32}} {
+				for _, dst := range []struct {
+					s   string
+					dk  uint16
+					w   uint16
+					eff asm.RegEffect
+				}{
+					{"2SI", cvtKindSInt, 32, asm.EffectWriteZeroUpper}, {"2SIQ", cvtKindSInt, 64, asm.EffectWriteOnly},
+					{"2USI", cvtKindUInt, 32, asm.EffectWriteZeroUpper}, {"2USIL", cvtKindUInt, 32, asm.EffectWriteZeroUpper}, {"2USIQ", cvtKindUInt, 64, asm.EffectWriteOnly},
+				} {
+					out = append(out, asm.OpSpec{
+						Op: asm.Op(pfx + fp.s + dst.s), Family: asm.FamilyFP, SubOp: cvtSub(cvtKindFP, dst.dk, cvtScalarFlag),
+						SrcWidth: fp.w, Width: dst.w, Effect: dst.eff, LLVMOp: "cvt",
+					})
+				}
+			}
+		}
+		// Scalar USI -> FP (6 ops)
+		for _, fp := range []struct {
+			s string
+			w uint16
+		}{{"SD", 64}, {"SS", 32}} {
+			for _, sw := range []struct {
+				s string
+				w uint16
+			}{{"", 32}, {"L", 32}, {"Q", 64}} {
+				out = append(out, asm.OpSpec{
+					Op: asm.Op("VCVTUSI2" + fp.s + sw.s), Family: asm.FamilyFP, SubOp: cvtSub(cvtKindUInt, cvtKindFP, cvtScalarFlag),
+					SrcWidth: sw.w, Width: fp.w, Float: true, ThreeOp: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt",
+				})
+			}
+		}
+		return out
+	}(),
+	[]asm.OpSpec{
+		{Op: "V4FMADDPS", Family: asm.FamilyVecFMA, SubOp: fmaModeAdd | fmaOrder4x, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
+		{Op: "V4FMADDSS", Family: asm.FamilyVecFMA, SubOp: fmaModeAdd | fmaOrder4x | fmaScalarFlag, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
+		{Op: "V4FNMADDPS", Family: asm.FamilyVecFMA, SubOp: fmaModeNAdd | fmaOrder4x, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
+		{Op: "V4FNMADDSS", Family: asm.FamilyVecFMA, SubOp: fmaModeNAdd | fmaOrder4x | fmaScalarFlag, LaneBits: 32, Float: true, ThreeOp: true, Effect: asm.EffectReadWrite},
+		{Op: "CVTPD2PL", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, cvtMem128Flag), SrcWidth: 64, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
+		{Op: "CVTTPD2PL", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, cvtMem128Flag), SrcWidth: 64, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
+		{Op: "CVTPD2PS", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindFP, cvtMem128Flag), SrcWidth: 64, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
+		{Op: "CVTPL2PD", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindSInt, cvtKindFP, 0), SrcWidth: 32, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
+		{Op: "CVTPL2PS", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindSInt, cvtKindFP, 0), SrcWidth: 32, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
+		{Op: "CVTPS2PD", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindFP, 0), SrcWidth: 32, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
+		{Op: "CVTPS2PL", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, 0), SrcWidth: 32, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
+		{Op: "CVTTPS2PL", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, 0), SrcWidth: 32, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "cvt"},
+		{Op: "VCVTDQ2PD", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindSInt, cvtKindFP, 0), SrcWidth: 32, Width: 64, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
+		{Op: "VCVTDQ2PS", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindSInt, cvtKindFP, 0), SrcWidth: 32, Width: 32, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
+		{Op: "VCVTUDQ2PD", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindUInt, cvtKindFP, 0), SrcWidth: 32, Width: 64, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
+		{Op: "VCVTUDQ2PS", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindUInt, cvtKindFP, 0), SrcWidth: 32, Width: 32, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
+		{Op: "VCVTQQ2PD", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindSInt, cvtKindFP, 0), SrcWidth: 64, Width: 64, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
+		{Op: "VCVTUQQ2PD", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindUInt, cvtKindFP, 0), SrcWidth: 64, Width: 64, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
+		{Op: "VCVTPS2PD", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindFP, 0), SrcWidth: 32, Width: 64, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
+		{Op: "VCVTPD2QQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, 0), SrcWidth: 64, Width: 64, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
+		{Op: "VCVTTPD2QQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, 0), SrcWidth: 64, Width: 64, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
+		{Op: "VCVTPD2UQQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindUInt, 0), SrcWidth: 64, Width: 64, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
+		{Op: "VCVTTPD2UQQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindUInt, 0), SrcWidth: 64, Width: 64, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
+		{Op: "VCVTPS2DQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, 0), SrcWidth: 32, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
+		{Op: "VCVTTPS2DQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, 0), SrcWidth: 32, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
+		{Op: "VCVTPS2UDQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindUInt, 0), SrcWidth: 32, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
+		{Op: "VCVTTPS2UDQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindUInt, 0), SrcWidth: 32, Width: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
+		{Op: "VCVTPS2QQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, 0), SrcWidth: 32, Width: 64, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
+		{Op: "VCVTTPS2QQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindSInt, 0), SrcWidth: 32, Width: 64, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
+		{Op: "VCVTPS2UQQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindUInt, 0), SrcWidth: 32, Width: 64, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
+		{Op: "VCVTTPS2UQQ", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindUInt, 0), SrcWidth: 32, Width: 64, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
+		{Op: "VCVTPH2PS", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP16, cvtKindFP, 0), SrcWidth: 16, Width: 32, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
+		{Op: "VCVTPS2PH", Family: asm.FamilyVecUnary, SubOp: cvtSub(cvtKindFP, cvtKindFP16, cvtImmFlag), SrcWidth: 32, Width: 16, Float: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "cvt"},
+	},
+)
 
 var x86M2FMACVTTable = asm.NewOpTable(x86M2FMACVTSpecs)
 
 func (c *amd64Ctx) lowerM2FMACVT(op asm.Op, ins asm.Instr) (ok bool, terminated bool, err error) {
 	rawOp := strings.ToUpper(string(ins.Op))
-	zeroMask := strings.Contains(rawOp, ".Z")
-	bcst := strings.Contains(rawOp, ".BCST")
-	baseOp := op
+	zeroMask, bcst, baseOp := strings.Contains(rawOp, ".Z"), strings.Contains(rawOp, ".BCST"), op
 	if dot := strings.IndexByte(string(baseOp), '.'); dot >= 0 {
 		baseOp = asm.Op(string(baseOp)[:dot])
 	}
@@ -236,23 +204,17 @@ func x86Expand4RegGroup(op asm.Operand) []asm.Reg {
 		return op.RegList
 	}
 	if op.Kind == asm.OpReg {
-		s := strings.ToUpper(string(op.Reg))
-		if len(s) >= 2 && (s[0] == 'Z' || s[0] == 'Y' || s[0] == 'X') {
-			if idx, ok := amd64ParseZReg(op.Reg); ok {
-				return []asm.Reg{
-					asm.Reg(fmt.Sprintf("Z%d", idx)),
-					asm.Reg(fmt.Sprintf("Z%d", (idx+1)&31)),
-					asm.Reg(fmt.Sprintf("Z%d", (idx+2)&31)),
-					asm.Reg(fmt.Sprintf("Z%d", (idx+3)&31)),
-				}
-			}
-			if idx, ok := amd64ParseXReg(op.Reg); ok {
-				return []asm.Reg{
-					asm.Reg(fmt.Sprintf("X%d", idx)),
-					asm.Reg(fmt.Sprintf("X%d", (idx+1)&31)),
-					asm.Reg(fmt.Sprintf("X%d", (idx+2)&31)),
-					asm.Reg(fmt.Sprintf("X%d", (idx+3)&31)),
-				}
+		var pfx string
+		var idx int
+		if i, ok := amd64ParseZReg(op.Reg); ok {
+			pfx, idx = "Z", i
+		} else if i, ok := amd64ParseXReg(op.Reg); ok {
+			pfx, idx = "X", i
+		}
+		if pfx != "" {
+			return []asm.Reg{
+				asm.Reg(fmt.Sprintf("%s%d", pfx, idx)), asm.Reg(fmt.Sprintf("%s%d", pfx, (idx+1)&31)),
+				asm.Reg(fmt.Sprintf("%s%d", pfx, (idx+2)&31)), asm.Reg(fmt.Sprintf("%s%d", pfx, (idx+3)&31)),
 			}
 		}
 	}
@@ -264,29 +226,17 @@ func (c *amd64Ctx) lowerX86FMA(spec asm.OpSpec, zeroMask, bcst bool, ins asm.Ins
 	if len(args) != 3 || args[2].Kind != asm.OpReg {
 		return fmt.Errorf("amd64 %s expects src3, src2, [K,] dst: %q", spec.Op, ins.Raw)
 	}
-	mode := spec.SubOp & 0xf
-	order := spec.SubOp & 0xf0
-	isScalar := (spec.SubOp & fmaScalarFlag) != 0
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	mode, order, isScalar := spec.SubOp&0xf, spec.SubOp&0xf0, (spec.SubOp&fmaScalarFlag) != 0
 
-	// 4FMA: V4FMADDPS/SS, V4FNMADDPS/SS mem128, [Z0-Z3]/[X0-X3] or Z0/X0, [K,] dst
 	if order == fmaOrder4x {
 		regList := x86Expand4RegGroup(args[1])
 		if len(regList) == 0 {
 			return fmt.Errorf("amd64 %s expects mem, [reg-list], [K,] dst: %q", spec.Op, ins.Raw)
 		}
-		var memPtr, memPtrTy string
-		var err error
-		switch args[0].Kind {
-		case asm.OpMem:
-			memPtr, memPtrTy, err = c.ptrFromMem(args[0].Mem)
-		case asm.OpSym:
-			memPtr, err = c.ptrFromSB(args[0].Sym)
-			memPtrTy = "ptr"
-		default:
-			return fmt.Errorf("amd64 %s expects memory first operand: %q", spec.Op, ins.Raw)
-		}
+		memPtr, memPtrTy, err := c.resolveMemPtr(args[0])
 		if err != nil {
-			return err
+			return fmt.Errorf("amd64 %s expects memory first operand: %q", spec.Op, ins.Raw)
 		}
 		var ld4 string
 		if hasMask {
@@ -298,14 +248,10 @@ func (c *amd64Ctx) lowerX86FMA(spec asm.OpSpec, zeroMask, bcst bool, ins asm.Ins
 			if err != nil {
 				return err
 			}
-			m4, ldi, bc := c.newTmp(), c.newTmp(), c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = shufflevector <1 x i1> %s, <1 x i1> poison, <4 x i32> zeroinitializer\n", m4, m1)
-			fmt.Fprintf(c.b, "  %%%s = call <4 x i32> @llvm.masked.load.v4i32.p0(%s %s, i32 1, <4 x i1> %%%s, <4 x i32> zeroinitializer)\n", ldi, memPtrTy, memPtr, m4)
-			fmt.Fprintf(c.b, "  %%%s = bitcast <4 x i32> %%%s to <4 x float>\n", bc, ldi)
-			ld4 = bc
+			m4 := em.Shuffle("<1 x i1>", m1, "poison", "<4 x i32>", "zeroinitializer")
+			ld4 = em.Bitcast("<4 x i32>", em.Call("<4 x i32>", "@llvm.masked.load.v4i32.p0", fmt.Sprintf("%s %s, i32 1, <4 x i1> %s, <4 x i32> zeroinitializer", memPtrTy, memPtr, m4)), "<4 x float>")
 		} else {
-			ld4 = c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = load <4 x float>, %s %s, align 1\n", ld4, memPtrTy, memPtr)
+			ld4 = em.LoadAddrAlign("<4 x float>", memPtrTy, memPtr, 1)
 		}
 		if isScalar {
 			acc, err := c.loadXLowF32(args[2].Reg)
@@ -321,21 +267,11 @@ func (c *amd64Ctx) lowerX86FMA(spec asm.OpSpec, zeroMask, bcst bool, ins asm.Ins
 				if err != nil {
 					return err
 				}
-				mv := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = extractelement <4 x float> %%%s, i32 %d\n", mv, ld4, i)
-				aVal := rv
-				if mode == fmaModeNAdd {
-					neg := c.newTmp()
-					fmt.Fprintf(c.b, "  %%%s = fneg float %s\n", neg, rv)
-					aVal = "%" + neg
-				}
-				nxt := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = call float @llvm.fma.f32(float %s, float %%%s, float %s)\n", nxt, aVal, mv, acc)
-				acc = "%" + nxt
+				mv := em.ExtractElem("<4 x float>", ld4, "i32", fmt.Sprintf("%d", i))
+				acc = c.emitX86FMAOp(mode, 1, "float", "@llvm.fma.f32", rv, mv, acc)
 			}
 			if hasMask {
-				acc, err = c.x86ApplyScalarMask(kreg, zeroMask, "float", acc, oldAcc)
-				if err != nil {
+				if acc, err = c.x86ApplyScalarMask(kreg, zeroMask, "float", acc, oldAcc); err != nil {
 					return err
 				}
 			}
@@ -346,16 +282,12 @@ func (c *amd64Ctx) lowerX86FMA(spec asm.OpSpec, zeroMask, bcst bool, ins asm.Ins
 			return fmt.Errorf("amd64 %s dst must be vector reg: %q", spec.Op, ins.Raw)
 		}
 		lanes := vi.totalBits / 32
-		vecTy := fmt.Sprintf("<%d x float>", lanes)
-		intr := fmt.Sprintf("@llvm.fma.v%df32", lanes)
+		vecTy, intr := fmt.Sprintf("<%d x float>", lanes), fmt.Sprintf("@llvm.fma.v%df32", lanes)
 		oldBytes, err := vi.loadReg(args[2].Reg)
 		if err != nil {
 			return err
 		}
-		accBC := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast %s %s to %s\n", accBC, vi.byteVecTy, oldBytes, vecTy)
-		acc := "%" + accBC
-		oldF := acc
+		acc := c.x86CastVec(oldBytes, vi.byteVecTy, vecTy)
 		for i, r := range regList {
 			if i >= 4 {
 				break
@@ -368,50 +300,19 @@ func (c *amd64Ctx) lowerX86FMA(spec asm.OpSpec, zeroMask, bcst bool, ins asm.Ins
 			if err != nil {
 				return err
 			}
-			rf := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = bitcast %s %s to %s\n", rf, vi.byteVecTy, rb, vecTy)
-			sc, splat0, splat := c.newTmp(), c.newTmp(), c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = extractelement <4 x float> %%%s, i32 %d\n", sc, ld4, i)
-			fmt.Fprintf(c.b, "  %%%s = insertelement %s undef, float %%%s, i32 0\n", splat0, vecTy, sc)
-			fmt.Fprintf(c.b, "  %%%s = shufflevector %s %%%s, %s poison, <%d x i32> zeroinitializer\n", splat, vecTy, splat0, vecTy, lanes)
-			aVal := "%" + rf
-			if mode == fmaModeNAdd {
-				neg := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = fneg %s %s\n", neg, vecTy, aVal)
-				aVal = "%" + neg
-			}
-			nxt := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = call %s %s(%s %s, %s %%%s, %s %s)\n", nxt, vecTy, intr, vecTy, aVal, vecTy, splat, vecTy, acc)
-			acc = "%" + nxt
+			splat := em.Splat(vecTy, "float", em.ExtractElem("<4 x float>", ld4, "i32", fmt.Sprintf("%d", i)), lanes)
+			acc = c.emitX86FMAOp(mode, lanes, vecTy, intr, c.x86CastVec(rb, vi.byteVecTy, vecTy), splat, acc)
 		}
-		if hasMask {
-			acc, err = c.x86ApplyMask(kreg, zeroMask, lanes, vecTy, acc, oldF)
-			if err != nil {
-				return err
-			}
-		}
-		out := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast %s %s to %s\n", out, vecTy, acc, vi.byteVecTy)
-		return vi.storeVec(args[2].Reg, "%"+out)
+		return c.x86FinishMaskedVec(vi, args[2].Reg, kreg, hasMask, zeroMask, lanes, vecTy, acc)
 	}
 
-	// Scalar FMA3 (*SS / *SD)
 	if isScalar {
 		if !isAMD64XReg(args[2].Reg) {
 			return fmt.Errorf("amd64 %s expects X dst: %q", spec.Op, ins.Raw)
 		}
-		isF32 := spec.LaneBits == 32
-		fpTy, intr := "double", "@llvm.fma.f64"
-		if isF32 {
-			fpTy, intr = "float", "@llvm.fma.f32"
-		}
-		scalarBits := 64
-		loadS := c.loadXLowF64
-		storeS := c.storeXLowF64
-		if isF32 {
-			scalarBits = 32
-			loadS = c.loadXLowF32
-			storeS = c.storeXLowF32
+		scalarBits, fpTy, intr, loadS, storeS := 64, "double", "@llvm.fma.f64", c.loadXLowF64, c.storeXLowF64
+		if spec.LaneBits == 32 {
+			scalarBits, fpTy, intr, loadS, storeS = 32, "float", "@llvm.fma.f32", c.loadXLowF32, c.storeXLowF32
 		}
 		op3, err := c.x86EvalScalarFPMasked(args[0], scalarBits, kreg, hasMask)
 		if err != nil {
@@ -428,30 +329,23 @@ func (c *amd64Ctx) lowerX86FMA(spec asm.OpSpec, zeroMask, bcst bool, ins asm.Ins
 		a, b, cv := x86FMASelectOperands(order, op1, op2, op3)
 		res := c.emitX86FMAOp(mode, 1, fpTy, intr, a, b, cv)
 		if hasMask {
-			res, err = c.x86ApplyScalarMask(kreg, zeroMask, fpTy, res, op1)
-			if err != nil {
+			if res, err = c.x86ApplyScalarMask(kreg, zeroMask, fpTy, res, op1); err != nil {
 				return err
 			}
 		}
 		return storeS(args[2].Reg, res)
 	}
 
-	// Packed FMA3 (*PS / *PD) across X/Y/Z
 	vi, ok := c.x86VecInfoForReg(args[2].Reg)
 	if !ok {
 		return fmt.Errorf("amd64 %s dst must be vector reg: %q", spec.Op, ins.Raw)
 	}
 	laneBits := int(spec.LaneBits)
-	lanes := vi.totalBits / laneBits
-	elemTy := "double"
-	intrSuf := "f64"
+	lanes, elemTy, intrSuf := vi.totalBits/laneBits, "double", "f64"
 	if laneBits == 32 {
-		elemTy = "float"
-		intrSuf = "f32"
+		elemTy, intrSuf = "float", "f32"
 	}
-	vecTy := fmt.Sprintf("<%d x %s>", lanes, elemTy)
-	intr := fmt.Sprintf("@llvm.fma.v%d%s", lanes, intrSuf)
-
+	vecTy, intr := fmt.Sprintf("<%d x %s>", lanes, elemTy), fmt.Sprintf("@llvm.fma.v%d%s", lanes, intrSuf)
 	raw3, err := c.x86LoadVecMasked(vi, args[0], bcst, laneBits, kreg, hasMask)
 	if err != nil {
 		return err
@@ -464,21 +358,8 @@ func (c *amd64Ctx) lowerX86FMA(spec asm.OpSpec, zeroMask, bcst bool, ins asm.Ins
 	if err != nil {
 		return err
 	}
-	b1, b2, b3 := c.newTmp(), c.newTmp(), c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = bitcast %s %s to %s\n", b1, vi.byteVecTy, raw1, vecTy)
-	fmt.Fprintf(c.b, "  %%%s = bitcast %s %s to %s\n", b2, vi.byteVecTy, raw2, vecTy)
-	fmt.Fprintf(c.b, "  %%%s = bitcast %s %s to %s\n", b3, vi.byteVecTy, raw3, vecTy)
-	a, b, cv := x86FMASelectOperands(order, "%"+b1, "%"+b2, "%"+b3)
-	res := c.emitX86FMAOp(mode, lanes, vecTy, intr, a, b, cv)
-	if hasMask {
-		res, err = c.x86ApplyMask(kreg, zeroMask, lanes, vecTy, res, "%"+b1)
-		if err != nil {
-			return err
-		}
-	}
-	out := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = bitcast %s %s to %s\n", out, vecTy, res, vi.byteVecTy)
-	return vi.storeVec(args[2].Reg, "%"+out)
+	a, b, cv := x86FMASelectOperands(order, c.x86CastVec(raw1, vi.byteVecTy, vecTy), c.x86CastVec(raw2, vi.byteVecTy, vecTy), c.x86CastVec(raw3, vi.byteVecTy, vecTy))
+	return c.x86FinishMaskedVec(vi, args[2].Reg, kreg, hasMask, zeroMask, lanes, vecTy, c.emitX86FMAOp(mode, lanes, vecTy, intr, a, b, cv))
 }
 
 func x86FMASelectOperands(order uint16, op1, op2, op3 string) (a, b, c string) {
@@ -487,54 +368,42 @@ func x86FMASelectOperands(order uint16, op1, op2, op3 string) (a, b, c string) {
 		return op1, op3, op2
 	case fmaOrder213:
 		return op2, op1, op3
-	default: // 231
+	default:
 		return op2, op3, op1
 	}
 }
 
 func (c *amd64Ctx) emitX86FMAOp(mode uint16, lanes int, ty, intr, a, b, cv string) string {
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	fneg := func(v string) string {
+		t := c.newTmp()
+		fmt.Fprintf(c.b, "  %%%s = fneg %s %s\n", t, ty, v)
+		return "%" + t
+	}
+	fma := func(x, y, z string) string {
+		return em.Call(ty, intr, fmt.Sprintf("%s %s, %s %s, %s %s", ty, x, ty, y, ty, z))
+	}
 	switch mode {
 	case fmaModeAdd:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call %s %s(%s %s, %s %s, %s %s)\n", t, ty, intr, ty, a, ty, b, ty, cv)
-		return "%" + t
+		return fma(a, b, cv)
 	case fmaModeSub:
-		nc, t := c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = fneg %s %s\n", nc, ty, cv)
-		fmt.Fprintf(c.b, "  %%%s = call %s %s(%s %s, %s %s, %s %%%s)\n", t, ty, intr, ty, a, ty, b, ty, nc)
-		return "%" + t
+		return fma(a, b, fneg(cv))
 	case fmaModeNAdd:
-		na, t := c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = fneg %s %s\n", na, ty, a)
-		fmt.Fprintf(c.b, "  %%%s = call %s %s(%s %%%s, %s %s, %s %s)\n", t, ty, intr, ty, na, ty, b, ty, cv)
-		return "%" + t
+		return fma(fneg(a), b, cv)
 	case fmaModeNSub:
-		na, nc, t := c.newTmp(), c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = fneg %s %s\n", na, ty, a)
-		fmt.Fprintf(c.b, "  %%%s = fneg %s %s\n", nc, ty, cv)
-		fmt.Fprintf(c.b, "  %%%s = call %s %s(%s %%%s, %s %s, %s %%%s)\n", t, ty, intr, ty, na, ty, b, ty, nc)
-		return "%" + t
+		return fma(fneg(a), b, fneg(cv))
 	default:
-		// FMADDSUB (odd add, even sub) / FMSUBADD (odd sub, even add)
-		addv, nc, subv, sel := c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call %s %s(%s %s, %s %s, %s %s)\n", addv, ty, intr, ty, a, ty, b, ty, cv)
-		fmt.Fprintf(c.b, "  %%%s = fneg %s %s\n", nc, ty, cv)
-		fmt.Fprintf(c.b, "  %%%s = call %s %s(%s %s, %s %s, %s %%%s)\n", subv, ty, intr, ty, a, ty, b, ty, nc)
+		addv, subv := fma(a, b, cv), fma(a, b, fneg(cv))
 		maskBits := make([]string, lanes)
 		for i := 0; i < lanes; i++ {
-			pickAdd := (i%2 == 1)
-			if mode == fmaModeSubAdd {
-				pickAdd = !pickAdd
-			}
+			pickAdd := (i%2 == 1) != (mode == fmaModeSubAdd)
 			if pickAdd {
 				maskBits[i] = "i1 true"
 			} else {
 				maskBits[i] = "i1 false"
 			}
 		}
-		fmt.Fprintf(c.b, "  %%%s = select <%d x i1> <%s>, %s %%%s, %s %%%s\n",
-			sel, lanes, strings.Join(maskBits, ", "), ty, addv, ty, subv)
-		return "%" + sel
+		return em.SelectVec(fmt.Sprintf("<%d x i1>", lanes), "<"+strings.Join(maskBits, ", ")+">", ty, addv, subv)
 	}
 }
 
@@ -543,14 +412,12 @@ func (c *amd64Ctx) x86ApplyScalarMask(kreg asm.Reg, zeroMask bool, fpTy, resVal,
 	if err != nil {
 		return "", err
 	}
-	bit, sel := c.newTmp(), c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i1\n", bit, kv)
 	fb := oldVal
 	if zeroMask {
 		fb = "0.0"
 	}
-	fmt.Fprintf(c.b, "  %%%s = select i1 %%%s, %s %s, %s %s\n", sel, bit, fpTy, resVal, fpTy, fb)
-	return "%" + sel, nil
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	return em.Select(em.Trunc("i64", kv, "i1"), fpTy, resVal, fb), nil
 }
 
 func x86CVTElemType(kind uint16, bits int) string {
@@ -568,19 +435,21 @@ func x86CVTElemType(kind uint16, bits int) string {
 }
 
 func x86CVTLLVMOp(srcKind uint16, srcBits int, dstKind uint16, dstBits int) string {
+	srcFP := srcKind == cvtKindFP || srcKind == cvtKindFP16
+	dstFP := dstKind == cvtKindFP || dstKind == cvtKindFP16
 	switch {
-	case (srcKind == cvtKindFP || srcKind == cvtKindFP16) && (dstKind == cvtKindFP || dstKind == cvtKindFP16):
+	case srcFP && dstFP:
 		if dstBits > srcBits {
 			return "fpext"
 		}
 		return "fptrunc"
-	case (srcKind == cvtKindFP || srcKind == cvtKindFP16) && dstKind == cvtKindSInt:
+	case srcFP && dstKind == cvtKindSInt:
 		return "fptosi"
-	case (srcKind == cvtKindFP || srcKind == cvtKindFP16) && dstKind == cvtKindUInt:
+	case srcFP && dstKind == cvtKindUInt:
 		return "fptoui"
-	case srcKind == cvtKindSInt && (dstKind == cvtKindFP || dstKind == cvtKindFP16):
+	case srcKind == cvtKindSInt && dstFP:
 		return "sitofp"
-	case srcKind == cvtKindUInt && (dstKind == cvtKindFP || dstKind == cvtKindFP16):
+	case srcKind == cvtKindUInt && dstFP:
 		return "uitofp"
 	default:
 		return "bitcast"
@@ -588,20 +457,14 @@ func x86CVTLLVMOp(srcKind uint16, srcBits int, dstKind uint16, dstBits int) stri
 }
 
 func (c *amd64Ctx) lowerX86CVT(spec asm.OpSpec, zeroMask, bcst bool, ins asm.Instr) error {
-	srcKind := spec.SubOp & 0xf
-	dstKind := (spec.SubOp >> 4) & 0xf
-	isScalar := (spec.SubOp & cvtScalarFlag) != 0
-	hasImm := (spec.SubOp & cvtImmFlag) != 0
-	srcBits := int(spec.SrcWidth)
-	dstBits := int(spec.Width)
-	srcElemTy := x86CVTElemType(srcKind, srcBits)
-	dstElemTy := x86CVTElemType(dstKind, dstBits)
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	srcKind, dstKind := spec.SubOp&0xf, (spec.SubOp>>4)&0xf
+	srcBits, dstBits := int(spec.SrcWidth), int(spec.Width)
+	srcElemTy, dstElemTy := x86CVTElemType(srcKind, srcBits), x86CVTElemType(dstKind, dstBits)
 	cvtOp := x86CVTLLVMOp(srcKind, srcBits, dstKind, dstBits)
 
-	// Scalar conversions (VCVT*SS/SD <-> GPR)
-	if isScalar {
+	if (spec.SubOp & cvtScalarFlag) != 0 {
 		if spec.ThreeOp {
-			// VCVTUSI2{SS,SD}{L,Q} intSrc, Xsrc2, Xdst
 			if len(ins.Args) != 3 || ins.Args[2].Kind != asm.OpReg || !isAMD64XReg(ins.Args[2].Reg) {
 				return fmt.Errorf("amd64 %s expects srcInt, Xsrc2, Xdst: %q", spec.Op, ins.Raw)
 			}
@@ -610,7 +473,6 @@ func (c *amd64Ctx) lowerX86CVT(spec asm.OpSpec, zeroMask, bcst bool, ins asm.Ins
 			if err != nil {
 				return err
 			}
-			// Copy upper lanes from Xsrc2 into Xdst before inserting lane 0.
 			x2, err := c.loadXVecOperand(ins.Args[1])
 			if err != nil {
 				return err
@@ -618,14 +480,12 @@ func (c *amd64Ctx) lowerX86CVT(spec asm.OpSpec, zeroMask, bcst bool, ins asm.Ins
 			if err := c.storeX(ins.Args[2].Reg, x2); err != nil {
 				return err
 			}
-			fv := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = %s %s %s to %s\n", fv, cvtOp, intTy, iv, dstElemTy)
+			fv := em.Cast(cvtOp, string(intTy), iv, dstElemTy)
 			if dstBits == 32 {
-				return c.storeXLowF32(ins.Args[2].Reg, "%"+fv)
+				return c.storeXLowF32(ins.Args[2].Reg, fv)
 			}
-			return c.storeXLowF64(ins.Args[2].Reg, "%"+fv)
+			return c.storeXLowF64(ins.Args[2].Reg, fv)
 		}
-		// 2-op: VCVT[T]{SS,SD}2[U]SI[L,Q] srcFP, dstGPR
 		if len(ins.Args) != 2 || ins.Args[1].Kind != asm.OpReg {
 			return fmt.Errorf("amd64 %s expects srcFP, dstReg: %q", spec.Op, ins.Raw)
 		}
@@ -639,17 +499,15 @@ func (c *amd64Ctx) lowerX86CVT(spec asm.OpSpec, zeroMask, bcst bool, ins asm.Ins
 		if err != nil {
 			return err
 		}
-		iv := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = %s %s %s to %s\n", iv, cvtOp, srcElemTy, fv, dstElemTy)
+		iv := em.Cast(cvtOp, srcElemTy, fv, dstElemTy)
 		if dstBits == 32 {
-			return c.storeRegSized(ins.Args[1].Reg, asm.I32, "%"+iv)
+			return c.storeRegSized(ins.Args[1].Reg, asm.I32, iv)
 		}
-		return c.storeReg(ins.Args[1].Reg, "%"+iv)
+		return c.storeReg(ins.Args[1].Reg, iv)
 	}
 
-	// Packed conversions (same-width, widening 1:2, narrowing 2:1, FP16)
 	args, kreg, hasMask := x86StripEVEXMask(ins.Args)
-	if hasImm {
+	if (spec.SubOp & cvtImmFlag) != 0 {
 		if len(args) != 3 || args[0].Kind != asm.OpImm {
 			return fmt.Errorf("amd64 %s expects $imm, src, [K,] dst: %q", spec.Op, ins.Raw)
 		}
@@ -659,136 +517,63 @@ func (c *amd64Ctx) lowerX86CVT(spec asm.OpSpec, zeroMask, bcst bool, ins asm.Ins
 	}
 	srcOp, dstOp := args[0], args[1]
 
-	// Determine lane count and destination vector info (if dst is a vector reg).
 	var dstVI x86VecInfo
 	dstIsReg := dstOp.Kind == asm.OpReg
 	if dstIsReg {
 		var ok bool
-		dstVI, ok = c.x86VecInfoForReg(dstOp.Reg)
-		if !ok {
+		if dstVI, ok = c.x86VecInfoForReg(dstOp.Reg); !ok {
 			return fmt.Errorf("amd64 %s dst must be vector reg: %q", spec.Op, ins.Raw)
 		}
 	}
 
 	var lanes int
-	switch {
-	case dstBits > srcBits:
-		// Widening (e.g. VCVTDQ2PD, VCVTPS2PD, VCVTPH2PS, VCVTPS2QQ): dst is full vector
+	if dstBits >= srcBits {
 		if !dstIsReg {
 			return fmt.Errorf("amd64 %s requires vector register dst: %q", spec.Op, ins.Raw)
 		}
 		lanes = dstVI.totalBits / dstBits
-	case dstBits == srcBits:
-		// Same width (e.g. VCVTDQ2PS, VCVTPS2DQ, VCVTPD2QQ)
-		if !dstIsReg {
-			return fmt.Errorf("amd64 %s requires vector register dst: %q", spec.Op, ins.Raw)
+	} else if srcOp.Kind == asm.OpReg {
+		svi, ok := c.x86VecInfoForReg(srcOp.Reg)
+		if !ok {
+			return fmt.Errorf("amd64 %s invalid src reg %s: %q", spec.Op, srcOp.Reg, ins.Raw)
 		}
+		lanes = svi.totalBits / srcBits
+	} else if (spec.SubOp & cvtMem128Flag) != 0 {
+		lanes = 128 / srcBits
+	} else if (spec.SubOp & cvtMem256Flag) != 0 {
+		lanes = 256 / srcBits
+	} else if dstIsReg {
 		lanes = dstVI.totalBits / dstBits
-	default:
-		// Narrowing (e.g. VCVTPD2DQ, VCVTPD2PS, VCVTQQ2PS, VCVTPS2PH):
-		// Infer lane count from src reg, or explicit X/Y suffix, or dst reg width.
-		if srcOp.Kind == asm.OpReg {
-			svi, ok := c.x86VecInfoForReg(srcOp.Reg)
-			if !ok {
-				return fmt.Errorf("amd64 %s invalid src reg %s: %q", spec.Op, srcOp.Reg, ins.Raw)
-			}
-			lanes = svi.totalBits / srcBits
-		} else if (spec.SubOp & cvtMem128Flag) != 0 {
-			lanes = 128 / srcBits
-		} else if (spec.SubOp & cvtMem256Flag) != 0 {
-			lanes = 256 / srcBits
-		} else if dstIsReg {
-			// When src is memory without X/Y suffix (e.g. VCVTPD2DQ (BX), Y2 -> ZMM mem -> 8 lanes;
-			// VCVTPD2DQ (BX), X2 -> XMM/YMM mem -> 4 lanes if dst is 128b).
-			lanes = dstVI.totalBits / dstBits
-		} else {
-			lanes = 128 / srcBits
-		}
+	} else {
+		lanes = 128 / srcBits
 	}
 
-	srcVecTy := fmt.Sprintf("<%d x %s>", lanes, srcElemTy)
-	dstVecTy := fmt.Sprintf("<%d x %s>", lanes, dstElemTy)
-
-	// Load `lanes` elements of `srcElemTy` from srcOp (supporting reg, partial reg, mem, .BCST, sym, and masked fault suppression).
+	srcVecTy, dstVecTy := fmt.Sprintf("<%d x %s>", lanes, srcElemTy), fmt.Sprintf("<%d x %s>", lanes, dstElemTy)
 	srcVal, err := c.x86LoadTypedLanesMasked(srcOp, lanes, srcBits, srcElemTy, bcst, kreg, hasMask)
 	if err != nil {
 		return err
 	}
+	res := em.Cast(cvtOp, srcVecTy, srcVal, dstVecTy)
 
-	// Emit conversion.
-	conv := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = %s %s %s to %s\n", conv, cvtOp, srcVecTy, srcVal, dstVecTy)
-	res := "%" + conv
-
-	// Store to memory (only VCVTPS2PH supports memory dst).
 	if !dstIsReg {
-		var p, pty string
-		switch dstOp.Kind {
-		case asm.OpMem:
-			p, pty, err = c.ptrFromMem(dstOp.Mem)
-		case asm.OpSym:
-			p, err = c.ptrFromSB(dstOp.Sym)
-			pty = "ptr"
-		default:
-			return fmt.Errorf("amd64 %s unsupported dst %s: %q", spec.Op, dstOp.String(), ins.Raw)
-		}
+		p, pty, err := c.resolveMemPtr(dstOp)
 		if err != nil {
-			return err
+			return fmt.Errorf("amd64 %s unsupported dst %s: %q", spec.Op, dstOp.String(), ins.Raw)
 		}
 		if hasMask {
 			mvec, err := c.x86KToI1Vec(kreg, lanes)
 			if err != nil {
 				return err
 			}
-			mangle := x86LLVMVecMangle(lanes, dstKind, dstBits)
-			fmt.Fprintf(c.b, "  call void @llvm.masked.store.%s.p0(%s %s, %s %s, i32 1, <%d x i1> %s)\n",
-				mangle, dstVecTy, res, pty, p, lanes, mvec)
+			fmt.Fprintf(c.b, "  call void @llvm.masked.store.%s.p0(%s %s, %s %s, i32 1, <%d x i1> %s)\n", x86LLVMVecMangle(lanes, dstKind, dstBits), dstVecTy, res, pty, p, lanes, mvec)
 			return nil
 		}
 		fmt.Fprintf(c.b, "  store %s %s, %s %s, align 1\n", dstVecTy, res, pty, p)
 		return nil
 	}
 
-	// Store to vector register dstVI (possibly narrower than dstVI.totalBits, zero-extended in upper lanes).
 	dstFullLanes := dstVI.totalBits / dstBits
-	dstFullTy := fmt.Sprintf("<%d x %s>", dstFullLanes, dstElemTy)
-	if hasMask {
-		oldBytes, err := dstVI.loadReg(dstOp.Reg)
-		if err != nil {
-			return err
-		}
-		oldFull := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast %s %s to %s\n", oldFull, dstVI.byteVecTy, oldBytes, dstFullTy)
-		oldNarrow := "%" + oldFull
-		if lanes < dstFullLanes {
-			sh := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = shufflevector %s %%%s, %s zeroinitializer, <%d x i32> %s\n",
-				sh, dstFullTy, oldFull, dstFullTy, lanes, llvmI32RangeMask(0, lanes))
-			oldNarrow = "%" + sh
-		}
-		res, err = c.x86ApplyMask(kreg, zeroMask, lanes, dstVecTy, res, oldNarrow)
-		if err != nil {
-			return err
-		}
-	}
-	if lanes < dstFullLanes {
-		// Zero-extend narrow result vector into full destination register width.
-		pad := c.newTmp()
-		maskElems := make([]string, dstFullLanes)
-		for i := 0; i < dstFullLanes; i++ {
-			if i < lanes {
-				maskElems[i] = fmt.Sprintf("i32 %d", i)
-			} else {
-				maskElems[i] = fmt.Sprintf("i32 %d", lanes)
-			}
-		}
-		fmt.Fprintf(c.b, "  %%%s = shufflevector %s %s, %s zeroinitializer, <%d x i32> <%s>\n",
-			pad, dstVecTy, res, dstVecTy, dstFullLanes, strings.Join(maskElems, ", "))
-		res = "%" + pad
-	}
-	out := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = bitcast %s %s to %s\n", out, dstFullTy, res, dstVI.byteVecTy)
-	return dstVI.storeVec(dstOp.Reg, "%"+out)
+	return c.x86FinishNarrowVec(dstVI, dstOp.Reg, kreg, hasMask, zeroMask, lanes, dstFullLanes, dstVecTy, fmt.Sprintf("<%d x %s>", dstFullLanes, dstElemTy), res)
 }
 
 func (c *amd64Ctx) x86LoadTypedLanesMasked(op asm.Operand, lanes, elemBits int, elemTy string, bcst bool, kreg asm.Reg, hasMask bool) (string, error) {
@@ -799,8 +584,7 @@ func (c *amd64Ctx) x86LoadTypedLanesMasked(op asm.Operand, lanes, elemBits int, 
 	if err != nil {
 		return "", err
 	}
-	intVecTy := fmt.Sprintf("<%d x i%d>", lanes, elemBits)
-	vecTy := fmt.Sprintf("<%d x %s>", lanes, elemTy)
+	intVecTy, vecTy := fmt.Sprintf("<%d x i%d>", lanes, elemBits), fmt.Sprintf("<%d x %s>", lanes, elemTy)
 	var raw string
 	if bcst {
 		raw, err = c.x86EmitMaskedBroadcastLoad(p, pty, lanes, elemBits, kreg)
@@ -810,33 +594,17 @@ func (c *amd64Ctx) x86LoadTypedLanesMasked(op asm.Operand, lanes, elemBits int, 
 	if err != nil {
 		return "", err
 	}
-	if intVecTy == vecTy {
-		return raw, nil
-	}
-	bc := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = bitcast %s %s to %s\n", bc, intVecTy, raw, vecTy)
-	return "%" + bc, nil
+	return c.x86CastVec(raw, intVecTy, vecTy), nil
 }
 
 func (c *amd64Ctx) x86LoadTypedLanes(op asm.Operand, lanes, elemBits int, elemTy string, bcst bool) (string, error) {
-	vecTy := fmt.Sprintf("<%d x %s>", lanes, elemTy)
+	em, vecTy := asm.NewIREmitter(c.b, c.newTmp), fmt.Sprintf("<%d x %s>", lanes, elemTy)
 	if bcst && (op.Kind == asm.OpMem || op.Kind == asm.OpSym) {
-		var p, pty string
-		var err error
-		if op.Kind == asm.OpMem {
-			p, pty, err = c.ptrFromMem(op.Mem)
-		} else {
-			p, err = c.ptrFromSB(op.Sym)
-			pty = "ptr"
-		}
+		p, pty, err := c.resolveMemPtr(op)
 		if err != nil {
 			return "", err
 		}
-		ld, ins0, splat := c.newTmp(), c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = load %s, %s %s, align 1\n", ld, elemTy, pty, p)
-		fmt.Fprintf(c.b, "  %%%s = insertelement %s undef, %s %%%s, i32 0\n", ins0, vecTy, elemTy, ld)
-		fmt.Fprintf(c.b, "  %%%s = shufflevector %s %%%s, %s poison, <%d x i32> zeroinitializer\n", splat, vecTy, ins0, vecTy, lanes)
-		return "%" + splat, nil
+		return em.Splat(vecTy, elemTy, em.LoadAddrAlign(elemTy, pty, p, 1), lanes), nil
 	}
 	switch op.Kind {
 	case asm.OpReg:
@@ -850,39 +618,20 @@ func (c *amd64Ctx) x86LoadTypedLanes(op asm.Operand, lanes, elemBits int, elemTy
 		}
 		srcFullLanes := svi.totalBits / elemBits
 		srcFullTy := fmt.Sprintf("<%d x %s>", srcFullLanes, elemTy)
-		bc := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast %s %s to %s\n", bc, svi.byteVecTy, raw, srcFullTy)
+		bc := c.x86CastVec(raw, svi.byteVecTy, srcFullTy)
 		if srcFullLanes == lanes {
-			return "%" + bc, nil
+			return bc, nil
 		}
-		sh := c.newTmp()
-		maskElems := make([]string, lanes)
-		for i := 0; i < lanes; i++ {
-			if i < srcFullLanes {
-				maskElems[i] = fmt.Sprintf("i32 %d", i)
-			} else {
-				maskElems[i] = fmt.Sprintf("i32 %d", srcFullLanes)
-			}
+		if lanes < srcFullLanes {
+			return em.Shuffle(srcFullTy, bc, "zeroinitializer", fmt.Sprintf("<%d x i32>", lanes), llvmI32RangeMask(0, lanes)), nil
 		}
-		fmt.Fprintf(c.b, "  %%%s = shufflevector %s %%%s, %s zeroinitializer, <%d x i32> <%s>\n",
-			sh, srcFullTy, bc, srcFullTy, lanes, strings.Join(maskElems, ", "))
-		return "%" + sh, nil
-	case asm.OpMem:
-		p, pty, err := c.ptrFromMem(op.Mem)
+		return c.x86PadZeroVec(em, srcFullTy, bc, srcFullLanes, lanes), nil
+	case asm.OpMem, asm.OpSym:
+		p, pty, err := c.resolveMemPtr(op)
 		if err != nil {
 			return "", err
 		}
-		ld := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = load %s, %s %s, align 1\n", ld, vecTy, pty, p)
-		return "%" + ld, nil
-	case asm.OpSym:
-		p, err := c.ptrFromSB(op.Sym)
-		if err != nil {
-			return "", err
-		}
-		ld := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = load %s, ptr %s, align 1\n", ld, vecTy, p)
-		return "%" + ld, nil
+		return em.LoadAddrAlign(vecTy, pty, p, 1), nil
 	default:
 		return "", fmt.Errorf("amd64: unsupported vector operand %s", op.String())
 	}
@@ -893,26 +642,20 @@ func (c *amd64Ctx) x86KToI1Vec(kreg asm.Reg, lanes int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	maskBits := kv
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	if lanes < 64 {
-		tr := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i%d\n", tr, kv, lanes)
-		maskBits = "%" + tr
+		kv = em.Trunc("i64", kv, fmt.Sprintf("i%d", lanes))
 	}
-	mv := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = bitcast i%d %s to <%d x i1>\n", mv, lanes, maskBits, lanes)
-	return "%" + mv, nil
+	return em.Bitcast(fmt.Sprintf("i%d", lanes), kv, fmt.Sprintf("<%d x i1>", lanes)), nil
 }
 
 func (c *amd64Ctx) x86PackI1VecToK(cmpVec string, lanes int) string {
-	bc := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = bitcast <%d x i1> %s to i%d\n", bc, lanes, cmpVec, lanes)
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	bc := em.Bitcast(fmt.Sprintf("<%d x i1>", lanes), cmpVec, fmt.Sprintf("i%d", lanes))
 	if lanes == 64 {
-		return "%" + bc
+		return bc
 	}
-	z := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = zext i%d %%%s to i64\n", z, lanes, bc)
-	return "%" + z
+	return em.ZExt(fmt.Sprintf("i%d", lanes), bc, "i64")
 }
 
 func x86LLVMVecMangle(lanes int, kind uint16, bits int) string {

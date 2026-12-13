@@ -454,7 +454,7 @@
       "id": "x-net",
       "origin": "ecosystem-scan",
       "module": "golang.org/x/net",
-      "version": "v0.64.0",
+      "version": "v0.65.0",
       "inventory": {
         "linux/386": {
           "asm_files": 1,
@@ -466,7 +466,7 @@
       "id": "x-sys",
       "origin": "ecosystem-scan",
       "module": "golang.org/x/sys",
-      "version": "v0.50.0",
+      "version": "v0.51.0",
       "inventory": {
         "darwin/amd64": {
           "asm_files": 4,

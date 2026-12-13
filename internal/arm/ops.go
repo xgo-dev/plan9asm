@@ -9,14 +9,37 @@ import (
 	"github.com/xgo-dev/plan9asm/internal/asm"
 )
 
+func armFD(prefix string, base asm.OpSpec) []asm.OpSpec {
+	f, d := base, base
+	f.Op, f.Width, f.Float = asm.Op(prefix+"F"), 32, true
+	d.Op, d.Width, d.Float = asm.Op(prefix+"D"), 64, true
+	if f.Effect == asm.EffectNone {
+		f.Effect, d.Effect = asm.EffectWriteOnly, asm.EffectWriteOnly
+	}
+	return []asm.OpSpec{f, d}
+}
+
+func armHalfMulSpecs() []asm.OpSpec {
+	names := []string{"MULBB", "MULBT", "MULTB", "MULTT", "MULWB", "MULWT", "MULABB", "MULABT", "MULATB", "MULATT", "MULAWB", "MULAWT"}
+	out := make([]asm.OpSpec, len(names))
+	for i, n := range names {
+		out[i] = asm.OpSpec{Op: asm.Op(n), Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: strings.ToLower(n)}
+	}
+	return out
+}
+
 // OpTable is the declarative 32-bit ARM instruction table targeting LLVM IR.
-// Each family is lowered by one parameterized emitter below rather than
-// per-instruction boilerplate files.
-var OpTable = asm.NewOpTable(
-	armScalarSpecs,
-	armBitMulSpecs,
-	armVFPSpecs,
-)
+var OpTable = asm.NewOpTable(armScalarSpecs, armBitMulSpecs, armVFPSpecs)
+
+// DeclarativeOpNames returns all opcodes registered in arm OpTable.
+func DeclarativeOpNames() []string {
+	ops := OpTable.SupportedOps()
+	out := make([]string, len(ops))
+	for i, op := range ops {
+		out[i] = strings.ToUpper(string(op))
+	}
+	return out
+}
 
 var armScalarSpecs = []asm.OpSpec{
 	{Op: "MOVW", Family: asm.FamilyMove, Width: 32, Effect: asm.EffectWriteOnly},
@@ -46,94 +69,95 @@ var armScalarSpecs = []asm.OpSpec{
 	{Op: "END", Family: asm.FamilyNOP, Effect: asm.EffectNone},
 }
 
-var armBitMulSpecs = []asm.OpSpec{
-	{Op: "BFC", Family: asm.FamilyBit, Width: 32, Effect: asm.EffectReadWrite, LLVMOp: "bfc"},
-	{Op: "BFI", Family: asm.FamilyBit, Width: 32, Effect: asm.EffectReadWrite, LLVMOp: "bfi"},
-	{Op: "BFX", Family: asm.FamilyBit, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "bfx"},
-	{Op: "BFXU", Family: asm.FamilyBit, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "bfx"},
-	{Op: "RBIT", Family: asm.FamilyBit, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "rbit"},
-	{Op: "REV", Family: asm.FamilyBit, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "rev"},
-	{Op: "REV16", Family: asm.FamilyBit, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "rev16"},
-	{Op: "REVSH", Family: asm.FamilyBit, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "revsh"},
-	{Op: "DIV", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "sdiv"},
-	{Op: "DIVU", Family: asm.FamilyMulDiv, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "udiv"},
-	{Op: "MOD", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "srem"},
-	{Op: "MODU", Family: asm.FamilyMulDiv, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "urem"},
-	{Op: "DIVHW", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "sdiv"},
-	{Op: "DIVUHW", Family: asm.FamilyMulDiv, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "udiv"},
-	{Op: "MULL", Family: asm.FamilyMulDiv, Width: 64, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "mull"},
-	{Op: "MULS", Family: asm.FamilyMulDiv, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "muls"},
-	{Op: "MMUL", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "mmul"},
-	{Op: "MMULA", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "mmula"},
-	{Op: "MMULS", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "mmuls"},
-	{Op: "MULBB", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "mulbb"},
-	{Op: "MULBT", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "mulbt"},
-	{Op: "MULTB", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "multb"},
-	{Op: "MULTT", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "multt"},
-	{Op: "MULWB", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "mulwb"},
-	{Op: "MULWT", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "mulwt"},
-	{Op: "MULABB", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "mulabb"},
-	{Op: "MULABT", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "mulabt"},
-	{Op: "MULATB", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "mulatb"},
-	{Op: "MULATT", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "mulatt"},
-	{Op: "MULAWB", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "mulawb"},
-	{Op: "MULAWT", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "mulawt"},
+var armBitMulSpecs = asm.MergeOpSpecs(
+	armHalfMulSpecs(),
+	[]asm.OpSpec{
+		{Op: "BFC", Family: asm.FamilyBit, Width: 32, Effect: asm.EffectReadWrite, LLVMOp: "bfc"},
+		{Op: "BFI", Family: asm.FamilyBit, Width: 32, Effect: asm.EffectReadWrite, LLVMOp: "bfi"},
+		{Op: "BFX", Family: asm.FamilyBit, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "bfx"},
+		{Op: "BFXU", Family: asm.FamilyBit, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "bfx"},
+		{Op: "RBIT", Family: asm.FamilyBit, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "rbit"},
+		{Op: "REV", Family: asm.FamilyBit, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "rev"},
+		{Op: "REV16", Family: asm.FamilyBit, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "rev16"},
+		{Op: "REVSH", Family: asm.FamilyBit, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "revsh"},
+		{Op: "DIV", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "sdiv"},
+		{Op: "DIVU", Family: asm.FamilyMulDiv, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "udiv"},
+		{Op: "MOD", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "srem"},
+		{Op: "MODU", Family: asm.FamilyMulDiv, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "urem"},
+		{Op: "DIVHW", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "sdiv"},
+		{Op: "DIVUHW", Family: asm.FamilyMulDiv, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "udiv"},
+		{Op: "MULL", Family: asm.FamilyMulDiv, Width: 64, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "mull"},
+		{Op: "MULS", Family: asm.FamilyMulDiv, Width: 32, Effect: asm.EffectWriteOnly, LLVMOp: "muls"},
+		{Op: "MMUL", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "mmul"},
+		{Op: "MMULA", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "mmula"},
+		{Op: "MMULS", Family: asm.FamilyMulDiv, Width: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "mmuls"},
+	},
+)
+
+var armVFPSpecs = asm.MergeOpSpecs(
+	armFD("ADD", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "fadd"}),
+	armFD("SUB", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "fsub"}),
+	armFD("MUL", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "fmul"}),
+	armFD("DIV", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "fdiv"}),
+	armFD("NMUL", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "fnmul"}),
+	armFD("ABS", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "fabs"}),
+	armFD("NEG", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "fneg"}),
+	armFD("SQRT", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "fsqrt"}),
+	armFD("CMP", asm.OpSpec{Family: asm.FamilyFP, Effect: asm.EffectReadOnly, Flags: asm.FlagsWrite, LLVMOp: "fcmp"}),
+	armFD("MULA", asm.OpSpec{Family: asm.FamilyFP, Effect: asm.EffectReadWrite, LLVMOp: "mula"}),
+	armFD("MULS", asm.OpSpec{Family: asm.FamilyFP, Effect: asm.EffectReadWrite, LLVMOp: "muls"}),
+	armFD("NMULA", asm.OpSpec{Family: asm.FamilyFP, Effect: asm.EffectReadWrite, LLVMOp: "nmula"}),
+	armFD("NMULS", asm.OpSpec{Family: asm.FamilyFP, Effect: asm.EffectReadWrite, LLVMOp: "nmuls"}),
+	armFD("FMULA", asm.OpSpec{Family: asm.FamilyFP, Effect: asm.EffectReadWrite, LLVMOp: "fmula"}),
+	armFD("FMULS", asm.OpSpec{Family: asm.FamilyFP, Effect: asm.EffectReadWrite, LLVMOp: "fmuls"}),
+	armFD("FNMULA", asm.OpSpec{Family: asm.FamilyFP, Effect: asm.EffectReadWrite, LLVMOp: "fnmula"}),
+	armFD("FNMULS", asm.OpSpec{Family: asm.FamilyFP, Effect: asm.EffectReadWrite, LLVMOp: "fnmuls"}),
+	[]asm.OpSpec{
+		{Op: "MOVDF", Family: asm.FamilyFP, Width: 32, SrcWidth: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "f2f"},
+		{Op: "MOVFD", Family: asm.FamilyFP, Width: 64, SrcWidth: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "f2f"},
+		{Op: "MOVDW", Family: asm.FamilyFP, Width: 32, SrcWidth: 64, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "f2i"},
+		{Op: "MOVFW", Family: asm.FamilyFP, Width: 32, SrcWidth: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "f2i"},
+		{Op: "MOVWD", Family: asm.FamilyFP, Width: 64, SrcWidth: 32, Float: true, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "i2f"},
+		{Op: "MOVWF", Family: asm.FamilyFP, Width: 32, SrcWidth: 32, Float: true, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "i2f"},
+	},
+)
+
+func (c *armCtx) em() asm.IREmitter { return asm.NewIREmitter(c.b, c.newTmp) }
+
+func (c *armCtx) evalARM2or3(op string, ins asm.Instr) (src, lhs string, dst asm.Reg, err error) {
+	if len(ins.Args) != 2 && len(ins.Args) != 3 {
+		return "", "", "", fmt.Errorf("arm %s expects 2 or 3 operands: %q", op, ins.Raw)
+	}
+	dstOp := ins.Args[len(ins.Args)-1]
+	if dstOp.Kind != asm.OpReg {
+		return "", "", "", fmt.Errorf("arm %s dst must be reg: %q", op, ins.Raw)
+	}
+	if src, err = c.eval32(ins.Args[0], false); err != nil {
+		return "", "", "", err
+	}
+	if len(ins.Args) == 2 {
+		lhs, err = c.loadReg(dstOp.Reg)
+	} else {
+		lhs, err = c.eval32(ins.Args[1], false)
+	}
+	return src, lhs, dstOp.Reg, err
 }
 
-var armVFPSpecs = []asm.OpSpec{
-	// Binary arithmetic (2-op or 3-op)
-	{Op: "ADDF", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fadd"},
-	{Op: "ADDD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fadd"},
-	{Op: "SUBF", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fsub"},
-	{Op: "SUBD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fsub"},
-	{Op: "MULF", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fmul"},
-	{Op: "MULD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fmul"},
-	{Op: "DIVF", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fdiv"},
-	{Op: "DIVD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fdiv"},
-	{Op: "NMULF", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fnmul"},
-	{Op: "NMULD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fnmul"},
-
-	// Unary FP
-	{Op: "ABSF", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fabs"},
-	{Op: "ABSD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fabs"},
-	{Op: "NEGF", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fneg"},
-	{Op: "NEGD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fneg"},
-	{Op: "SQRTF", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fsqrt"},
-	{Op: "SQRTD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fsqrt"},
-
-	// FP Compare (1-op vs 0.0 or 2-op)
-	{Op: "CMPF", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectReadOnly, Flags: asm.FlagsWrite, LLVMOp: "fcmp"},
-	{Op: "CMPD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectReadOnly, Flags: asm.FlagsWrite, LLVMOp: "fcmp"},
-
-	// FP Conversions
-	{Op: "MOVDF", Family: asm.FamilyFP, Width: 32, SrcWidth: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "f2f"},
-	{Op: "MOVFD", Family: asm.FamilyFP, Width: 64, SrcWidth: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "f2f"},
-	{Op: "MOVDW", Family: asm.FamilyFP, Width: 32, SrcWidth: 64, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "f2i"},
-	{Op: "MOVFW", Family: asm.FamilyFP, Width: 32, SrcWidth: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "f2i"},
-	{Op: "MOVWD", Family: asm.FamilyFP, Width: 64, SrcWidth: 32, Float: true, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "i2f"},
-	{Op: "MOVWF", Family: asm.FamilyFP, Width: 32, SrcWidth: 32, Float: true, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "i2f"},
-
-	// VFP Multiply-Accumulate / Fused Multiply-Accumulate (3-op: a, b, dst)
-	{Op: "MULAF", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectReadWrite, LLVMOp: "mula"},
-	{Op: "MULAD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectReadWrite, LLVMOp: "mula"},
-	{Op: "MULSF", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectReadWrite, LLVMOp: "muls"},
-	{Op: "MULSD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectReadWrite, LLVMOp: "muls"},
-	{Op: "NMULAF", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectReadWrite, LLVMOp: "nmula"},
-	{Op: "NMULAD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectReadWrite, LLVMOp: "nmula"},
-	{Op: "NMULSF", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectReadWrite, LLVMOp: "nmuls"},
-	{Op: "NMULSD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectReadWrite, LLVMOp: "nmuls"},
-	{Op: "FMULAF", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectReadWrite, LLVMOp: "fmula"},
-	{Op: "FMULAD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectReadWrite, LLVMOp: "fmula"},
-	{Op: "FMULSF", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectReadWrite, LLVMOp: "fmuls"},
-	{Op: "FMULSD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectReadWrite, LLVMOp: "fmuls"},
-	{Op: "FNMULAF", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectReadWrite, LLVMOp: "fnmula"},
-	{Op: "FNMULAD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectReadWrite, LLVMOp: "fnmula"},
-	{Op: "FNMULSF", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectReadWrite, LLVMOp: "fnmuls"},
-	{Op: "FNMULSD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectReadWrite, LLVMOp: "fnmuls"},
+func (c *armCtx) storeFRegCond(dst asm.Reg, cond, raw64 string) error {
+	if cond == "" || strings.EqualFold(cond, "AL") {
+		return c.storeFReg(dst, raw64)
+	}
+	cv, err := c.condValue(cond)
+	if err != nil {
+		return err
+	}
+	oldV, err := c.loadFReg(dst)
+	if err != nil {
+		return err
+	}
+	return c.storeFReg(dst, c.em().Select(cv, "i64", raw64, oldV))
 }
 
-// lowerDeclarative lowers any instruction registered in arm OpTable using
-// parameterized family emitters.
 func (c *armCtx) lowerDeclarative(op, cond string, postInc, setFlags bool, ins asm.Instr) (ok bool, terminated bool, err error) {
 	spec, found := OpTable.Lookup(asm.Op(op))
 	if !found {
@@ -143,13 +167,13 @@ func (c *armCtx) lowerDeclarative(op, cond string, postInc, setFlags bool, ins a
 	case asm.FamilyNOP:
 		return true, false, nil
 	case asm.FamilySystem:
-		switch spec.LLVMOp {
-		case "prefetch":
+		if spec.LLVMOp == "prefetch" {
 			if len(ins.Args) != 1 || (ins.Args[0].Kind != asm.OpMem && ins.Args[0].Kind != asm.OpSym) {
 				return true, false, fmt.Errorf("arm %s expects memory operand: %q", op, ins.Raw)
 			}
 			return true, false, nil
-		case "mcr":
+		}
+		if spec.LLVMOp == "mcr" {
 			if len(ins.Args) != 6 || ins.Args[2].Kind != asm.OpReg {
 				return true, false, fmt.Errorf("arm MCR expects coproc, opc1, src, CRn, CRm, opc2: %q", ins.Raw)
 			}
@@ -165,10 +189,10 @@ func (c *armCtx) lowerDeclarative(op, cond string, postInc, setFlags bool, ins a
 			return true, false, nil
 		}
 	case asm.FamilyBranch:
-		switch spec.LLVMOp {
-		case "bx":
+		if spec.LLVMOp == "bx" {
 			return c.lowerARMBX(cond, ins)
-		case "rfe":
+		}
+		if spec.LLVMOp == "rfe" {
 			fmt.Fprintf(c.b, "  call void asm sideeffect %q, %q()\n", "rfeia sp!", "~{memory}")
 			c.lowerRetZero()
 			return true, true, nil
@@ -180,10 +204,10 @@ func (c *armCtx) lowerDeclarative(op, cond string, postInc, setFlags bool, ins a
 	case asm.FamilyShift:
 		return true, false, c.lowerARMShiftOp(spec, cond, setFlags, ins)
 	case asm.FamilyALU:
-		switch spec.LLVMOp {
-		case "rsc":
+		if spec.LLVMOp == "rsc" {
 			return true, false, c.lowerARMRSC(cond, setFlags, ins)
-		case "xta":
+		}
+		if spec.LLVMOp == "xta" {
 			return true, false, c.lowerARMXTA(spec, cond, ins)
 		}
 	case asm.FamilyBit:
@@ -238,7 +262,7 @@ func (c *armCtx) lowerARMSWP(spec asm.OpSpec, cond string, ins asm.Instr) error 
 	if srcArg.Kind != asm.OpReg || memArg.Kind != asm.OpMem {
 		return fmt.Errorf("arm %s expects srcReg, (ptr), dstReg: %q", spec.Op, ins.Raw)
 	}
-	emit := func() error {
+	return c.emitConditionalEffect(cond, func() error {
 		src, err := c.loadReg(srcArg.Reg)
 		if err != nil {
 			return err
@@ -247,87 +271,39 @@ func (c *armCtx) lowerARMSWP(spec asm.OpSpec, cond string, ins asm.Instr) error 
 		if err != nil {
 			return err
 		}
-		pt := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = inttoptr i32 %s to ptr\n", pt, addr)
+		em := c.em()
+		pt, ty, sv := em.IntToPtr("i32", addr), "i32", src
 		if spec.Width == 8 {
-			s8 := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = trunc i32 %s to i8\n", s8, src)
-			old := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = atomicrmw xchg ptr %%%s, i8 %%%s seq_cst\n", old, pt, s8)
-			ext := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = zext i8 %%%s to i32\n", ext, old)
-			return c.storeReg(ins.Args[2].Reg, "%"+ext)
+			ty, sv = "i8", em.Trunc("i32", src, "i8")
 		}
 		old := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = atomicrmw xchg ptr %%%s, i32 %s seq_cst\n", old, pt, src)
-		return c.storeReg(ins.Args[2].Reg, "%"+old)
-	}
-	return c.emitConditionalEffect(cond, emit)
+		fmt.Fprintf(c.b, "  %%%s = atomicrmw xchg ptr %s, %s %s seq_cst\n", old, pt, ty, sv)
+		res := "%" + old
+		if spec.Width == 8 {
+			res = em.ZExt("i8", res, "i32")
+		}
+		return c.storeReg(ins.Args[2].Reg, res)
+	})
 }
 
 func (c *armCtx) lowerARMRSC(cond string, setFlags bool, ins asm.Instr) error {
-	if len(ins.Args) != 2 && len(ins.Args) != 3 {
-		return fmt.Errorf("arm RSC expects 2 or 3 operands: %q", ins.Raw)
-	}
-	var src, lhs string
-	var dst asm.Operand
-	var err error
-	if len(ins.Args) == 2 {
-		dst = ins.Args[1]
-		if dst.Kind != asm.OpReg {
-			return fmt.Errorf("arm RSC dst must be reg: %q", ins.Raw)
-		}
-		src, err = c.eval32(ins.Args[0], false)
-		if err != nil {
-			return err
-		}
-		lhs, err = c.loadReg(dst.Reg)
-		if err != nil {
-			return err
-		}
-	} else {
-		dst = ins.Args[2]
-		if dst.Kind != asm.OpReg {
-			return fmt.Errorf("arm RSC dst must be reg: %q", ins.Raw)
-		}
-		src, err = c.eval32(ins.Args[0], false)
-		if err != nil {
-			return err
-		}
-		lhs, err = c.eval32(ins.Args[1], false)
-		if err != nil {
-			return err
-		}
+	src, lhs, dst, err := c.evalARM2or3("RSC", ins)
+	if err != nil {
+		return err
 	}
 	if err := c.requireFlags(armFlagC, "RSC"); err != nil {
 		return err
 	}
-	cf := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = load i1, ptr %s\n", cf, c.flagsCSlot)
-	ncf := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = xor i1 %%%s, true\n", ncf, cf)
-	borrow := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = zext i1 %%%s to i32\n", borrow, ncf)
-	t0 := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = sub i32 %s, %s\n", t0, src, lhs)
-	res := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = sub i32 %%%s, %%%s\n", res, t0, borrow)
-	if err := c.selectRegWrite(dst.Reg, cond, "%"+res); err != nil {
+	em := c.em()
+	borrow := em.ZExt("i1", em.Bin("xor", "i1", em.Load("i1", c.flagsCSlot), "true"), "i32")
+	res := em.Bin("sub", "i32", em.Bin("sub", "i32", src, lhs), borrow)
+	if err := c.selectRegWrite(dst, cond, res); err != nil {
 		return err
 	}
 	if setFlags {
-		s64 := c.zextI32ToI64(src)
-		l64 := c.zextI32ToI64(lhs)
-		b64 := c.zextI32ToI64("%" + borrow)
-		subtr := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = add i64 %s, %s\n", subtr, l64, b64)
-		hasBorrow := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = icmp ult i64 %s, %%%s\n", hasBorrow, s64, subtr)
-		nb := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = xor i1 %%%s, true\n", nb, hasBorrow)
-		if err := c.setFlagsSubWithCarry(cond, src, lhs, "%"+res, "%"+nb); err != nil {
-			return err
-		}
+		subtr := em.Bin("add", "i64", c.zextI32ToI64(lhs), c.zextI32ToI64(borrow))
+		nb := em.Bin("xor", "i1", em.ICmp("ult", "i64", c.zextI32ToI64(src), subtr), "true")
+		return c.setFlagsSubWithCarry(cond, src, lhs, res, nb)
 	}
 	return nil
 }
@@ -337,44 +313,28 @@ func (c *armCtx) lowerARMShiftOp(spec asm.OpSpec, cond string, setFlags bool, in
 		return fmt.Errorf("arm %s expects 2 or 3 operands: %q", spec.Op, ins.Raw)
 	}
 	shiftOp := asm.ShiftLeft
-	switch spec.LLVMOp {
-	case "lshr":
+	if spec.LLVMOp == "lshr" {
 		shiftOp = asm.ShiftRight
-	case "ashr":
+	} else if spec.LLVMOp == "ashr" {
 		shiftOp = asm.ShiftArith
 	}
 	var amt string
 	carryDef := false
 	var err error
 	if ins.Args[0].Kind == asm.OpImm && ins.Args[0].ImmRaw == "" {
-		// Match Go's cmd/internal/obj/arm/asm5.go immediate shift encoding:
-		//   - $0 is rewritten to SLL $0 (MOV): shift=0, C unchanged.
-		//   - Non-zero immediates are masked to 5 bits (imm & 31):
-		//     * SLL with (imm&31)==0 ($32/$64) encodes LSL #0 (MOV): shift=0, C unchanged.
-		//     * SRL/SRA with (imm&31)==0 ($32/$64) encode LSR #0/ASR #0 => shift by 32.
-		//     * Otherwise shift by (imm & 31) in 1..31 (e.g. $33 => shift by 1).
 		eff := armImmShiftEffAmount(string(spec.Op), ins.Args[0].Imm)
-		amt = c.imm32(eff)
-		carryDef = eff != 0
-	} else {
-		amt, err = c.eval32(ins.Args[0], false)
-		if err != nil {
-			return err
-		}
+		amt, carryDef = c.imm32(eff), eff != 0
+	} else if amt, err = c.eval32(ins.Args[0], false); err != nil {
+		return err
+	}
+	dstOp := ins.Args[len(ins.Args)-1]
+	if dstOp.Kind != asm.OpReg {
+		return fmt.Errorf("arm %s dst must be reg: %q", spec.Op, ins.Raw)
 	}
 	var src string
-	var dst asm.Operand
 	if len(ins.Args) == 2 {
-		dst = ins.Args[1]
-		if dst.Kind != asm.OpReg {
-			return fmt.Errorf("arm %s dst must be reg: %q", spec.Op, ins.Raw)
-		}
-		src, err = c.loadReg(dst.Reg)
+		src, err = c.loadReg(dstOp.Reg)
 	} else {
-		dst = ins.Args[2]
-		if dst.Kind != asm.OpReg {
-			return fmt.Errorf("arm %s dst must be reg: %q", spec.Op, ins.Raw)
-		}
 		src, err = c.eval32(ins.Args[1], false)
 	}
 	if err != nil {
@@ -384,7 +344,7 @@ func (c *armCtx) lowerARMShiftOp(spec asm.OpSpec, cond string, setFlags bool, in
 	if err != nil {
 		return err
 	}
-	if err := c.selectRegWrite(dst.Reg, cond, out); err != nil {
+	if err := c.selectRegWrite(dstOp.Reg, cond, out); err != nil {
 		return err
 	}
 	if setFlags {
@@ -394,46 +354,19 @@ func (c *armCtx) lowerARMShiftOp(spec asm.OpSpec, cond string, setFlags bool, in
 }
 
 func (c *armCtx) lowerARMXTA(spec asm.OpSpec, cond string, ins asm.Instr) error {
-	if len(ins.Args) != 2 && len(ins.Args) != 3 {
-		return fmt.Errorf("arm %s expects 2 or 3 operands: %q", spec.Op, ins.Raw)
-	}
-	src, err := c.eval32(ins.Args[0], false)
+	src, acc, dst, err := c.evalARM2or3(string(spec.Op), ins)
 	if err != nil {
 		return err
 	}
-	var acc string
-	var dst asm.Operand
-	if len(ins.Args) == 2 {
-		dst = ins.Args[1]
-		if dst.Kind != asm.OpReg {
-			return fmt.Errorf("arm %s dst must be reg: %q", spec.Op, ins.Raw)
-		}
-		acc, err = c.loadReg(dst.Reg)
-	} else {
-		dst = ins.Args[2]
-		if dst.Kind != asm.OpReg {
-			return fmt.Errorf("arm %s dst must be reg: %q", spec.Op, ins.Raw)
-		}
-		acc, err = c.eval32(ins.Args[1], false)
-	}
-	if err != nil {
-		return err
-	}
-	srcTy := fmt.Sprintf("i%d", spec.SrcWidth)
-	tr := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = trunc i32 %s to %s\n", tr, src, srcTy)
-	ext := c.newTmp()
+	em, srcTy, extOp := c.em(), fmt.Sprintf("i%d", spec.SrcWidth), "zext"
 	if spec.Signed {
-		fmt.Fprintf(c.b, "  %%%s = sext %s %%%s to i32\n", ext, srcTy, tr)
-	} else {
-		fmt.Fprintf(c.b, "  %%%s = zext %s %%%s to i32\n", ext, srcTy, tr)
+		extOp = "sext"
 	}
-	sum := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = add i32 %s, %%%s\n", sum, acc, ext)
-	return c.selectRegWrite(dst.Reg, cond, "%"+sum)
+	return c.selectRegWrite(dst, cond, em.Bin("add", "i32", acc, em.Cast(extOp, srcTy, em.Trunc("i32", src, srcTy), "i32")))
 }
 
 func (c *armCtx) lowerARMDeclarativeBit(spec asm.OpSpec, cond string, ins asm.Instr) error {
+	em := c.em()
 	switch spec.LLVMOp {
 	case "rbit", "rev", "rev16", "revsh":
 		if len(ins.Args) != 2 || ins.Args[1].Kind != asm.OpReg {
@@ -446,33 +379,15 @@ func (c *armCtx) lowerARMDeclarativeBit(spec asm.OpSpec, cond string, ins asm.In
 		var out string
 		switch spec.LLVMOp {
 		case "rbit":
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = call i32 @llvm.bitreverse.i32(i32 %s)\n", t, src)
-			out = "%" + t
+			out = em.Call("i32", "@llvm.bitreverse.i32", "i32 "+src)
 		case "rev":
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = call i32 @llvm.bswap.i32(i32 %s)\n", t, src)
-			out = "%" + t
+			out = em.Call("i32", "@llvm.bswap.i32", "i32 "+src)
 		case "rev16":
-			lo := c.newTmp()
-			hi := c.newTmp()
-			loSh := c.newTmp()
-			hiSh := c.newTmp()
-			res := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = and i32 %s, 16711935\n", lo, src)
-			fmt.Fprintf(c.b, "  %%%s = shl i32 %%%s, 8\n", loSh, lo)
-			fmt.Fprintf(c.b, "  %%%s = lshr i32 %s, 8\n", hiSh, src)
-			fmt.Fprintf(c.b, "  %%%s = and i32 %%%s, 16711935\n", hi, hiSh)
-			fmt.Fprintf(c.b, "  %%%s = or i32 %%%s, %%%s\n", res, loSh, hi)
-			out = "%" + res
+			loSh := em.Bin("shl", "i32", em.Bin("and", "i32", src, "16711935"), "8")
+			hi := em.Bin("and", "i32", em.Bin("lshr", "i32", src, "8"), "16711935")
+			out = em.Bin("or", "i32", loSh, hi)
 		case "revsh":
-			tr := c.newTmp()
-			sw := c.newTmp()
-			se := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = trunc i32 %s to i16\n", tr, src)
-			fmt.Fprintf(c.b, "  %%%s = call i16 @llvm.bswap.i16(i16 %%%s)\n", sw, tr)
-			fmt.Fprintf(c.b, "  %%%s = sext i16 %%%s to i32\n", se, sw)
-			out = "%" + se
+			out = em.SExt("i16", em.Call("i16", "@llvm.bswap.i16", "i16 "+em.Trunc("i32", src, "i16")), "i32")
 		}
 		return c.selectRegWrite(ins.Args[1].Reg, cond, out)
 
@@ -482,34 +397,20 @@ func (c *armCtx) lowerARMDeclarativeBit(spec asm.OpSpec, cond string, ins asm.In
 		}
 		var width, lsb int64
 		var srcOp, dstOp asm.Operand
-		if len(ins.Args) == 2 {
-			// Compact encoder form: $imm, Rd (width=imm&31, lsb=0)
-			if ins.Args[0].Kind != asm.OpImm || ins.Args[1].Kind != asm.OpReg {
+		if len(ins.Args) == 2 || (len(ins.Args) == 3 && ins.Args[0].Kind == asm.OpImm && ins.Args[1].Kind == asm.OpReg) {
+			if ins.Args[0].Kind != asm.OpImm || ins.Args[len(ins.Args)-1].Kind != asm.OpReg {
 				return fmt.Errorf("arm %s expects $width, dst: %q", spec.Op, ins.Raw)
 			}
 			width = ins.Args[0].Imm & 31
 			if width == 0 {
 				width = 1
 			}
-			lsb = 0
-			srcOp = ins.Args[1]
-			dstOp = ins.Args[1]
-		} else if len(ins.Args) == 3 && ins.Args[0].Kind == asm.OpImm && ins.Args[1].Kind == asm.OpReg {
-			// Compact encoder 3-op form: $imm, Rn, Rd
-			width = ins.Args[0].Imm & 31
-			if width == 0 {
-				width = 1
-			}
-			lsb = 0
-			srcOp = ins.Args[1]
-			dstOp = ins.Args[2]
+			srcOp, dstOp = ins.Args[1], ins.Args[len(ins.Args)-1]
 		} else {
 			if ins.Args[0].Kind != asm.OpImm || ins.Args[1].Kind != asm.OpImm {
 				return fmt.Errorf("arm %s expects $width, $lsb: %q", spec.Op, ins.Raw)
 			}
-			width = ins.Args[0].Imm
-			lsb = ins.Args[1].Imm
-			dstOp = ins.Args[len(ins.Args)-1]
+			width, lsb, dstOp = ins.Args[0].Imm, ins.Args[1].Imm, ins.Args[len(ins.Args)-1]
 			srcOp = dstOp
 			if len(ins.Args) == 4 {
 				srcOp = ins.Args[2]
@@ -531,10 +432,7 @@ func (c *armCtx) lowerARMDeclarativeBit(spec asm.OpSpec, cond string, ins asm.In
 			if err != nil {
 				return err
 			}
-			clearMask := ^(mask << uint(lsb))
-			res := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = and i32 %s, %d\n", res, dstV, int32(clearMask))
-			return c.selectRegWrite(dstOp.Reg, cond, "%"+res)
+			return c.selectRegWrite(dstOp.Reg, cond, em.Bin("and", "i32", dstV, strconv.FormatInt(int64(int32(^(mask<<uint(lsb)))), 10)))
 		case "bfi":
 			srcV, err := c.eval32(srcOp, false)
 			if err != nil {
@@ -544,107 +442,48 @@ func (c *armCtx) lowerARMDeclarativeBit(spec asm.OpSpec, cond string, ins asm.In
 			if err != nil {
 				return err
 			}
-			clearMask := ^(mask << uint(lsb))
-			cleared := c.newTmp()
-			masked := c.newTmp()
-			shifted := c.newTmp()
-			res := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = and i32 %s, %d\n", cleared, dstV, int32(clearMask))
-			fmt.Fprintf(c.b, "  %%%s = and i32 %s, %d\n", masked, srcV, int32(mask))
-			fmt.Fprintf(c.b, "  %%%s = shl i32 %%%s, %d\n", shifted, masked, lsb)
-			fmt.Fprintf(c.b, "  %%%s = or i32 %%%s, %%%s\n", res, cleared, shifted)
-			return c.selectRegWrite(dstOp.Reg, cond, "%"+res)
+			cleared := em.Bin("and", "i32", dstV, strconv.FormatInt(int64(int32(^(mask<<uint(lsb)))), 10))
+			shifted := em.Bin("shl", "i32", em.Bin("and", "i32", srcV, strconv.FormatInt(int64(int32(mask)), 10)), strconv.FormatInt(lsb, 10))
+			return c.selectRegWrite(dstOp.Reg, cond, em.Bin("or", "i32", cleared, shifted))
 		case "bfx":
-			srcV, err := c.eval32(srcOp, false)
+			out, err := c.eval32(srcOp, false)
 			if err != nil {
 				return err
 			}
 			if spec.Signed {
-				topShift := 32 - (lsb + width)
-				lsh := srcV
-				if topShift > 0 {
-					t := c.newTmp()
-					fmt.Fprintf(c.b, "  %%%s = shl i32 %s, %d\n", t, srcV, topShift)
-					lsh = "%" + t
+				if top := 32 - (lsb + width); top > 0 {
+					out = em.Bin("shl", "i32", out, strconv.FormatInt(top, 10))
 				}
-				rsh := 32 - width
-				out := lsh
-				if rsh > 0 {
-					t := c.newTmp()
-					fmt.Fprintf(c.b, "  %%%s = ashr i32 %s, %d\n", t, lsh, rsh)
-					out = "%" + t
+				if rsh := 32 - width; rsh > 0 {
+					out = em.Bin("ashr", "i32", out, strconv.FormatInt(rsh, 10))
 				}
 				return c.selectRegWrite(dstOp.Reg, cond, out)
 			}
-			shifted := srcV
 			if lsb > 0 {
-				t := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = lshr i32 %s, %d\n", t, srcV, lsb)
-				shifted = "%" + t
+				out = em.Bin("lshr", "i32", out, strconv.FormatInt(lsb, 10))
 			}
-			res := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = and i32 %s, %d\n", res, shifted, int32(mask))
-			return c.selectRegWrite(dstOp.Reg, cond, "%"+res)
+			return c.selectRegWrite(dstOp.Reg, cond, em.Bin("and", "i32", out, strconv.FormatInt(int64(int32(mask)), 10)))
 		}
 	}
 	return fmt.Errorf("arm: unhandled declarative bit op %s", spec.Op)
 }
 
 func (c *armCtx) lowerARMDeclarativeMulDiv(spec asm.OpSpec, cond string, setFlags bool, ins asm.Instr) error {
+	em := c.em()
 	switch spec.LLVMOp {
 	case "sdiv", "udiv", "srem", "urem":
-		if len(ins.Args) != 2 && len(ins.Args) != 3 {
-			return fmt.Errorf("arm %s expects 2 or 3 operands: %q", spec.Op, ins.Raw)
-		}
-		divisor, err := c.eval32(ins.Args[0], false)
+		divisor, numer, dst, err := c.evalARM2or3(string(spec.Op), ins)
 		if err != nil {
 			return err
 		}
-		var numer string
-		var dst asm.Operand
-		if len(ins.Args) == 2 {
-			dst = ins.Args[1]
-			if dst.Kind != asm.OpReg {
-				return fmt.Errorf("arm %s dst must be reg: %q", spec.Op, ins.Raw)
-			}
-			numer, err = c.loadReg(dst.Reg)
-		} else {
-			dst = ins.Args[2]
-			if dst.Kind != asm.OpReg {
-				return fmt.Errorf("arm %s dst must be reg: %q", spec.Op, ins.Raw)
-			}
-			numer, err = c.eval32(ins.Args[1], false)
-		}
-		if err != nil {
-			return err
-		}
-		// Software division/zero-guard codegen on ARMv7 may clobber hardware CPSR.
 		c.flagsTouched |= armFlagAll
-		zero := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = icmp eq i32 %s, 0\n", zero, divisor)
-		safeDiv := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = select i1 %%%s, i32 1, i32 %s\n", safeDiv, zero, divisor)
+		zero := em.ICmp("eq", "i32", divisor, "0")
+		safeDiv := em.Select(zero, "i32", "1", divisor)
 		if spec.LLVMOp == "sdiv" || spec.LLVMOp == "srem" {
-			// Guard INT32_MIN / -1 UB in LLVM sdiv/srem.
-			isMin := c.newTmp()
-			isNeg1 := c.newTmp()
-			ov := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = icmp eq i32 %s, -2147483648\n", isMin, numer)
-			fmt.Fprintf(c.b, "  %%%s = icmp eq i32 %%%s, -1\n", isNeg1, safeDiv)
-			fmt.Fprintf(c.b, "  %%%s = and i1 %%%s, %%%s\n", ov, isMin, isNeg1)
-			safeDiv2 := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = select i1 %%%s, i32 1, i32 %%%s\n", safeDiv2, ov, safeDiv)
-			q := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = %s i32 %s, %%%s\n", q, spec.LLVMOp, numer, safeDiv2)
-			sel := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = select i1 %%%s, i32 0, i32 %%%s\n", sel, zero, q)
-			return c.selectRegWrite(dst.Reg, cond, "%"+sel)
+			ov := em.Bin("and", "i1", em.ICmp("eq", "i32", numer, "-2147483648"), em.ICmp("eq", "i32", safeDiv, "-1"))
+			safeDiv = em.Select(ov, "i32", "1", safeDiv)
 		}
-		q := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = %s i32 %s, %%%s\n", q, spec.LLVMOp, numer, safeDiv)
-		sel := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = select i1 %%%s, i32 0, i32 %%%s\n", sel, zero, q)
-		return c.selectRegWrite(dst.Reg, cond, "%"+sel)
+		return c.selectRegWrite(dst, cond, em.Select(zero, "i32", "0", em.Bin(spec.LLVMOp, "i32", numer, safeDiv)))
 
 	case "mull":
 		if len(ins.Args) != 3 || ins.Args[2].Kind != asm.OpRegList || len(ins.Args[2].RegList) != 2 {
@@ -658,20 +497,13 @@ func (c *armCtx) lowerARMDeclarativeMulDiv(spec asm.OpSpec, cond string, setFlag
 		if err != nil {
 			return err
 		}
-		a64, b64 := c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = sext i32 %s to i64\n", a64, a)
-		fmt.Fprintf(c.b, "  %%%s = sext i32 %s to i64\n", b64, b)
-		prod := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = mul i64 %%%s, %%%s\n", prod, a64, b64)
-		lo, hiSh, hi := c.newTmp(), c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = trunc i64 %%%s to i32\n", lo, prod)
-		fmt.Fprintf(c.b, "  %%%s = lshr i64 %%%s, 32\n", hiSh, prod)
-		fmt.Fprintf(c.b, "  %%%s = trunc i64 %%%s to i32\n", hi, hiSh)
-		if err := c.selectRegPairWrite(ins.Args[2].RegList[0], ins.Args[2].RegList[1], cond, "%"+hi, "%"+lo); err != nil {
+		prod := em.Bin("mul", "i64", em.SExt("i32", a, "i64"), em.SExt("i32", b, "i64"))
+		lo, hi := em.Trunc("i64", prod, "i32"), em.Trunc("i64", em.Bin("lshr", "i64", prod, "32"), "i32")
+		if err := c.selectRegPairWrite(ins.Args[2].RegList[0], ins.Args[2].RegList[1], cond, hi, lo); err != nil {
 			return err
 		}
 		if setFlags {
-			return c.setFlagsLogic64(cond, "%"+prod)
+			return c.setFlagsLogic64(cond, prod)
 		}
 		return nil
 
@@ -691,10 +523,7 @@ func (c *armCtx) lowerARMDeclarativeMulDiv(spec asm.OpSpec, cond string, setFlag
 		if err != nil {
 			return err
 		}
-		prod, res := c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = mul i32 %s, %s\n", prod, a, b)
-		fmt.Fprintf(c.b, "  %%%s = sub i32 %s, %%%s\n", res, acc, prod)
-		return c.selectRegWrite(ins.Args[3].Reg, cond, "%"+res)
+		return c.selectRegWrite(ins.Args[3].Reg, cond, em.Bin("sub", "i32", acc, em.Bin("mul", "i32", a, b)))
 
 	case "mmul", "mmula", "mmuls":
 		want := 3
@@ -712,30 +541,21 @@ func (c *armCtx) lowerARMDeclarativeMulDiv(spec asm.OpSpec, cond string, setFlag
 		if err != nil {
 			return err
 		}
-		a64, b64, prod, hiSh, hi := c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = sext i32 %s to i64\n", a64, a)
-		fmt.Fprintf(c.b, "  %%%s = sext i32 %s to i64\n", b64, b)
-		fmt.Fprintf(c.b, "  %%%s = mul i64 %%%s, %%%s\n", prod, a64, b64)
-		fmt.Fprintf(c.b, "  %%%s = ashr i64 %%%s, 32\n", hiSh, prod)
-		fmt.Fprintf(c.b, "  %%%s = trunc i64 %%%s to i32\n", hi, hiSh)
-		out := "%" + hi
+		out := em.Trunc("i64", em.Bin("ashr", "i64", em.Bin("mul", "i64", em.SExt("i32", a, "i64"), em.SExt("i32", b, "i64")), "32"), "i32")
 		if spec.LLVMOp != "mmul" {
 			acc, err := c.eval32(ins.Args[2], false)
 			if err != nil {
 				return err
 			}
-			res := c.newTmp()
+			op := "sub"
 			if spec.LLVMOp == "mmula" {
-				fmt.Fprintf(c.b, "  %%%s = add i32 %s, %s\n", res, acc, out)
-			} else {
-				fmt.Fprintf(c.b, "  %%%s = sub i32 %s, %s\n", res, acc, out)
+				op = "add"
 			}
-			out = "%" + res
+			out = em.Bin(op, "i32", acc, out)
 		}
 		return c.selectRegWrite(ins.Args[want-1].Reg, cond, out)
 
 	default:
-		// Halfword multiply family: MUL{,A}{B,T,W}{B,T}
 		key := spec.LLVMOp
 		hasAcc := strings.HasPrefix(key, "mula")
 		suffix := strings.TrimPrefix(strings.TrimPrefix(key, "mula"), "mul")
@@ -758,115 +578,66 @@ func (c *armCtx) lowerARMDeclarativeMulDiv(spec asm.OpSpec, cond string, setFlag
 			return err
 		}
 		extractHalf := func(v string, sel byte) string {
-			s := v
 			if sel == 't' {
-				sh := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = ashr i32 %s, 16\n", sh, v)
-				s = "%" + sh
+				v = em.Bin("ashr", "i32", v, "16")
 			}
-			tr := c.newTmp()
-			se := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = trunc i32 %s to i16\n", tr, s)
-			fmt.Fprintf(c.b, "  %%%s = sext i16 %%%s to i32\n", se, tr)
-			return "%" + se
+			return em.SExt("i16", em.Trunc("i32", v, "i16"), "i32")
 		}
 		var out string
 		if suffix[0] == 'w' {
-			// SMULW{B,T}: (sext64(a) * sext64(half(b))) >> 16
 			bh := extractHalf(b, suffix[1])
-			a64, b64, prod, sh, tr := c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = sext i32 %s to i64\n", a64, a)
-			fmt.Fprintf(c.b, "  %%%s = sext i32 %s to i64\n", b64, bh)
-			fmt.Fprintf(c.b, "  %%%s = mul i64 %%%s, %%%s\n", prod, a64, b64)
-			fmt.Fprintf(c.b, "  %%%s = ashr i64 %%%s, 16\n", sh, prod)
-			fmt.Fprintf(c.b, "  %%%s = trunc i64 %%%s to i32\n", tr, sh)
-			out = "%" + tr
+			out = em.Trunc("i64", em.Bin("ashr", "i64", em.Bin("mul", "i64", em.SExt("i32", a, "i64"), em.SExt("i32", bh, "i64")), "16"), "i32")
 		} else {
-			ah := extractHalf(a, suffix[0])
-			bh := extractHalf(b, suffix[1])
-			prod := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = mul i32 %s, %s\n", prod, ah, bh)
-			out = "%" + prod
+			out = em.Bin("mul", "i32", extractHalf(a, suffix[0]), extractHalf(b, suffix[1]))
 		}
 		if hasAcc {
 			acc, err := c.eval32(ins.Args[2], false)
 			if err != nil {
 				return err
 			}
-			sum := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = add i32 %s, %s\n", sum, out, acc)
-			out = "%" + sum
+			out = em.Bin("add", "i32", out, acc)
 		}
 		return c.selectRegWrite(ins.Args[want-1].Reg, cond, out)
 	}
 }
 
 func (c *armCtx) armLoadFloat(op asm.Operand, bits uint16) (string, error) {
-	if bits == 64 {
-		switch op.Kind {
-		case asm.OpReg:
-			raw, err := c.loadFReg(op.Reg)
-			if err != nil {
-				return "", err
-			}
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = bitcast i64 %s to double\n", t, raw)
-			return "%" + t, nil
-		case asm.OpImm:
-			return asm.FormatLLVMFloat64Literal(float64(op.Imm)), nil
-		case asm.OpSym:
-			if fv, ok := parseARMFloatDollar(op.Sym); ok {
-				return asm.FormatLLVMFloat64Literal(fv), nil
-			}
-		}
-		return "", fmt.Errorf("arm: unsupported f64 operand %s", op.String())
-	}
+	em := c.em()
 	switch op.Kind {
 	case asm.OpReg:
 		raw, err := c.loadFReg(op.Reg)
 		if err != nil {
 			return "", err
 		}
-		tr, bc := c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i32\n", tr, raw)
-		fmt.Fprintf(c.b, "  %%%s = bitcast i32 %%%s to float\n", bc, tr)
-		return "%" + bc, nil
+		if bits == 64 {
+			return em.Bitcast("i64", raw, "double"), nil
+		}
+		return em.Bitcast("i32", em.Trunc("i64", raw, "i32"), "float"), nil
 	case asm.OpImm:
+		if bits == 64 {
+			return asm.FormatLLVMFloat64Literal(float64(op.Imm)), nil
+		}
 		return asm.FormatLLVMFloat64Literal(float64(float32(op.Imm))), nil
 	case asm.OpSym:
 		if fv, ok := parseARMFloatDollar(op.Sym); ok {
-			return asm.FormatLLVMFloat64Literal(float64(float32(fv))), nil
+			if bits == 32 {
+				fv = float64(float32(fv))
+			}
+			return asm.FormatLLVMFloat64Literal(fv), nil
 		}
 	}
-	return "", fmt.Errorf("arm: unsupported f32 operand %s", op.String())
+	return "", fmt.Errorf("arm: unsupported f%d operand %s", bits, op.String())
 }
 
 func (c *armCtx) armStoreFloat(dst asm.Reg, cond string, val string, bits uint16) error {
+	em := c.em()
 	var raw64 string
 	if bits == 64 {
-		bc := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast double %s to i64\n", bc, val)
-		raw64 = "%" + bc
+		raw64 = em.Bitcast("double", val, "i64")
 	} else {
-		bc, ext := c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast float %s to i32\n", bc, val)
-		fmt.Fprintf(c.b, "  %%%s = zext i32 %%%s to i64\n", ext, bc)
-		raw64 = "%" + ext
+		raw64 = em.ZExt("i32", em.Bitcast("float", val, "i32"), "i64")
 	}
-	if cond == "" || strings.EqualFold(cond, "AL") {
-		return c.storeFReg(dst, raw64)
-	}
-	cv, err := c.condValue(cond)
-	if err != nil {
-		return err
-	}
-	oldV, err := c.loadFReg(dst)
-	if err != nil {
-		return err
-	}
-	sel := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = select i1 %s, i64 %s, i64 %s\n", sel, cv, raw64, oldV)
-	return c.storeFReg(dst, "%"+sel)
+	return c.storeFRegCond(dst, cond, raw64)
 }
 
 func parseARMFloatDollar(sym string) (float64, bool) {
@@ -881,11 +652,9 @@ func parseARMFloatDollar(sym string) (float64, bool) {
 }
 
 func (c *armCtx) lowerARMDeclarativeFP(spec asm.OpSpec, cond string, ins asm.Instr) error {
-	ty := "float"
-	suf := "f32"
+	em, ty, suf := c.em(), "float", "f32"
 	if spec.Width == 64 {
-		ty = "double"
-		suf = "f64"
+		ty, suf = "double", "f64"
 	}
 	switch spec.LLVMOp {
 	case "fadd", "fsub", "fmul", "fdiv", "fnmul":
@@ -900,24 +669,18 @@ func (c *armCtx) lowerARMDeclarativeFP(spec asm.OpSpec, cond string, ins asm.Ins
 		if err != nil {
 			return err
 		}
-		var lhs string
-		if len(ins.Args) == 2 {
-			lhs, err = c.armLoadFloat(dst, spec.Width)
-		} else {
-			lhs, err = c.armLoadFloat(ins.Args[1], spec.Width)
+		lhsOp := dst
+		if len(ins.Args) == 3 {
+			lhsOp = ins.Args[1]
 		}
+		lhs, err := c.armLoadFloat(lhsOp, spec.Width)
 		if err != nil {
 			return err
 		}
 		if spec.LLVMOp == "fnmul" {
-			m, neg := c.newTmp(), c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = fmul %s %s, %s\n", m, ty, lhs, src)
-			fmt.Fprintf(c.b, "  %%%s = fneg %s %%%s\n", neg, ty, m)
-			return c.armStoreFloat(dst.Reg, cond, "%"+neg, spec.Width)
+			return c.armStoreFloat(dst.Reg, cond, em.Unary("fneg", ty, em.Bin("fmul", ty, lhs, src)), spec.Width)
 		}
-		out := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = %s %s %s, %s\n", out, spec.LLVMOp, ty, lhs, src)
-		return c.armStoreFloat(dst.Reg, cond, "%"+out, spec.Width)
+		return c.armStoreFloat(dst.Reg, cond, em.Bin(spec.LLVMOp, ty, lhs, src), spec.Width)
 
 	case "fabs", "fneg", "fsqrt":
 		if len(ins.Args) != 2 || ins.Args[1].Kind != asm.OpReg {
@@ -927,16 +690,17 @@ func (c *armCtx) lowerARMDeclarativeFP(spec asm.OpSpec, cond string, ins asm.Ins
 		if err != nil {
 			return err
 		}
-		out := c.newTmp()
-		switch spec.LLVMOp {
-		case "fneg":
-			fmt.Fprintf(c.b, "  %%%s = fneg %s %s\n", out, ty, src)
-		case "fabs":
-			fmt.Fprintf(c.b, "  %%%s = call %s @llvm.fabs.%s(%s %s)\n", out, ty, suf, ty, src)
-		case "fsqrt":
-			fmt.Fprintf(c.b, "  %%%s = call %s @llvm.sqrt.%s(%s %s)\n", out, ty, suf, ty, src)
+		var out string
+		if spec.LLVMOp == "fneg" {
+			out = em.Unary("fneg", ty, src)
+		} else {
+			intr := "fabs"
+			if spec.LLVMOp == "fsqrt" {
+				intr = "sqrt"
+			}
+			out = em.Call(ty, fmt.Sprintf("@llvm.%s.%s", intr, suf), ty+" "+src)
 		}
-		return c.armStoreFloat(ins.Args[1].Reg, cond, "%"+out, spec.Width)
+		return c.armStoreFloat(ins.Args[1].Reg, cond, out, spec.Width)
 
 	case "fcmp":
 		if len(ins.Args) != 1 && len(ins.Args) != 2 {
@@ -945,33 +709,20 @@ func (c *armCtx) lowerARMDeclarativeFP(spec asm.OpSpec, cond string, ins asm.Ins
 		var lhs, rhs string
 		var err error
 		if len(ins.Args) == 1 {
-			// 1-operand CMPF/CMPD Fm compares Fm against 0.0.
-			lhs, err = c.armLoadFloat(ins.Args[0], spec.Width)
-			if err != nil {
+			if lhs, err = c.armLoadFloat(ins.Args[0], spec.Width); err != nil {
 				return err
 			}
 			rhs = "0.0"
 		} else {
-			// 2-operand Plan 9 CMPF/CMPD src, dst encodes VCMPE dst, src
-			// (comparing Args[1] against Args[0], matching Plan 9 CMP/SUB).
-			rhs, err = c.armLoadFloat(ins.Args[0], spec.Width)
-			if err != nil {
+			if rhs, err = c.armLoadFloat(ins.Args[0], spec.Width); err != nil {
 				return err
 			}
-			lhs, err = c.armLoadFloat(ins.Args[1], spec.Width)
-			if err != nil {
+			if lhs, err = c.armLoadFloat(ins.Args[1], spec.Width); err != nil {
 				return err
 			}
 		}
-		eq, lt, gt, uno := c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = fcmp oeq %s %s, %s\n", eq, ty, lhs, rhs)
-		fmt.Fprintf(c.b, "  %%%s = fcmp olt %s %s, %s\n", lt, ty, lhs, rhs)
-		fmt.Fprintf(c.b, "  %%%s = fcmp ogt %s %s, %s\n", gt, ty, lhs, rhs)
-		fmt.Fprintf(c.b, "  %%%s = fcmp uno %s %s, %s\n", uno, ty, lhs, rhs)
-		c01, cf := c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = or i1 %%%s, %%%s\n", c01, gt, eq)
-		fmt.Fprintf(c.b, "  %%%s = or i1 %%%s, %%%s\n", cf, c01, uno)
-		return c.setFlagsNZCV(cond, "%"+lt, "%"+eq, "%"+cf, "%"+uno)
+		eq, lt, gt, uno := em.FCmp("oeq", ty, lhs, rhs), em.FCmp("olt", ty, lhs, rhs), em.FCmp("ogt", ty, lhs, rhs), em.FCmp("uno", ty, lhs, rhs)
+		return c.setFlagsNZCV(cond, lt, eq, em.Bin("or", "i1", em.Bin("or", "i1", gt, eq), uno), uno)
 
 	case "f2f":
 		if len(ins.Args) != 2 || ins.Args[1].Kind != asm.OpReg {
@@ -981,13 +732,10 @@ func (c *armCtx) lowerARMDeclarativeFP(spec asm.OpSpec, cond string, ins asm.Ins
 		if err != nil {
 			return err
 		}
-		out := c.newTmp()
 		if spec.Width == 32 {
-			fmt.Fprintf(c.b, "  %%%s = fptrunc double %s to float\n", out, src)
-		} else {
-			fmt.Fprintf(c.b, "  %%%s = fpext float %s to double\n", out, src)
+			return c.armStoreFloat(ins.Args[1].Reg, cond, em.Cast("fptrunc", "double", src, "float"), 32)
 		}
-		return c.armStoreFloat(ins.Args[1].Reg, cond, "%"+out, spec.Width)
+		return c.armStoreFloat(ins.Args[1].Reg, cond, em.Cast("fpext", "float", src, "double"), 64)
 
 	case "f2i":
 		if len(ins.Args) != 2 || ins.Args[1].Kind != asm.OpReg {
@@ -1001,51 +749,30 @@ func (c *armCtx) lowerARMDeclarativeFP(spec asm.OpSpec, cond string, ins asm.Ins
 		if spec.SrcWidth == 64 {
 			srcTy = "double"
 		}
-		iv := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = fptosi %s %s to i32\n", iv, srcTy, src)
+		iv := em.Cast("fptosi", srcTy, src, "i32")
 		if strings.HasPrefix(string(ins.Args[1].Reg), "F") {
-			ext := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = zext i32 %%%s to i64\n", ext, iv)
-			if cond == "" || strings.EqualFold(cond, "AL") {
-				return c.storeFReg(ins.Args[1].Reg, "%"+ext)
-			}
-			cv, err := c.condValue(cond)
-			if err != nil {
-				return err
-			}
-			oldV, err := c.loadFReg(ins.Args[1].Reg)
-			if err != nil {
-				return err
-			}
-			sel := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = select i1 %s, i64 %%%s, i64 %s\n", sel, cv, ext, oldV)
-			return c.storeFReg(ins.Args[1].Reg, "%"+sel)
+			return c.storeFRegCond(ins.Args[1].Reg, cond, em.ZExt("i32", iv, "i64"))
 		}
-		return c.selectRegWrite(ins.Args[1].Reg, cond, "%"+iv)
+		return c.selectRegWrite(ins.Args[1].Reg, cond, iv)
 
 	case "i2f":
 		if len(ins.Args) != 2 || ins.Args[1].Kind != asm.OpReg {
 			return fmt.Errorf("arm %s expects src, Fdst: %q", spec.Op, ins.Raw)
 		}
 		var iv string
+		var err error
 		if ins.Args[0].Kind == asm.OpReg && strings.HasPrefix(string(ins.Args[0].Reg), "F") {
-			raw, err := c.loadFReg(ins.Args[0].Reg)
-			if err != nil {
-				return err
+			var raw string
+			if raw, err = c.loadFReg(ins.Args[0].Reg); err == nil {
+				iv = em.Trunc("i64", raw, "i32")
 			}
-			tr := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i32\n", tr, raw)
-			iv = "%" + tr
 		} else {
-			var err error
 			iv, err = c.eval32(ins.Args[0], false)
-			if err != nil {
-				return err
-			}
 		}
-		out := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = sitofp i32 %s to %s\n", out, iv, ty)
-		return c.armStoreFloat(ins.Args[1].Reg, cond, "%"+out, spec.Width)
+		if err != nil {
+			return err
+		}
+		return c.armStoreFloat(ins.Args[1].Reg, cond, em.Cast("sitofp", "i32", iv, ty), spec.Width)
 
 	case "mula", "muls", "nmula", "nmuls", "fmula", "fmuls", "fnmula", "fnmuls":
 		if (len(ins.Args) != 2 && len(ins.Args) != 3) || ins.Args[len(ins.Args)-1].Kind != asm.OpReg {
@@ -1056,12 +783,11 @@ func (c *armCtx) lowerARMDeclarativeFP(spec asm.OpSpec, cond string, ins asm.Ins
 		if err != nil {
 			return err
 		}
-		var b string
+		bOp := dstOp
 		if len(ins.Args) == 3 {
-			b, err = c.armLoadFloat(ins.Args[1], spec.Width)
-		} else {
-			b, err = c.armLoadFloat(dstOp, spec.Width)
+			bOp = ins.Args[1]
 		}
+		b, err := c.armLoadFloat(bOp, spec.Width)
 		if err != nil {
 			return err
 		}
@@ -1069,43 +795,27 @@ func (c *armCtx) lowerARMDeclarativeFP(spec asm.OpSpec, cond string, ins asm.Ins
 		if err != nil {
 			return err
 		}
-		fused := strings.HasPrefix(spec.LLVMOp, "f")
-		base := strings.TrimPrefix(spec.LLVMOp, "f")
-		negAcc := strings.HasPrefix(base, "n")
-		isSub := strings.HasSuffix(base, "s")
+		fused, base := strings.HasPrefix(spec.LLVMOp, "f"), strings.TrimPrefix(spec.LLVMOp, "f")
+		negAcc, isSub := strings.HasPrefix(base, "n"), strings.HasSuffix(base, "s")
 		if fused {
 			if isSub != negAcc {
-				na := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = fneg %s %s\n", na, ty, a)
-				a = "%" + na
+				a = em.Unary("fneg", ty, a)
 			}
 			if negAcc {
-				nc := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = fneg %s %s\n", nc, ty, acc)
-				acc = "%" + nc
+				acc = em.Unary("fneg", ty, acc)
 			}
-			res := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = call %s @llvm.fma.%s(%s %s, %s %s, %s %s)\n", res, ty, suf, ty, a, ty, b, ty, acc)
-			return c.armStoreFloat(dstOp.Reg, cond, "%"+res, spec.Width)
+			return c.armStoreFloat(dstOp.Reg, cond, em.Call(ty, "@llvm.fma."+suf, fmt.Sprintf("%s %s, %s %s, %s %s", ty, a, ty, b, ty, acc)), spec.Width)
 		}
-		prod := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = fmul %s %s, %s\n", prod, ty, a, b)
+		prod := em.Bin("fmul", ty, a, b)
 		if isSub {
-			res := c.newTmp()
 			if negAcc {
-				fmt.Fprintf(c.b, "  %%%s = fsub %s %%%s, %s\n", res, ty, prod, acc)
-			} else {
-				fmt.Fprintf(c.b, "  %%%s = fsub %s %s, %%%s\n", res, ty, acc, prod)
+				return c.armStoreFloat(dstOp.Reg, cond, em.Bin("fsub", ty, prod, acc), spec.Width)
 			}
-			return c.armStoreFloat(dstOp.Reg, cond, "%"+res, spec.Width)
+			return c.armStoreFloat(dstOp.Reg, cond, em.Bin("fsub", ty, acc, prod), spec.Width)
 		}
-		sum := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = fadd %s %s, %%%s\n", sum, ty, acc, prod)
-		out := "%" + sum
+		out := em.Bin("fadd", ty, acc, prod)
 		if negAcc {
-			neg := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = fneg %s %%%s\n", neg, ty, sum)
-			out = "%" + neg
+			out = em.Unary("fneg", ty, out)
 		}
 		return c.armStoreFloat(dstOp.Reg, cond, out, spec.Width)
 	}
@@ -1122,82 +832,56 @@ func (c *armCtx) lowerARMMOVFOrD(op, cond string, postInc bool, ins asm.Instr) e
 	}
 	src, dst := ins.Args[0], ins.Args[1]
 	if cond != "" && (armMoveReadsMemory(src) || dst.Kind == asm.OpMem || dst.Kind == asm.OpSym || dst.Kind == asm.OpFP) {
-		return c.emitConditionalEffect(cond, func() error {
-			return c.lowerARMMOVFOrD(op, "", postInc, ins)
-		})
+		return c.emitConditionalEffect(cond, func() error { return c.lowerARMMOVFOrD(op, "", postInc, ins) })
 	}
-	isF := func(o asm.Operand) bool {
-		return o.Kind == asm.OpReg && strings.HasPrefix(string(o.Reg), "F")
-	}
-	loadRaw := func(o asm.Operand) (string, error) {
-		switch {
-		case isF(o):
-			raw, err := c.loadFReg(o.Reg)
-			if err != nil {
-				return "", err
-			}
-			if bits == 32 {
-				tr := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i32\n", tr, raw)
-				return "%" + tr, nil
-			}
-			return raw, nil
-		case o.Kind == asm.OpMem:
-			return c.loadMem(o.Mem, bits, postInc, false)
-		case o.Kind == asm.OpFP:
-			if bits == 32 {
-				return c.evalFPValue32(o)
-			}
-			return c.evalFPValue64(o)
-		case o.Kind == asm.OpSym:
-			if fv, ok := parseARMFloatDollar(o.Sym); ok {
-				if bits == 32 {
-					return strconv.FormatInt(int64(int32(math.Float32bits(float32(fv)))), 10), nil
-				}
-				return strconv.FormatInt(int64(math.Float64bits(fv)), 10), nil
-			}
-			p, err := c.ptrFromSB(o.Sym)
-			if err != nil {
-				return "", err
-			}
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = load i%d, ptr %s\n", t, bits, p)
-			return "%" + t, nil
-		case o.Kind == asm.OpImm:
-			if bits == 32 {
-				return strconv.FormatInt(int64(int32(math.Float32bits(float32(o.Imm)))), 10), nil
-			}
-			return strconv.FormatInt(int64(math.Float64bits(float64(o.Imm))), 10), nil
-		default:
-			return "", fmt.Errorf("arm %s unsupported src: %q", op, ins.Raw)
+	em := c.em()
+	isF := func(o asm.Operand) bool { return o.Kind == asm.OpReg && strings.HasPrefix(string(o.Reg), "F") }
+	var val string
+	var err error
+	switch {
+	case isF(src):
+		if val, err = c.loadFReg(src.Reg); err == nil && bits == 32 {
+			val = em.Trunc("i64", val, "i32")
 		}
+	case src.Kind == asm.OpMem:
+		val, err = c.loadMem(src.Mem, bits, postInc, false)
+	case src.Kind == asm.OpFP:
+		if bits == 32 {
+			val, err = c.evalFPValue32(src)
+		} else {
+			val, err = c.evalFPValue64(src)
+		}
+	case src.Kind == asm.OpSym:
+		if fv, ok := parseARMFloatDollar(src.Sym); ok {
+			if bits == 32 {
+				val = strconv.FormatInt(int64(int32(math.Float32bits(float32(fv)))), 10)
+			} else {
+				val = strconv.FormatInt(int64(math.Float64bits(fv)), 10)
+			}
+		} else {
+			var p string
+			if p, err = c.ptrFromSB(src.Sym); err == nil {
+				val = em.Load(fmt.Sprintf("i%d", bits), p)
+			}
+		}
+	case src.Kind == asm.OpImm:
+		if bits == 32 {
+			val = strconv.FormatInt(int64(int32(math.Float32bits(float32(src.Imm)))), 10)
+		} else {
+			val = strconv.FormatInt(int64(math.Float64bits(float64(src.Imm))), 10)
+		}
+	default:
+		return fmt.Errorf("arm %s unsupported src: %q", op, ins.Raw)
 	}
-	val, err := loadRaw(src)
 	if err != nil {
 		return err
 	}
 	switch {
 	case isF(dst):
-		v64 := val
 		if bits == 32 {
-			ext := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", ext, val)
-			v64 = "%" + ext
+			val = em.ZExt("i32", val, "i64")
 		}
-		if cond == "" || strings.EqualFold(cond, "AL") {
-			return c.storeFReg(dst.Reg, v64)
-		}
-		cv, err := c.condValue(cond)
-		if err != nil {
-			return err
-		}
-		oldV, err := c.loadFReg(dst.Reg)
-		if err != nil {
-			return err
-		}
-		sel := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = select i1 %s, i64 %s, i64 %s\n", sel, cv, v64, oldV)
-		return c.storeFReg(dst.Reg, "%"+sel)
+		return c.storeFRegCond(dst.Reg, cond, val)
 	case dst.Kind == asm.OpMem:
 		return c.storeMem(dst.Mem, bits, postInc, val)
 	case dst.Kind == asm.OpFP:
@@ -1210,7 +894,7 @@ func (c *armCtx) lowerARMMOVFOrD(op, cond string, postInc bool, ins asm.Instr) e
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(c.b, "  store i%d %s, ptr %s\n", bits, val, p)
+		em.Store(fmt.Sprintf("i%d", bits), val, p)
 		return nil
 	default:
 		return fmt.Errorf("arm %s unsupported dst: %q", op, ins.Raw)

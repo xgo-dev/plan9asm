@@ -818,6 +818,13 @@ func extractSupportedOps(repoRoot, goarch string) (map[string]struct{}, error) {
 			}
 		}
 	}
+	if _, err := os.Stat(filepath.Join(repoRoot, "internal", internalDir, "ops.go")); err == nil {
+		for _, op := range plan9asm.DeclarativeOpNames(goarch) {
+			if nop := normalizeOp(op); nop != "" {
+				supported[nop] = struct{}{}
+			}
+		}
+	}
 	return supported, nil
 }
 

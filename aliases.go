@@ -3,6 +3,8 @@ package plan9asm
 import (
 	"fmt"
 	"github.com/xgo-dev/llvm"
+	"github.com/xgo-dev/plan9asm/internal/arm"
+	"github.com/xgo-dev/plan9asm/internal/arm64"
 	"github.com/xgo-dev/plan9asm/internal/asm"
 	"github.com/xgo-dev/plan9asm/internal/native"
 	"github.com/xgo-dev/plan9asm/internal/preprocess"
@@ -158,6 +160,21 @@ func DescribeInstruction(arch Arch, goarch string, ins Instr) InstructionDescrip
 // InstructionFamily groups opcodes by architectural function.
 func InstructionFamily(arch Arch, op string) string {
 	return asm.InstructionFamily(arch, op)
+}
+
+// DeclarativeOpNames returns all opcodes registered in the declarative OpTables
+// for goarch ("386", "amd64", "arm", "arm64", "wasm").
+func DeclarativeOpNames(goarch string) []string {
+	switch goarch {
+	case "386", "amd64":
+		return x86.DeclarativeOpNames()
+	case "arm64":
+		return arm64.DeclarativeOpNames()
+	case "arm":
+		return arm.DeclarativeOpNames()
+	default:
+		return nil
+	}
 }
 
 // ProbeInstruction runs one instruction through the real lowering pipeline.

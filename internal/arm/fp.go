@@ -49,40 +49,31 @@ func (c *armCtx) storeFPMove(off int64, bits int, value string) error {
 		ptr = c.fpResAllocaIdx[slot.Index]
 		c.fpResWritten[slot.Index] = true
 	}
+	em := c.em()
 	if off != slot.Offset {
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = getelementptr i8, ptr %s, i32 %d\n", t, ptr, off-slot.Offset)
-		ptr = "%" + t
+		ptr = em.GEP("i8", ptr, "i32", fmt.Sprintf("%d", off-slot.Offset))
 	}
+	ty := fmt.Sprintf("i%d", bits)
 	if bits < 32 {
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = trunc i32 %s to i%d\n", t, value, bits)
-		value = "%" + t
+		value = em.Trunc("i32", value, ty)
 	}
-	fmt.Fprintf(c.b, "  store i%d %s, ptr %s, align 1\n", bits, value, ptr)
+	em.StoreAlign(ty, value, ptr, 1)
 	return nil
 }
 
 func (c *armCtx) storeFPScalar32(typ asm.LLVMType, slot, v32 string) error {
+	em := c.em()
 	switch typ {
 	case asm.I32:
-		fmt.Fprintf(c.b, "  store i32 %s, ptr %s, align 1\n", v32, slot)
+		em.StoreAlign("i32", v32, slot, 1)
 	case asm.LLVMType("float"):
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast i32 %s to float\n", t, v32)
-		fmt.Fprintf(c.b, "  store float %%%s, ptr %s, align 1\n", t, slot)
+		em.StoreAlign("float", em.Bitcast("i32", v32, "float"), slot, 1)
 	case asm.I16, asm.I8, asm.I1:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = trunc i32 %s to %s\n", t, v32, typ)
-		fmt.Fprintf(c.b, "  store %s %%%s, ptr %s, align 1\n", typ, t, slot)
+		em.StoreAlign(string(typ), em.Trunc("i32", v32, string(typ)), slot, 1)
 	case asm.Ptr:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = inttoptr i32 %s to ptr\n", t, v32)
-		fmt.Fprintf(c.b, "  store ptr %%%s, ptr %s, align 1\n", t, slot)
+		em.StoreAlign("ptr", em.IntToPtr("i32", v32), slot, 1)
 	case asm.I64:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", t, v32)
-		fmt.Fprintf(c.b, "  store i64 %%%s, ptr %s, align 1\n", t, slot)
+		em.StoreAlign("i64", em.ZExt("i32", v32, "i64"), slot, 1)
 	default:
 		return fmt.Errorf("unsupported type %q", typ)
 	}
@@ -90,14 +81,13 @@ func (c *armCtx) storeFPScalar32(typ asm.LLVMType, slot, v32 string) error {
 }
 
 func (c *armCtx) storeFP64(off int64, v64 string) error {
+	em := c.em()
 	storeOne := func(typ asm.LLVMType, slot string) error {
 		switch typ {
 		case asm.I64:
-			fmt.Fprintf(c.b, "  store i64 %s, ptr %s, align 1\n", v64, slot)
+			em.StoreAlign("i64", v64, slot, 1)
 		case asm.LLVMType("double"):
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = bitcast i64 %s to double\n", t, v64)
-			fmt.Fprintf(c.b, "  store double %%%s, ptr %s, align 1\n", t, slot)
+			em.StoreAlign("double", em.Bitcast("i64", v64, "double"), slot, 1)
 		default:
 			return fmt.Errorf("unsupported 64-bit FP slot type %q", typ)
 		}
@@ -123,38 +113,33 @@ func (c *armCtx) loadFPResult(slot asm.FrameSlot) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("arm: missing FP result alloca for index %d", slot.Index)
 	}
-	t := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = load %s, ptr %s, align 1\n", t, slot.Type, p)
-	return "%" + t, nil
+	return c.em().LoadAlign(string(slot.Type), p, 1), nil
+}
+
+func (c *armCtx) packI32Pair(lo32, hi32 string) string {
+	em := c.em()
+	return em.Bin("or", "i64", em.ZExt("i32", lo32, "i64"), em.Bin("shl", "i64", em.ZExt("i32", hi32, "i64"), "32"))
 }
 
 func (c *armCtx) loadRetSlotFallback(slot asm.FrameSlot) (string, error) {
-	v32, err := c.loadReg(asm.Reg("R0"))
+	v32, err := c.loadReg("R0")
 	if err != nil {
 		return "", err
 	}
+	em := c.em()
 	switch slot.Type {
 	case asm.I32:
 		return v32, nil
 	case asm.I16, asm.I8, asm.I1:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = trunc i32 %s to %s\n", t, v32, slot.Type)
-		return "%" + t, nil
+		return em.Trunc("i32", v32, string(slot.Type)), nil
 	case asm.Ptr:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = inttoptr i32 %s to ptr\n", t, v32)
-		return "%" + t, nil
+		return em.IntToPtr("i32", v32), nil
 	case asm.I64:
 		vHi, err := c.loadReg("R1")
 		if err != nil {
 			return "", err
 		}
-		lo, hi, shifted, joined := c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", lo, v32)
-		fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", hi, vHi)
-		fmt.Fprintf(c.b, "  %%%s = shl i64 %%%s, 32\n", shifted, hi)
-		fmt.Fprintf(c.b, "  %%%s = or i64 %%%s, %%%s\n", joined, lo, shifted)
-		return "%" + joined, nil
+		return c.packI32Pair(v32, vHi), nil
 	default:
 		return "", fmt.Errorf("arm: unsupported fallback return type %q", slot.Type)
 	}
@@ -170,6 +155,7 @@ func (c *armCtx) evalFrameMove32(src asm.Operand, bits int) (string, error) {
 				return c.evalFPValue32(src)
 			}
 		}
+		em, ty := c.em(), fmt.Sprintf("i%d", bits)
 		for _, slots := range [][]asm.FrameSlot{c.fpResults, c.sig.Frame.Params} {
 			for _, slot := range slots {
 				if !slot.Contains(src.FPOffset, int64(bits/8), 4) {
@@ -180,18 +166,13 @@ func (c *armCtx) evalFrameMove32(src asm.Operand, bits int) (string, error) {
 					ptr = c.fpResAllocaIdx[slot.Index]
 				}
 				if delta := src.FPOffset - slot.Offset; delta != 0 {
-					p := c.newTmp()
-					fmt.Fprintf(c.b, "  %%%s = getelementptr i8, ptr %s, i32 %d\n", p, ptr, delta)
-					ptr = "%" + p
+					ptr = em.GEP("i8", ptr, "i32", fmt.Sprintf("%d", delta))
 				}
-				v := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = load i%d, ptr %s, align 1\n", v, bits, ptr)
+				v := em.LoadAlign(ty, ptr, 1)
 				if bits < 32 {
-					z := c.newTmp()
-					fmt.Fprintf(c.b, "  %%%s = zext i%d %%%s to i32\n", z, bits, v)
-					v = z
+					v = em.ZExt(ty, v, "i32")
 				}
-				return "%" + v, nil
+				return v, nil
 			}
 		}
 	}

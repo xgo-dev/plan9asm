@@ -2,10 +2,30 @@ package x86
 
 import (
 	"fmt"
+
 	"github.com/xgo-dev/plan9asm/internal/asm"
 )
 
+func x86WidthSuffix(s string) (ty asm.LLVMType, align int, bits int, ok bool) {
+	if len(s) == 0 {
+		return "", 0, 0, false
+	}
+	switch s[len(s)-1] {
+	case 'B':
+		return asm.I8, 1, 8, true
+	case 'W':
+		return asm.I16, 2, 16, true
+	case 'L':
+		return asm.I32, 4, 32, true
+	case 'Q':
+		return asm.I64, 8, 64, true
+	default:
+		return "", 0, 0, false
+	}
+}
+
 func (c *amd64Ctx) lowerAtomic(op asm.Op, ins asm.Instr) (ok bool, terminated bool, err error) {
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	switch op {
 	case "LOCK":
 		// LOCK is a prefix in Plan 9 syntax; record it so the following memory
@@ -13,134 +33,83 @@ func (c *amd64Ctx) lowerAtomic(op asm.Op, ins asm.Instr) (ok bool, terminated bo
 		c.lockPrefix = true
 		return true, false, nil
 
-	case "CMPXCHG8B":
+	case "CMPXCHG8B", "CMPXCHG16B":
 		if len(ins.Args) != 1 || !isX86MemOp(ins.Args[0]) {
-			return true, false, fmt.Errorf("amd64 CMPXCHG8B expects mem: %q", ins.Raw)
+			return true, false, fmt.Errorf("amd64 %s expects mem: %q", op, ins.Raw)
 		}
-		word := func(r asm.Reg) (string, error) {
-			return c.evalIntSized(asm.Operand{Kind: asm.OpReg, Reg: r}, asm.I32)
+		halfTy, fullTy, shift, align := asm.I32, "i64", "32", 8
+		if op == "CMPXCHG16B" {
+			halfTy, fullTy, shift, align = asm.I64, "i128", "64", 16
 		}
-		ax, err := word(asm.AX)
+		loadHalf := func(r asm.Reg) (string, error) {
+			if halfTy == asm.I64 {
+				return c.loadReg(r)
+			}
+			return c.evalIntSized(asm.Operand{Kind: asm.OpReg, Reg: r}, halfTy)
+		}
+		ax, err := loadHalf(asm.AX)
 		if err != nil {
 			return true, false, err
 		}
-		dx, err := word(asm.DX)
+		dx, err := loadHalf(asm.DX)
 		if err != nil {
 			return true, false, err
 		}
-		bx, err := word(asm.BX)
+		bx, err := loadHalf(asm.BX)
 		if err != nil {
 			return true, false, err
 		}
-		cx, err := word(asm.CX)
+		cx, err := loadHalf(asm.CX)
 		if err != nil {
 			return true, false, err
 		}
-		pair := func(lo, hi string) string {
-			lo64 := c.newTmp()
-			hi64 := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", lo64, lo)
-			fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", hi64, hi)
-			shifted := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = shl i64 %%%s, 32\n", shifted, hi64)
-			out := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = or i64 %%%s, %%%s\n", out, shifted, lo64)
-			return "%" + out
+		pack := func(lo, hi string) string {
+			return em.Bin("or", fullTy,
+				em.Bin("shl", fullTy, em.ZExt(string(halfTy), hi, fullTy), shift),
+				em.ZExt(string(halfTy), lo, fullTy))
 		}
-		expected := pair(ax, dx)
-		desired := pair(bx, cx)
-		ptr, ptrType, err := c.resolveMemPtr(ins.Args[0])
-		if err != nil {
-			return true, false, err
-		}
-		if ptrType != "ptr" {
-			return true, false, fmt.Errorf("amd64 CMPXCHG8B does not support segment-relative memory: %q", ins.Raw)
-		}
-		result := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = cmpxchg ptr %s, i64 %s, i64 %s seq_cst seq_cst, align 8\n", result, ptr, expected, desired)
-		old := c.newTmp()
-		success := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = extractvalue { i64, i1 } %%%s, 0\n", old, result)
-		fmt.Fprintf(c.b, "  %%%s = extractvalue { i64, i1 } %%%s, 1\n", success, result)
-		oldLo := c.newTmp()
-		oldHiShift := c.newTmp()
-		oldHi := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = trunc i64 %%%s to i32\n", oldLo, old)
-		fmt.Fprintf(c.b, "  %%%s = lshr i64 %%%s, 32\n", oldHiShift, old)
-		fmt.Fprintf(c.b, "  %%%s = trunc i64 %%%s to i32\n", oldHi, oldHiShift)
-		if err := c.storeRegSized(asm.AX, asm.I32, "%"+oldLo); err != nil {
-			return true, false, err
-		}
-		if err := c.storeRegSized(asm.DX, asm.I32, "%"+oldHi); err != nil {
-			return true, false, err
-		}
-		fmt.Fprintf(c.b, "  store i1 %%%s, ptr %s\n", success, c.flagsZSlot)
-		return true, false, nil
-
-	case "CMPXCHG16B":
-		if len(ins.Args) != 1 || !isX86MemOp(ins.Args[0]) {
-			return true, false, fmt.Errorf("amd64 CMPXCHG16B expects mem: %q", ins.Raw)
-		}
-		ax, err := c.loadReg(asm.AX)
-		if err != nil {
-			return true, false, err
-		}
-		dx, err := c.loadReg(asm.DX)
-		if err != nil {
-			return true, false, err
-		}
-		bx, err := c.loadReg(asm.BX)
-		if err != nil {
-			return true, false, err
-		}
-		cx, err := c.loadReg(asm.CX)
-		if err != nil {
-			return true, false, err
-		}
-		pack128 := func(lo, hi string) string {
-			lo128, hi128, sh, out := c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = zext i64 %s to i128\n", lo128, lo)
-			fmt.Fprintf(c.b, "  %%%s = zext i64 %s to i128\n", hi128, hi)
-			fmt.Fprintf(c.b, "  %%%s = shl i128 %%%s, 64\n", sh, hi128)
-			fmt.Fprintf(c.b, "  %%%s = or i128 %%%s, %%%s\n", out, sh, lo128)
-			return "%" + out
-		}
-		expected := pack128(ax, dx)
-		desired := pack128(bx, cx)
 		ptr, err := c.amd64AtomicPtrFromOp(ins.Args[0])
 		if err != nil {
+			if op == "CMPXCHG8B" {
+				ptr2, ptrType, rerr := c.resolveMemPtr(ins.Args[0])
+				if rerr != nil {
+					return true, false, rerr
+				}
+				if ptrType != "ptr" {
+					return true, false, fmt.Errorf("amd64 CMPXCHG8B does not support segment-relative memory: %q", ins.Raw)
+				}
+				ptr = ptr2
+			} else {
+				return true, false, err
+			}
+		}
+		res := c.newTmp()
+		fmt.Fprintf(c.b, "  %%%s = cmpxchg ptr %s, %s %s, %s %s seq_cst seq_cst, align %d\n", res, ptr, fullTy, pack(ax, dx), fullTy, pack(bx, cx), align)
+		aggTy := fmt.Sprintf("{ %s, i1 }", fullTy)
+		old := em.ExtractValue(aggTy, "%"+res, 0)
+		success := em.ExtractValue(aggTy, "%"+res, 1)
+		oldLo := em.Trunc(fullTy, old, string(halfTy))
+		oldHi := em.Trunc(fullTy, em.Bin("lshr", fullTy, old, shift), string(halfTy))
+		storeHalf := func(r asm.Reg, v string) error {
+			if halfTy == asm.I64 {
+				return c.storeReg(r, v)
+			}
+			return c.storeRegSized(r, halfTy, v)
+		}
+		if err := storeHalf(asm.AX, oldLo); err != nil {
 			return true, false, err
 		}
-		res, old, okv, oldLo, oldHiSh, oldHi := c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = cmpxchg ptr %s, i128 %s, i128 %s seq_cst seq_cst, align 16\n", res, ptr, expected, desired)
-		fmt.Fprintf(c.b, "  %%%s = extractvalue { i128, i1 } %%%s, 0\n", old, res)
-		fmt.Fprintf(c.b, "  %%%s = extractvalue { i128, i1 } %%%s, 1\n", okv, res)
-		fmt.Fprintf(c.b, "  %%%s = trunc i128 %%%s to i64\n", oldLo, old)
-		fmt.Fprintf(c.b, "  %%%s = lshr i128 %%%s, 64\n", oldHiSh, old)
-		fmt.Fprintf(c.b, "  %%%s = trunc i128 %%%s to i64\n", oldHi, oldHiSh)
-		if err := c.storeReg(asm.AX, "%"+oldLo); err != nil {
+		if err := storeHalf(asm.DX, oldHi); err != nil {
 			return true, false, err
 		}
-		if err := c.storeReg(asm.DX, "%"+oldHi); err != nil {
-			return true, false, err
-		}
-		fmt.Fprintf(c.b, "  store i1 %%%s, ptr %s\n", okv, c.flagsZSlot)
+		em.Store("i1", success, c.flagsZSlot)
 		return true, false, nil
 
 	case "CMPXCHGB", "CMPXCHGW", "CMPXCHGL", "CMPXCHGQ":
 		if len(ins.Args) != 2 || (!isX86MemOp(ins.Args[1]) && ins.Args[1].Kind != asm.OpReg && ins.Args[1].Kind != asm.OpFP) {
 			return true, false, fmt.Errorf("amd64 %s expects src, mem/reg: %q", op, ins.Raw)
 		}
-		ty := asm.I32
-		align := 4
-		switch op {
-		case "CMPXCHGB":
-			ty, align = asm.I8, 1
-		case "CMPXCHGW":
-			ty, align = asm.I16, 2
-		case "CMPXCHGQ":
-			ty, align = asm.I64, 8
-		}
+		ty, align, _, _ := x86WidthSuffix(string(op))
 		exp, err := c.evalIntSized(asm.Operand{Kind: asm.OpReg, Reg: asm.AX}, ty)
 		if err != nil {
 			return true, false, err
@@ -154,14 +123,11 @@ func (c *amd64Ctx) lowerAtomic(op asm.Op, ins asm.Instr) (ok bool, terminated bo
 			if err != nil {
 				return true, false, err
 			}
-			eq, nextDst, nextAX := c.newTmp(), c.newTmp(), c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = icmp eq %s %s, %s\n", eq, ty, cur, exp)
-			fmt.Fprintf(c.b, "  %%%s = select i1 %%%s, %s %s, %s %s\n", nextDst, eq, ty, newv, ty, cur)
-			fmt.Fprintf(c.b, "  %%%s = select i1 %%%s, %s %s, %s %s\n", nextAX, eq, ty, exp, ty, cur)
-			if err := c.storeRegSized(ins.Args[1].Reg, ty, "%"+nextDst); err != nil {
+			eq := em.ICmp("eq", string(ty), cur, exp)
+			if err := c.storeRegSized(ins.Args[1].Reg, ty, em.Select(eq, string(ty), newv, cur)); err != nil {
 				return true, false, err
 			}
-			if err := c.storeRegSized(asm.AX, ty, "%"+nextAX); err != nil {
+			if err := c.storeRegSized(asm.AX, ty, em.Select(eq, string(ty), exp, cur)); err != nil {
 				return true, false, err
 			}
 			c.setCmpFlagsSized(ty, exp, cur)
@@ -173,12 +139,11 @@ func (c *amd64Ctx) lowerAtomic(op asm.Op, ins asm.Instr) (ok bool, terminated bo
 		}
 		cx := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = cmpxchg ptr %s, %s %s, %s %s seq_cst seq_cst, align %d\n", cx, ptr, ty, exp, ty, newv, align)
-		old := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = extractvalue {%s, i1} %%%s, 0\n", old, ty, cx)
-		if err := c.storeRegSized(asm.AX, ty, "%"+old); err != nil {
+		old := em.ExtractValue(fmt.Sprintf("{%s, i1}", ty), "%"+cx, 0)
+		if err := c.storeRegSized(asm.AX, ty, old); err != nil {
 			return true, false, err
 		}
-		c.setCmpFlagsSized(ty, exp, "%"+old)
+		c.setCmpFlagsSized(ty, exp, old)
 		return true, false, nil
 
 	case "XADDB", "XADDW", "XADDL", "XADDQ":
@@ -186,15 +151,7 @@ func (c *amd64Ctx) lowerAtomic(op asm.Op, ins asm.Instr) (ok bool, terminated bo
 			return true, false, fmt.Errorf("amd64 %s expects srcReg, mem/reg: %q", op, ins.Raw)
 		}
 		srcReg := ins.Args[0]
-		ty := asm.I32
-		switch op {
-		case "XADDB":
-			ty = asm.I8
-		case "XADDW":
-			ty = asm.I16
-		case "XADDQ":
-			ty = asm.I64
-		}
+		ty, _, _, _ := x86WidthSuffix(string(op))
 		src, err := c.evalIntSized(srcReg, ty)
 		if err != nil {
 			return true, false, err
@@ -204,15 +161,14 @@ func (c *amd64Ctx) lowerAtomic(op asm.Op, ins asm.Instr) (ok bool, terminated bo
 			if err != nil {
 				return true, false, err
 			}
-			sum := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = add %s %s, %s\n", sum, ty, dst, src)
+			sum := em.Bin("add", string(ty), dst, src)
 			if err := c.storeRegSized(srcReg.Reg, ty, dst); err != nil {
 				return true, false, err
 			}
-			if err := c.storeRegSized(ins.Args[1].Reg, ty, "%"+sum); err != nil {
+			if err := c.storeRegSized(ins.Args[1].Reg, ty, sum); err != nil {
 				return true, false, err
 			}
-			c.setAddFlagsSized(ty, dst, src, "%"+sum)
+			c.setAddFlagsSized(ty, dst, src, sum)
 			return true, false, nil
 		}
 		ptr, err := c.amd64AtomicPtrFromOp(ins.Args[1])
@@ -224,9 +180,7 @@ func (c *amd64Ctx) lowerAtomic(op asm.Op, ins asm.Instr) (ok bool, terminated bo
 		if err := c.storeRegSized(srcReg.Reg, ty, "%"+old); err != nil {
 			return true, false, err
 		}
-		sum := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = add %s %%%s, %s\n", sum, ty, old, src)
-		c.setAddFlagsSized(ty, "%"+old, src, "%"+sum)
+		c.setAddFlagsSized(ty, "%"+old, src, em.Bin("add", string(ty), "%"+old, src))
 		return true, false, nil
 
 	case "XCHGB", "XCHGW", "XCHGL", "XCHGQ":
@@ -240,17 +194,8 @@ func (c *amd64Ctx) lowerAtomic(op asm.Op, ins asm.Instr) (ok bool, terminated bo
 		if srcReg.Kind != asm.OpReg {
 			return true, false, fmt.Errorf("amd64 %s expects register src: %q", op, ins.Raw)
 		}
-		ty := asm.I8
-		switch op {
-		case "XCHGW":
-			ty = asm.I16
-		case "XCHGL":
-			ty = asm.I32
-		case "XCHGQ":
-			ty = asm.I64
-		}
+		ty, _, _, _ := x86WidthSuffix(string(op))
 		if dstArg.Kind == asm.OpReg {
-			dstReg := dstArg.Reg
 			srcT, err := c.evalIntSized(srcReg, ty)
 			if err != nil {
 				return true, false, err
@@ -262,7 +207,7 @@ func (c *amd64Ctx) lowerAtomic(op asm.Op, ins asm.Instr) (ok bool, terminated bo
 			if err := c.storeRegSized(srcReg.Reg, ty, dstT); err != nil {
 				return true, false, err
 			}
-			return true, false, c.storeRegSized(dstReg, ty, srcT)
+			return true, false, c.storeRegSized(dstArg.Reg, ty, srcT)
 		}
 		if dstArg.Kind != asm.OpMem && dstArg.Kind != asm.OpSym && dstArg.Kind != asm.OpFP {
 			return true, false, fmt.Errorf("amd64 %s expects srcReg, mem/reg: %q", op, ins.Raw)
@@ -283,15 +228,7 @@ func (c *amd64Ctx) lowerAtomic(op asm.Op, ins asm.Instr) (ok bool, terminated bo
 		if len(ins.Args) != 2 || (!isX86MemOp(ins.Args[1]) && ins.Args[1].Kind != asm.OpFP) {
 			return false, false, nil
 		}
-		ty := asm.I8
-		switch op {
-		case "ORW", "ANDW":
-			ty = asm.I16
-		case "ORL", "ANDL":
-			ty = asm.I32
-		case "ORQ", "ANDQ":
-			ty = asm.I64
-		}
+		ty, _, _, _ := x86WidthSuffix(string(op))
 		src64, err := c.evalI64(ins.Args[0])
 		if err != nil {
 			return true, false, err
@@ -305,16 +242,14 @@ func (c *amd64Ctx) lowerAtomic(op asm.Op, ins asm.Instr) (ok bool, terminated bo
 			return true, false, err
 		}
 		rmw := "or"
-		if op == "ANDB" || op == "ANDW" || op == "ANDL" || op == "ANDQ" {
+		if string(op)[0] == 'A' {
 			rmw = "and"
 		}
 		tmp := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = atomicrmw %s ptr %s, %s %s seq_cst\n", tmp, rmw, ptr, ty, src)
 		// atomicrmw returns the old value, while x86 logical instructions set
 		// flags from the new value. LOCK does not alter that flag behavior.
-		out := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = %s %s %%%s, %s\n", out, rmw, ty, tmp, src)
-		c.setLogicFlagsSized(ty, "%"+out)
+		c.setLogicFlagsSized(ty, em.Bin(rmw, string(ty), "%"+tmp, src))
 		return true, false, nil
 	}
 	return false, false, nil
@@ -373,22 +308,12 @@ func (c *amd64Ctx) lowerLockedRMW(op asm.Op, ins asm.Instr) (ok bool, terminated
 	if len(s) < 4 {
 		return false, false, nil
 	}
-	ty := asm.I64
-	align := 8
-	bits := 64
-	switch s[len(s)-1] {
-	case 'B':
-		ty, align, bits = asm.I8, 1, 8
-	case 'W':
-		ty, align, bits = asm.I16, 2, 16
-	case 'L':
-		ty, align, bits = asm.I32, 4, 32
-	case 'Q':
-		ty, align, bits = asm.I64, 8, 64
-	default:
+	ty, align, bits, okW := x86WidthSuffix(s)
+	if !okW {
 		return false, false, nil
 	}
 	stem := s[:len(s)-1]
+	em := asm.NewIREmitter(c.b, c.newTmp)
 
 	switch stem {
 	case "ADD", "SUB", "XOR":
@@ -403,22 +328,17 @@ func (c *amd64Ctx) lowerLockedRMW(op asm.Op, ins asm.Instr) (ok bool, terminated
 		if err != nil {
 			return true, false, err
 		}
-		rmw := "add"
-		if stem == "SUB" {
-			rmw = "sub"
-		} else if stem == "XOR" {
-			rmw = "xor"
-		}
-		old, out := c.newTmp(), c.newTmp()
+		rmw := map[string]string{"ADD": "add", "SUB": "sub", "XOR": "xor"}[stem]
+		old := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = atomicrmw %s ptr %s, %s %s seq_cst\n", old, rmw, ptr, ty, rhs)
-		fmt.Fprintf(c.b, "  %%%s = %s %s %%%s, %s\n", out, rmw, ty, old, rhs)
+		out := em.Bin(rmw, string(ty), "%"+old, rhs)
 		switch stem {
 		case "ADD":
-			c.setAddFlagsSized(ty, "%"+old, rhs, "%"+out)
+			c.setAddFlagsSized(ty, "%"+old, rhs, out)
 		case "SUB":
-			c.setSubFlagsSized(ty, "%"+old, rhs, "%"+out)
+			c.setSubFlagsSized(ty, "%"+old, rhs, out)
 		default:
-			c.setLogicFlagsSized(ty, "%"+out)
+			c.setLogicFlagsSized(ty, out)
 		}
 		return true, false, nil
 
@@ -434,10 +354,9 @@ func (c *amd64Ctx) lowerLockedRMW(op asm.Op, ins asm.Instr) (ok bool, terminated
 		if stem == "DEC" {
 			rmw = "sub"
 		}
-		old, out := c.newTmp(), c.newTmp()
+		old := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = atomicrmw %s ptr %s, %s 1 seq_cst\n", old, rmw, ptr, ty)
-		fmt.Fprintf(c.b, "  %%%s = %s %s %%%s, 1\n", out, rmw, ty, old)
-		c.setIncDecFlagsSized(ty, "%"+old, "%"+out, stem == "DEC")
+		c.setIncDecFlagsSized(ty, "%"+old, em.Bin(rmw, string(ty), "%"+old, "1"), stem == "DEC")
 		return true, false, nil
 
 	case "BTS", "BTR", "BTC":
@@ -456,24 +375,16 @@ func (c *amd64Ctx) lowerLockedRMW(op asm.Op, ins asm.Instr) (ok bool, terminated
 		if err != nil {
 			return true, false, err
 		}
-		amt, bit := c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = and %s %s, %d\n", amt, ty, idx, bits-1)
-		fmt.Fprintf(c.b, "  %%%s = shl %s 1, %%%s\n", bit, ty, amt)
-		arg := "%" + bit
-		rmw := "or"
+		bit := em.Bin("shl", string(ty), "1", em.Bin("and", string(ty), idx, fmt.Sprintf("%d", bits-1)))
+		arg, rmw := bit, "or"
 		if stem == "BTR" {
-			rmw = "and"
-			inv := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = xor %s %%%s, -1\n", inv, ty, bit)
-			arg = "%" + inv
+			rmw, arg = "and", em.Bin("xor", string(ty), bit, "-1")
 		} else if stem == "BTC" {
 			rmw = "xor"
 		}
-		old, masked, cf := c.newTmp(), c.newTmp(), c.newTmp()
+		old := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = atomicrmw %s ptr %s, %s %s seq_cst\n", old, rmw, ptr, ty, arg)
-		fmt.Fprintf(c.b, "  %%%s = and %s %%%s, %%%s\n", masked, ty, old, bit)
-		fmt.Fprintf(c.b, "  %%%s = icmp ne %s %%%s, 0\n", cf, ty, masked)
-		fmt.Fprintf(c.b, "  store i1 %%%s, ptr %s\n", cf, c.flagsCFSlot)
+		em.Store("i1", em.ICmp("ne", string(ty), em.Bin("and", string(ty), "%"+old, bit), "0"), c.flagsCFSlot)
 		return true, false, nil
 
 	case "NEG", "NOT", "ADC", "SBB":
@@ -487,8 +398,7 @@ func (c *amd64Ctx) lowerLockedRMW(op asm.Op, ins asm.Instr) (ok bool, terminated
 		}
 		var rhs string
 		if !isUnary {
-			rhs, err = c.evalIntSized(ins.Args[0], ty)
-			if err != nil {
+			if rhs, err = c.evalIntSized(ins.Args[0], ty); err != nil {
 				return true, false, err
 			}
 		}
@@ -499,42 +409,35 @@ func (c *amd64Ctx) lowerLockedRMW(op asm.Op, ins asm.Instr) (ok bool, terminated
 		var carryVal, carryFlag string
 		if stem == "ADC" || stem == "SBB" {
 			carryFlag = c.loadFlag(c.flagsCFSlot)
-			cz := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = zext i1 %s to %s\n", cz, carryFlag, ty)
-			carryVal = "%" + cz
+			carryVal = em.ZExt("i1", carryFlag, string(ty))
 		}
-		loopLbl := "lock_cas_" + c.newTmp()
-		doneLbl := "lock_done_" + c.newTmp()
+		loopLbl, doneLbl := "lock_cas_"+c.newTmp(), "lock_done_"+c.newTmp()
 		fmt.Fprintf(c.b, "  br label %%%s\n%s:\n", loopLbl, loopLbl)
 		cur := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = load atomic %s, ptr %s seq_cst, align %d\n", cur, ty, ptr, align)
-		next := c.newTmp()
+		var next string
 		switch stem {
 		case "NEG":
-			fmt.Fprintf(c.b, "  %%%s = sub %s 0, %%%s\n", next, ty, cur)
+			next = em.Bin("sub", string(ty), "0", "%"+cur)
 		case "NOT":
-			fmt.Fprintf(c.b, "  %%%s = xor %s %%%s, -1\n", next, ty, cur)
+			next = em.Bin("xor", string(ty), "%"+cur, "-1")
 		case "ADC":
-			s1 := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = add %s %%%s, %s\n", s1, ty, cur, rhs)
-			fmt.Fprintf(c.b, "  %%%s = add %s %%%s, %s\n", next, ty, s1, carryVal)
+			next = em.Bin("add", string(ty), em.Bin("add", string(ty), "%"+cur, rhs), carryVal)
 		case "SBB":
-			s1 := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = sub %s %%%s, %s\n", s1, ty, cur, rhs)
-			fmt.Fprintf(c.b, "  %%%s = sub %s %%%s, %s\n", next, ty, s1, carryVal)
+			next = em.Bin("sub", string(ty), em.Bin("sub", string(ty), "%"+cur, rhs), carryVal)
 		}
-		cx, okv := c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = cmpxchg ptr %s, %s %%%s, %s %%%s seq_cst seq_cst, align %d\n", cx, ptr, ty, cur, ty, next, align)
-		fmt.Fprintf(c.b, "  %%%s = extractvalue { %s, i1 } %%%s, 1\n", okv, ty, cx)
+		cx := c.newTmp()
+		fmt.Fprintf(c.b, "  %%%s = cmpxchg ptr %s, %s %%%s, %s %s seq_cst seq_cst, align %d\n", cx, ptr, ty, cur, ty, next, align)
+		okv := em.ExtractValue(fmt.Sprintf("{ %s, i1 }", ty), "%"+cx, 1)
 		// loopLbl is the sole predecessor of doneLbl, so %cur/%next dominate doneLbl directly.
-		fmt.Fprintf(c.b, "  br i1 %%%s, label %%%s, label %%%s\n%s:\n", okv, doneLbl, loopLbl, doneLbl)
+		fmt.Fprintf(c.b, "  br i1 %s, label %%%s, label %%%s\n%s:\n", okv, doneLbl, loopLbl, doneLbl)
 		switch stem {
 		case "NEG":
-			c.setNegFlagsSized(ty, "%"+cur, "%"+next)
+			c.setNegFlagsSized(ty, "%"+cur, next)
 		case "ADC":
-			c.setAddCarryFlagsSized(ty, "%"+cur, rhs, carryFlag, "%"+next)
+			c.setAddCarryFlagsSized(ty, "%"+cur, rhs, carryFlag, next)
 		case "SBB":
-			c.setSubBorrowFlagsSized(ty, "%"+cur, rhs, carryFlag, "%"+next)
+			c.setSubBorrowFlagsSized(ty, "%"+cur, rhs, carryFlag, next)
 		}
 		return true, false, nil
 	}
@@ -557,9 +460,7 @@ func (c *amd64Ctx) amd64AtomicTruncFromI64(v64 string, ty asm.LLVMType) (string,
 	case asm.I64:
 		return v64, nil
 	case asm.I32, asm.I16, asm.I8, asm.I1:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to %s\n", t, v64, ty)
-		return "%" + t, nil
+		return asm.NewIREmitter(c.b, c.newTmp).Trunc("i64", v64, string(ty)), nil
 	default:
 		return "", fmt.Errorf("amd64: unsupported trunc target %s", ty)
 	}
@@ -570,9 +471,7 @@ func (c *amd64Ctx) amd64AtomicExtendToI64(v string, ty asm.LLVMType) (string, er
 	case asm.I64:
 		return v, nil
 	case asm.I32, asm.I16, asm.I8, asm.I1:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext %s %s to i64\n", t, ty, v)
-		return "%" + t, nil
+		return asm.NewIREmitter(c.b, c.newTmp).ZExt(string(ty), v, "i64"), nil
 	default:
 		return "", fmt.Errorf("amd64: unsupported extend source %s", ty)
 	}

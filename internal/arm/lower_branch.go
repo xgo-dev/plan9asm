@@ -116,35 +116,57 @@ func (c *armCtx) lowerBranch(bi int, op, cond string, ins asm.Instr, emitBr armE
 }
 
 func (c *armCtx) castI32RegToArg(v string, to asm.LLVMType) (string, error) {
+	em := c.em()
 	switch to {
 	case asm.I32:
 		return v, nil
 	case asm.I16, asm.I8, asm.I1:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = trunc i32 %s to %s\n", t, v, to)
-		return "%" + t, nil
+		return em.Trunc("i32", v, string(to)), nil
 	case asm.Ptr:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = inttoptr i32 %s to ptr\n", t, v)
-		return "%" + t, nil
+		return em.IntToPtr("i32", v), nil
 	case asm.I64:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", t, v)
-		return "%" + t, nil
+		return em.ZExt("i32", v, "i64"), nil
 	default:
 		return "", fmt.Errorf("unsupported arg type %s", to)
 	}
 }
 
-func (c *armCtx) tailCallAndRet(symOp asm.Operand) error {
+func (c *armCtx) loadCallArgs(callee string, csig asm.FuncSig, kind string) (string, error) {
+	args := make([]string, 0, len(csig.Args))
+	for i, ty := range csig.Args {
+		r := asm.Reg(fmt.Sprintf("R%d", i))
+		if i < len(csig.ArgRegs) {
+			r = csig.ArgRegs[i]
+		}
+		v, err := c.loadReg(r)
+		if err != nil {
+			return "", err
+		}
+		val, err := c.castI32RegToArg(v, ty)
+		if err != nil {
+			return "", fmt.Errorf("arm %s %q unsupported arg type %s", kind, callee, ty)
+		}
+		args = append(args, fmt.Sprintf("%s %s", ty, val))
+	}
+	return strings.Join(args, ", "), nil
+}
+
+func (c *armCtx) resolveSBTarget(symOp asm.Operand, kind string) (string, error) {
 	if symOp.Kind != asm.OpSym {
-		return fmt.Errorf("arm tailcall expects sym operand, got %s", symOp.String())
+		return "", fmt.Errorf("arm %s expects sym operand, got %s", kind, symOp.String())
 	}
 	s := strings.TrimSpace(symOp.Sym)
 	if !strings.HasSuffix(s, "(SB)") {
-		return fmt.Errorf("arm tailcall expects (SB) symbol, got %q", s)
+		return "", fmt.Errorf("arm %s expects (SB) symbol, got %q", kind, s)
 	}
-	callee := c.resolve(strings.TrimSuffix(s, "(SB)"))
+	return c.resolve(strings.TrimSuffix(s, "(SB)")), nil
+}
+
+func (c *armCtx) tailCallAndRet(symOp asm.Operand) error {
+	callee, err := c.resolveSBTarget(symOp, "tailcall")
+	if err != nil {
+		return err
+	}
 	if c.kuserCAS[callee] {
 		if err := c.emitKuserCAS(); err != nil {
 			return err
@@ -153,110 +175,85 @@ func (c *armCtx) tailCallAndRet(symOp asm.Operand) error {
 	}
 	csig, ok := c.sigs[callee]
 	if !ok {
-		// Cross-package trampoline (e.g. sync/atomic -> internal/runtime/atomic).
-		// If we don't have an explicit signature, fall back to caller signature.
 		csig = c.sig
 		csig.Name = callee
 	}
 	callee = asm.FuncSigSymbol(callee, csig)
-	args := make([]string, 0, len(csig.Args))
-	for i := 0; i < len(csig.Args); i++ {
-		r := asm.Reg(fmt.Sprintf("R%d", i))
-		if i < len(csig.ArgRegs) {
-			r = csig.ArgRegs[i]
-		}
-		v, err := c.loadReg(r)
-		if err != nil {
-			return err
-		}
-		val, err := c.castI32RegToArg(v, csig.Args[i])
-		if err != nil {
-			return fmt.Errorf("arm tailcall %q unsupported arg type %s", callee, csig.Args[i])
-		}
-		args = append(args, fmt.Sprintf("%s %s", csig.Args[i], val))
+	argStr, err := c.loadCallArgs(callee, csig, "tailcall")
+	if err != nil {
+		return err
 	}
+	em := c.em()
 	if csig.Ret == asm.Void {
-		fmt.Fprintf(c.b, "  call void %s(%s)\n", asm.LLVMGlobal(callee), strings.Join(args, ", "))
+		em.CallVoid(asm.LLVMGlobal(callee), argStr)
 		if len(c.fpResults) > 0 {
 			return c.lowerRET()
 		}
 		if c.sig.Ret == asm.Void {
 			c.b.WriteString("  ret void\n")
-			return nil
+		} else {
+			fmt.Fprintf(c.b, "  ret %s %s\n", c.sig.Ret, asm.LLVMZeroValue(c.sig.Ret))
 		}
-		fmt.Fprintf(c.b, "  ret %s %s\n", c.sig.Ret, asm.LLVMZeroValue(c.sig.Ret))
 		return nil
 	}
-	t := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = call %s %s(%s)\n", t, csig.Ret, asm.LLVMGlobal(callee), strings.Join(args, ", "))
+	retVal := em.Call(string(csig.Ret), asm.LLVMGlobal(callee), argStr)
 	if c.sig.Ret == asm.Void {
 		c.b.WriteString("  ret void\n")
 		return nil
 	}
 	if c.sig.Ret != csig.Ret {
-		conv := c.newTmp()
 		switch {
 		case csig.Ret == asm.I32 && (c.sig.Ret == asm.I1 || c.sig.Ret == asm.I8 || c.sig.Ret == asm.I16):
-			fmt.Fprintf(c.b, "  %%%s = trunc i32 %%%s to %s\n", conv, t, c.sig.Ret)
+			retVal = em.Trunc("i32", retVal, string(c.sig.Ret))
 		case (csig.Ret == asm.I1 || csig.Ret == asm.I8 || csig.Ret == asm.I16) && c.sig.Ret == asm.I32:
-			fmt.Fprintf(c.b, "  %%%s = zext %s %%%s to i32\n", conv, csig.Ret, t)
+			retVal = em.ZExt(string(csig.Ret), retVal, "i32")
 		case csig.Ret == asm.Ptr && c.sig.Ret == asm.I32:
-			fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %%%s to i32\n", conv, t)
+			retVal = em.PtrToInt(retVal, "i32")
 		case csig.Ret == asm.I32 && c.sig.Ret == asm.Ptr:
-			fmt.Fprintf(c.b, "  %%%s = inttoptr i32 %%%s to ptr\n", conv, t)
+			retVal = em.IntToPtr("i32", retVal)
 		default:
 			return fmt.Errorf("arm tailcall return mismatch: caller %s callee %s", c.sig.Ret, csig.Ret)
 		}
-		fmt.Fprintf(c.b, "  ret %s %%%s\n", c.sig.Ret, conv)
-		return nil
 	}
-	fmt.Fprintf(c.b, "  ret %s %%%s\n", c.sig.Ret, t)
+	fmt.Fprintf(c.b, "  ret %s %s\n", c.sig.Ret, retVal)
 	return nil
 }
 
 func (c *armCtx) emitKuserCAS() error {
 	// Linux/ARM __kuser_cmpxchg (0xffff0fc0): R0=old, R1=new, R2=ptr =>
 	// swaps *ptr atomically, sets C=1 and R0=0 on success (C=0, R0=1 on fail).
-	oldV, err := c.loadReg(asm.Reg("R0"))
+	oldV, err := c.loadReg("R0")
 	if err != nil {
 		return err
 	}
-	newV, err := c.loadReg(asm.Reg("R1"))
+	newV, err := c.loadReg("R1")
 	if err != nil {
 		return err
 	}
-	addr, err := c.loadReg(asm.Reg("R2"))
+	addr, err := c.loadReg("R2")
 	if err != nil {
 		return err
 	}
-	pt := c.newTmp()
+	em := c.em()
+	pt := em.IntToPtr("i32", addr)
 	cx := c.newTmp()
-	swapped := c.newTmp()
-	failed := c.newTmp()
-	status := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = inttoptr i32 %s to ptr\n", pt, addr)
-	fmt.Fprintf(c.b, "  %%%s = cmpxchg ptr %%%s, i32 %s, i32 %s seq_cst seq_cst, align 4\n", cx, pt, oldV, newV)
-	fmt.Fprintf(c.b, "  %%%s = extractvalue {i32, i1} %%%s, 1\n", swapped, cx)
-	fmt.Fprintf(c.b, "  %%%s = xor i1 %%%s, true\n", failed, swapped)
-	fmt.Fprintf(c.b, "  %%%s = zext i1 %%%s to i32\n", status, failed)
-	if err := c.storeReg(asm.Reg("R0"), "%"+status); err != nil {
+	fmt.Fprintf(c.b, "  %%%s = cmpxchg ptr %s, i32 %s, i32 %s seq_cst seq_cst, align 4\n", cx, pt, oldV, newV)
+	swapped := em.ExtractValue("{i32, i1}", "%"+cx, 1)
+	status := em.ZExt("i1", em.Bin("xor", "i1", swapped, "true"), "i32")
+	if err := c.storeReg("R0", status); err != nil {
 		return err
 	}
-	c.storeFlag(c.flagsCSlot, "%"+swapped)
+	c.storeFlag(c.flagsCSlot, swapped)
 	c.flagsDef = armFlagC
 	c.flagsTouched |= armFlagAll
 	return nil
 }
 
 func (c *armCtx) callSym(symOp asm.Operand) error {
-	if symOp.Kind != asm.OpSym {
-		return fmt.Errorf("arm call expects sym operand, got %s", symOp.String())
+	callee, err := c.resolveSBTarget(symOp, "call")
+	if err != nil {
+		return err
 	}
-	s := strings.TrimSpace(symOp.Sym)
-	if !strings.HasSuffix(s, "(SB)") {
-		return fmt.Errorf("arm call expects (SB) symbol, got %q", s)
-	}
-	callee := c.resolve(strings.TrimSuffix(s, "(SB)"))
 	if callee == "runtime.entersyscall" || callee == "runtime.exitsyscall" {
 		return nil
 	}
@@ -268,50 +265,26 @@ func (c *armCtx) callSym(symOp asm.Operand) error {
 		csig = asm.FuncSig{Name: callee, Ret: asm.Void}
 	}
 	callee = asm.FuncSigSymbol(callee, csig)
-	args := make([]string, 0, len(csig.Args))
-	for i := 0; i < len(csig.Args); i++ {
-		r := asm.Reg(fmt.Sprintf("R%d", i))
-		if i < len(csig.ArgRegs) {
-			r = csig.ArgRegs[i]
-		}
-		v, err := c.loadReg(r)
-		if err != nil {
-			return err
-		}
-		val, err := c.castI32RegToArg(v, csig.Args[i])
-		if err != nil {
-			return fmt.Errorf("arm call %q unsupported arg type %s", callee, csig.Args[i])
-		}
-		args = append(args, fmt.Sprintf("%s %s", csig.Args[i], val))
+	argStr, err := c.loadCallArgs(callee, csig, "call")
+	if err != nil {
+		return err
 	}
-	if csig.Ret == asm.Void {
-		fmt.Fprintf(c.b, "  call void %s(%s)\n", asm.LLVMGlobal(callee), strings.Join(args, ", "))
-		c.flagsDef = 0
-		c.flagsTouched |= armFlagAll
-		return nil
-	}
-	t := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = call %s %s(%s)\n", t, csig.Ret, asm.LLVMGlobal(callee), strings.Join(args, ", "))
+	em := c.em()
 	c.flagsDef = 0
 	c.flagsTouched |= armFlagAll
-	switch csig.Ret {
-	case asm.I32:
-		return c.storeReg(asm.Reg("R0"), "%"+t)
-	case asm.I16, asm.I8, asm.I1:
-		z := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext %s %%%s to i32\n", z, csig.Ret, t)
-		return c.storeReg(asm.Reg("R0"), "%"+z)
-	case asm.Ptr:
-		p := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %%%s to i32\n", p, t)
-		return c.storeReg(asm.Reg("R0"), "%"+p)
-	case asm.I64:
-		tr := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = trunc i64 %%%s to i32\n", tr, t)
-		return c.storeReg(asm.Reg("R0"), "%"+tr)
-	default:
+	if csig.Ret == asm.Void {
+		em.CallVoid(asm.LLVMGlobal(callee), argStr)
+		return nil
+	}
+	res := em.Call(string(csig.Ret), asm.LLVMGlobal(callee), argStr)
+	v32, ok, err := armValueAsI32(c, csig.Ret, res)
+	if err != nil {
+		return err
+	}
+	if !ok {
 		return fmt.Errorf("arm call %q unsupported return type %s", callee, csig.Ret)
 	}
+	return c.storeReg("R0", v32)
 }
 
 func armIsConditionalBranch(op string) bool {

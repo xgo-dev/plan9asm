@@ -11,7 +11,7 @@ flowchart TD
     root["package plan9asm (thin public façade, Go ABI0 / TranslateGoModule)"]
     gtp["gotoolprofile (bounded subprocess runner)"]
     pp["internal/preprocess (strict Go CPP + observation)"]
-    asm["internal/asm (lexer/parser, AST, FrameLayout, OpSpec/OpTable)"]
+    asm["internal/asm (lexer/parser, AST, FrameLayout, OpSpec/OpTable, FormatKey, IREmitter)"]
     x86["internal/x86 (386 + amd64 lowering, 80-bit x87, OpTable, x86asm decoder, ABI0 effect checker)"]
     arm64["internal/arm64 (AArch64 lowering, ABI0 stack calls, OpTable, arm64asm decoder)"]
     arm["internal/arm (32-bit ARM lowering)"]
@@ -44,9 +44,10 @@ flowchart TD
 
 Go's `cmd/internal/obj/{x86,arm64,arm}` scales to thousands of instructions without hundreds of thousands of lines of hand-written code by separating **declarative opcode metadata** (`optab`) from **parameterized semantic lowering**. `plan9asm` adopts the same pattern:
 
-1. **Shared `OpSpec` / `OpTable` (`internal/asm/opspec.go`)**:
+1. **Shared `OpSpec` / `OpTable`, `FormatKey`, and `IREmitter` (`internal/asm/{opspec,format,ir_emit}.go`)**:
    - Each instruction entry declares its opcode family (`FamilyMove`, `FamilyALU`, `FamilyShift`, `FamilyBit`, `FamilyMulDiv`, `FamilyAtomic`, `FamilyFP`, `FamilyMask`, `FamilyVecBinOp`, `FamilyVecUnary`, `FamilyVecShift`, `FamilyVecShuffle`, `FamilyCrypto`, `FamilySystem`, ...), operand width (`Width`/`SrcWidth`), lane geometry (`LaneBits`), read/write/zero-upper register effects (`Effect`), implicit register usage (`Implicit`), flags behavior (`Flags`), target feature requirement (`ArchFeature`), and LLVM IR opcode / intrinsic / inline asm template.
-   - The three native lowering backends (`internal/arm/ops.go`, `internal/arm64/lower_*_declarative.go`, `internal/x86/ops.go` + `lower_*_declarative.go`) register static `OpSpec` tables queried in O(1) via `asm.OpTable`.
+   - Declarative table builders (`asm.ExpandOps`, `asm.WidthVariant`/`asm.ExpandWidths`, `asm.MergeOpSpecs`) generate multi-width / multi-lane instruction families concisely without copy-pasted switch arms, while `asm.FormatKey` (`internal/asm/format.go`) provides canonical `(opcode, operand-shape)` coverage keys and `asm.IREmitter` (`internal/asm/ir_emit.go`) centralizes SSA IR emission across all four lowering backends (`internal/{x86,arm64,arm,wasm}`).
+   - The lowering backends (`internal/arm/ops.go`, `internal/arm64/lower_*_declarative.go`, `internal/x86/ops.go` + `lower_*_declarative.go`, `internal/wasm/ops_ext.go`) register static `OpSpec` tables queried in O(1) via `asm.OpTable`.
 2. **Parameterized family lowerers**:
    - Instead of writing one custom switch case per instruction (e.g., separate handlers for `VPADDB`/`VPADDW`/`VPADDD`/`VPADDQ`/`VPSUB*`/`VPMULL*`/`VPMIN*`/`VPMAX*`/`VADDPS`/`VADDPD` across XMM/YMM/ZMM + EVEX K-mask + `.Z` + `.BCST`, or AArch64 LSE atomics `{LDADD,LDCLR,LDEOR,LDOR,LDSMAX,LDSMIN,LDUMAX,LDUMIN,SWP,CAS} × {,A,L,AL} × {B,H,W,D}`, or NEON vector arithmetic across `.B8/.B16/.H4/.H8/.S2/.S4/.D2`), each family has one parameterized emitter that derives LLVM types, lane counts, and masking directly from `OpSpec`.
    - Adding a new instruction family member is a **1-line table row** with zero SSA bloat.
