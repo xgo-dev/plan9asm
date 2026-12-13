@@ -9,8 +9,8 @@ import (
 
 // translateWindows386StdCall uses the real stack for Go's dynamic stdcall
 // adapter. The record carries the argument count, and restores ESP for either
-// callee-cleanup or caller-cleanup. The old runtime writes the last error to
-// libcall.err, while the newer adapter leaves it in EAX.
+// callee-cleanup or caller-cleanup. Some source versions also store the
+// last error in the call record before returning it in EAX.
 func translateWindows386StdCall(b *strings.Builder, fn asm.Func, sig asm.FuncSig, opt asm.Options) (bool, error) {
 	if opt.Goarch != "386" || !matchesX86Target("386", opt.TargetTriple) || !isWindowsTriple(opt.TargetTriple) {
 		return false, nil
@@ -19,7 +19,8 @@ func translateWindows386StdCall(b *strings.Builder, fn asm.Func, sig asm.FuncSig
 	if !legacy && (sig.Name != "internal/runtime/syscall/windows.asmstdcall" || fn.Sym != "·asmstdcall") {
 		return false, nil
 	}
-	if len(sig.Args) != 1 || sig.Args[0] != asm.Ptr || sig.Ret != asm.Void || !hasWindows386StdCallRecord(fn, legacy) {
+	valid, storesLastError := windows386StdCallRecord(fn)
+	if len(sig.Args) != 1 || sig.Args[0] != asm.Ptr || sig.Ret != asm.Void || !valid || legacy && !storesLastError {
 		return true, fmt.Errorf("%w: unsupported Windows/386 stdcall adapter signature or body", asm.ErrProbeNeedsContext)
 	}
 
@@ -30,7 +31,7 @@ func translateWindows386StdCall(b *strings.Builder, fn asm.Func, sig asm.FuncSig
 		"movl 4(%ebx), %ecx; leal (,%ecx,4), %eax; subl %eax, %esp; andl $$-16, %esp; " +
 		"movl %esp, %edi; movl 8(%ebx), %esi; cld; rep movsl; calll *0(%ebx); " +
 		"movl %eax, 12(%ebx); movl %edx, 16(%ebx); movl %fs:0x34, %eax; "
-	if legacy {
+	if storesLastError {
 		code += "movl %eax, 20(%ebx); "
 	}
 	code += "leal -12(%ebp), %esp; popl %edi; popl %esi; popl %ebx; popl %ebp; retl"
@@ -38,13 +39,13 @@ func translateWindows386StdCall(b *strings.Builder, fn asm.Func, sig asm.FuncSig
 	return true, nil
 }
 
-func hasWindows386StdCallRecord(fn asm.Func, legacy bool) bool {
+func windows386StdCallRecord(fn asm.Func) (valid, storesLastError bool) {
 	var fnPtr, count, args, low, high, lastError, reserve, restore, copyArgs, clearError, readError bool
 	for _, ins := range fn.Instrs {
 		switch ins.Op {
 		case "CALL":
 			if len(ins.Args) != 1 || !isStdCallRecordSlot(ins.Args[0], 0) {
-				return false
+				return false, false
 			}
 			fnPtr = true
 		case "SUBL":
@@ -66,7 +67,7 @@ func hasWindows386StdCallRecord(fn asm.Func, legacy bool) bool {
 			readError = readError || dst.Kind == asm.OpReg && dst.Reg == asm.AX && isWindows386LastError(src)
 		}
 	}
-	return fnPtr && count && args && low && high && lastError == legacy && reserve && restore && copyArgs && clearError && readError
+	return fnPtr && count && args && low && high && reserve && restore && copyArgs && clearError && readError, lastError
 }
 
 func isStdCallRecordSlot(op asm.Operand, off int64) bool {

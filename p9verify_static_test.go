@@ -253,7 +253,8 @@ func TestWindows386StdCallAdapter(t *testing.T) {
 		name, sym, symbol, lastError string
 	}{
 		{"legacy", "runtime·asmstdcall", "runtime.asmstdcall", "\tMOVL AX, 20(BX)\n"},
-		{"current", "·asmstdcall", "internal/runtime/syscall/windows.asmstdcall", ""},
+		{"go126", "·asmstdcall", "internal/runtime/syscall/windows.asmstdcall", "\tMOVL AX, 20(BX)\n"},
+		{"go127", "·asmstdcall", "internal/runtime/syscall/windows.asmstdcall", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			src := "TEXT " + tc.sym + "(SB),NOSPLIT,$0-4\n" + body + tc.lastError + "\tRET\n"
