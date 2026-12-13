@@ -208,15 +208,11 @@ var x86ImplicitRegBits = []struct {
 	{asm.ImplicitSI, asm.SI},
 	{asm.ImplicitDI, asm.DI},
 	{asm.ImplicitSP, asm.SP},
-	{asm.ImplicitX0, asm.Reg("X0")},
 }
 
 var x86ExtraImplicitRegs = map[string][]asm.Reg{
-	"CWD":        {asm.AX, asm.DX},
 	"CMPXCHG8B":  {asm.AX, asm.BX, asm.CX, asm.DX},
 	"CMPXCHG16B": {asm.AX, asm.BX, asm.CX, asm.DX},
-	"XLAT":       {asm.AX, asm.BX},
-	"XLATB":      {asm.AX, asm.BX},
 	"LODSB":      {asm.AX, asm.SI},
 	"LODSW":      {asm.AX, asm.SI},
 	"LODSL":      {asm.AX, asm.SI},
@@ -239,8 +235,6 @@ var x86ExtraImplicitRegs = map[string][]asm.Reg{
 	"CMPSQ":      {asm.SI, asm.DI},
 	"REP":        {asm.CX},
 	"REPN":       {asm.CX},
-	"REPE":       {asm.CX},
-	"REPNE":      {asm.CX},
 	"LEAVEW":     {asm.BP, asm.SP},
 	"LEAVEL":     {asm.BP, asm.SP},
 	"LEAVEQ":     {asm.BP, asm.SP},
@@ -296,12 +290,10 @@ func (c *amd64Ctx) scanUsedRegs() {
 	for _, blk := range c.blocks {
 		for _, ins := range blk.instrs {
 			op := strings.ToUpper(string(ins.Op))
-			for _, tbl := range []*asm.OpTable{OpTable, x86ExtraScalarTable} {
-				if spec, ok := tbl.Lookup(asm.Op(op)); ok && spec.Implicit != asm.ImplicitNone {
-					for _, p := range x86ImplicitRegBits {
-						if spec.Implicit&p.bit != 0 {
-							markReg(p.reg)
-						}
+			if spec, ok := OpTable.Lookup(asm.Op(op)); ok && spec.Implicit != asm.ImplicitNone {
+				for _, p := range x86ImplicitRegBits {
+					if spec.Implicit&p.bit != 0 {
+						markReg(p.reg)
 					}
 				}
 			}

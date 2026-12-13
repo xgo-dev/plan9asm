@@ -13,10 +13,9 @@ func TestARMMulWOperandOrder(t *testing.T) {
 	// ins.Args[0] (R0 = Rm) supplies the signed 16-bit halfword, while
 	// ins.Args[1] (R1 = Rn) supplies the full signed 32-bit word.
 	cases := []struct {
-		name      string
-		inst      string
-		wantTop   bool
-		wantShift string
+		name    string
+		inst    string
+		wantTop bool
 	}{
 		{name: "MULAWT", inst: "MULAWT R0, R1, R2, R0", wantTop: true},
 		{name: "MULAWB", inst: "MULAWB R0, R1, R2, R0", wantTop: false},
