@@ -211,33 +211,15 @@ var x86ImplicitRegBits = []struct {
 }
 
 var x86ExtraImplicitRegs = map[string][]asm.Reg{
-	"CMPXCHG8B":  {asm.AX, asm.BX, asm.CX, asm.DX},
-	"CMPXCHG16B": {asm.AX, asm.BX, asm.CX, asm.DX},
-	"LODSB":      {asm.AX, asm.SI},
-	"LODSW":      {asm.AX, asm.SI},
-	"LODSL":      {asm.AX, asm.SI},
-	"LODSQ":      {asm.AX, asm.SI},
-	"STOSB":      {asm.AX, asm.DI},
-	"STOSW":      {asm.AX, asm.DI},
-	"STOSL":      {asm.AX, asm.DI},
-	"STOSQ":      {asm.AX, asm.DI},
-	"SCASB":      {asm.AX, asm.DI},
-	"SCASW":      {asm.AX, asm.DI},
-	"SCASL":      {asm.AX, asm.DI},
-	"SCASQ":      {asm.AX, asm.DI},
-	"MOVSB":      {asm.SI, asm.DI},
-	"MOVSW":      {asm.SI, asm.DI},
-	"MOVSL":      {asm.SI, asm.DI},
-	"MOVSQ":      {asm.SI, asm.DI},
-	"CMPSB":      {asm.SI, asm.DI},
-	"CMPSW":      {asm.SI, asm.DI},
-	"CMPSL":      {asm.SI, asm.DI},
-	"CMPSQ":      {asm.SI, asm.DI},
-	"REP":        {asm.CX},
-	"REPN":       {asm.CX},
-	"LEAVEW":     {asm.BP, asm.SP},
-	"LEAVEL":     {asm.BP, asm.SP},
-	"LEAVEQ":     {asm.BP, asm.SP},
+	"REP":    {asm.CX},
+	"REPN":   {asm.CX},
+	"LEAVEW": {asm.BP, asm.SP},
+	"LEAVEL": {asm.BP, asm.SP},
+	"LEAVEQ": {asm.BP, asm.SP},
+	"PUSHAL": x86RegisterSaveOrder[:],
+	"POPAL":  x86RegisterSaveOrder[:],
+	"PUSHAW": x86RegisterSaveOrder[:],
+	"POPAW":  x86RegisterSaveOrder[:],
 }
 
 func (c *amd64Ctx) scanUsedRegs() {
@@ -290,17 +272,29 @@ func (c *amd64Ctx) scanUsedRegs() {
 	for _, blk := range c.blocks {
 		for _, ins := range blk.instrs {
 			op := strings.ToUpper(string(ins.Op))
-			if spec, ok := OpTable.Lookup(asm.Op(op)); ok && spec.Implicit != asm.ImplicitNone {
+			spec, ok := OpTable.Lookup(asm.Op(op))
+			if ok && spec.Implicit != asm.ImplicitNone {
 				for _, p := range x86ImplicitRegBits {
 					if spec.Implicit&p.bit != 0 {
 						markReg(p.reg)
 					}
 				}
 			}
+			// Reuse the single-source implicit GP read/write model (covers string ops,
+			// MASKMOVQ/MASKMOVOU/VMASKMOVDQU implicit DI, CMPXCHG*, MUL/DIV/IDIV,
+			// JCXZ/LOOP, XLAT, LAHF/SAHF, CPUID/RDTSC/XGETBV, packed strings, etc.).
+			impReads, impWrites := implicitRegByteEffects(asm.Op(op), spec, false, 0xff)
+			for _, e := range impReads {
+				markReg(e.reg)
+			}
+			for _, e := range impWrites {
+				markReg(e.reg)
+			}
 			for _, r := range x86ExtraImplicitRegs[op] {
 				markReg(r)
 			}
 			if len(ins.Args) == 1 && (op == "IMULW" || op == "IMULL" || op == "IMULQ") {
+				markReg(asm.AX)
 				markReg(asm.DX)
 			}
 			if explicit, mask, ok := x86PackedString(asm.Op(op)); ok {

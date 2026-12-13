@@ -222,3 +222,76 @@ func TestX86DuplicateOpSpecsAgreeOnImplicit(t *testing.T) {
 		}
 	}
 }
+
+func TestImplicitDIAllocatedForPopalAndMaskmov(t *testing.T) {
+	// Reproduces 386 POPAL -> MASKMOVOU where DI is only ever accessed implicitly:
+	// POPAL restores DI from the stack and MASKMOVOU uses DI as the masked store destination.
+	// Without allocating %reg_DI, MASKMOVOU silently passed `inttoptr i64 0 to ptr`.
+	src := `TEXT ·popalMaskmov(SB),NOSPLIT,$0-4
+	MOVL	dst+0(FP), AX
+	PUSHL	AX
+	PUSHL	AX
+	PUSHL	AX
+	PUSHL	AX
+	PUSHL	AX
+	PUSHL	AX
+	PUSHL	AX
+	PUSHL	AX
+	POPAL
+	MASKMOVOU	X1, X0
+	RET
+`
+	file, err := asm.Parse(asm.ArchAMD64, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := asm.FuncSig{
+		Name: "example.popalMaskmov",
+		Args: []asm.LLVMType{asm.I32},
+		Ret:  asm.Void,
+		Frame: asm.FrameLayout{
+			Params: []asm.FrameSlot{{Offset: 0, Type: asm.I32, Index: 0, Field: -1}},
+		},
+	}
+	var out strings.Builder
+	if err := TranslateFunc(&out, file.Funcs[0], sig, testResolveSym("example"), nil, "386", "", asm.X87Auto, false); err != nil {
+		t.Fatalf("TranslateFunc(POPAL+MASKMOVOU) error = %v", err)
+	}
+	ir := out.String()
+	if !strings.Contains(ir, "%reg_DI = alloca i64") {
+		t.Fatalf("expected %%reg_DI alloca for POPAL -> MASKMOVOU, got:\n%s", ir)
+	}
+	if strings.Contains(ir, "inttoptr i64 0 to ptr") {
+		t.Fatalf("MASKMOVOU passed NULL inttoptr i64 0 instead of loaded %%reg_DI:\n%s", ir)
+	}
+	reStoreDI := regexp.MustCompile(`store i64 %[A-Za-z0-9_]+, ptr %reg_DI\b`)
+	reLoadDI := regexp.MustCompile(`(%[A-Za-z0-9_]+) = load i64, ptr %reg_DI\b`)
+	stLoc := reStoreDI.FindStringIndex(ir)
+	ldMatch := reLoadDI.FindStringSubmatchIndex(ir)
+	if stLoc == nil || ldMatch == nil || stLoc[0] >= ldMatch[0] {
+		t.Fatalf("expected POPAL store to %%reg_DI before MASKMOVOU load from %%reg_DI:\n%s", ir)
+	}
+	diVal := ir[ldMatch[2]:ldMatch[3]]
+	if !strings.Contains(ir, "inttoptr i64 "+diVal+" to ptr") {
+		t.Fatalf("expected MASKMOVOU destination ptr from loaded %%reg_DI (%s), got:\n%s", diVal, ir)
+	}
+
+	// Also verify standalone MASKMOVQ / VMASKMOVDQU allocate implicit DI via implicitRegByteEffects.
+	for _, op := range []string{"MASKMOVQ", "MASKMOVOU", "VMASKMOVDQU"} {
+		s := "TEXT ·m(SB),NOSPLIT,$0-0\n\t" + op + " X1, X0\n\tRET\n"
+		if op == "MASKMOVQ" {
+			s = "TEXT ·m(SB),NOSPLIT,$0-0\n\tMASKMOVQ M1, M0\n\tRET\n"
+		}
+		f, err := asm.Parse(asm.ArchAMD64, s)
+		if err != nil {
+			t.Fatalf("parse %s: %v", op, err)
+		}
+		var b strings.Builder
+		if err := TranslateFunc(&b, f.Funcs[0], asm.FuncSig{Name: "example.m", Ret: asm.Void}, testResolveSym("example"), nil, "amd64", "", asm.X87Auto, false); err != nil {
+			t.Fatalf("TranslateFunc(%s) error = %v", op, err)
+		}
+		if !strings.Contains(b.String(), "%reg_DI = alloca i64") || strings.Contains(b.String(), "inttoptr i64 0 to ptr") {
+			t.Fatalf("%s did not allocate/load %%reg_DI:\n%s", op, b.String())
+		}
+	}
+}
