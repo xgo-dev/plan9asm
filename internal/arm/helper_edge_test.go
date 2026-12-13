@@ -918,9 +918,6 @@ func TestARMArithCoverageDeep(t *testing.T) {
 	if err := c.lowerARMMULAL("MULALU", "", true, asm.Instr{Raw: "MULALU.S R0, R1, (R6, R7)", Args: []asm.Operand{{Kind: asm.OpReg, Reg: "R0"}, {Kind: asm.OpReg, Reg: "R1"}, {Kind: asm.OpRegList, RegList: []asm.Reg{"R6", "R7"}}}}); err != nil {
 		t.Fatalf("lowerARMMULAL(MULALU) error = %v", err)
 	}
-	if err := c.lowerARMMULAWT("", asm.Instr{Raw: "MULAWT R0, R1, R2, R8", Args: []asm.Operand{{Kind: asm.OpReg, Reg: "R0"}, {Kind: asm.OpReg, Reg: "R1"}, {Kind: asm.OpReg, Reg: "R2"}, {Kind: asm.OpReg, Reg: "R8"}}}); err != nil {
-		t.Fatalf("lowerARMMULAWT() error = %v", err)
-	}
 	if err := c.lowerARMDIVUHW("EQ", asm.Instr{Raw: "DIVUHW.EQ R1, R2, R9", Args: []asm.Operand{{Kind: asm.OpReg, Reg: "R1"}, {Kind: asm.OpReg, Reg: "R2"}, {Kind: asm.OpReg, Reg: "R9"}}}); err != nil {
 		t.Fatalf("lowerARMDIVUHW() error = %v", err)
 	}
@@ -959,9 +956,6 @@ func TestARMArithCoverageDeep(t *testing.T) {
 	}
 	if err := c.lowerARMMULAL("MULAL", "", false, asm.Instr{Raw: "MULAL R0, R1, R2", Args: []asm.Operand{{Kind: asm.OpReg, Reg: "R0"}, {Kind: asm.OpReg, Reg: "R1"}, {Kind: asm.OpReg, Reg: "R2"}}}); err == nil {
 		t.Fatalf("lowerARMMULAL(invalid) unexpectedly succeeded")
-	}
-	if err := c.lowerARMMULAWT("", asm.Instr{Raw: "MULAWT R0, R1, R2", Args: []asm.Operand{{Kind: asm.OpReg, Reg: "R0"}, {Kind: asm.OpReg, Reg: "R1"}, {Kind: asm.OpReg, Reg: "R2"}}}); err == nil {
-		t.Fatalf("lowerARMMULAWT(invalid) unexpectedly succeeded")
 	}
 	if err := c.lowerARMDIVUHW("", asm.Instr{Raw: "DIVUHW R0, R1", Args: []asm.Operand{{Kind: asm.OpReg, Reg: "R0"}, {Kind: asm.OpReg, Reg: "R1"}}}); err == nil {
 		t.Fatalf("lowerARMDIVUHW(invalid) unexpectedly succeeded")

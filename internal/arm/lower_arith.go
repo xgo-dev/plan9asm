@@ -23,8 +23,6 @@ func (c *armCtx) lowerArith(op, cond string, setFlags bool, ins asm.Instr) (ok b
 		return true, false, c.lowerARMMULA(cond, setFlags, ins)
 	case "MULAL", "MULALU":
 		return true, false, c.lowerARMMULAL(op, cond, setFlags, ins)
-	case "MULAWT":
-		return true, false, c.lowerARMMULAWT(cond, ins)
 	case "DIVUHW":
 		return true, false, c.lowerARMDIVUHW(cond, ins)
 	case "CLZ":
@@ -311,27 +309,6 @@ func (c *armCtx) lowerARMMULAL(op, cond string, setFlags bool, ins asm.Instr) er
 		return c.setFlagsLogic64(cond, sum)
 	}
 	return nil
-}
-
-func (c *armCtx) lowerARMMULAWT(cond string, ins asm.Instr) error {
-	if len(ins.Args) != 4 || ins.Args[3].Kind != asm.OpReg {
-		return fmt.Errorf("arm MULAWT expects a, b, acc, dst: %q", ins.Raw)
-	}
-	a, err := c.eval32(ins.Args[0], false)
-	if err != nil {
-		return err
-	}
-	b, err := c.eval32(ins.Args[1], false)
-	if err != nil {
-		return err
-	}
-	acc, err := c.eval32(ins.Args[2], false)
-	if err != nil {
-		return err
-	}
-	em := c.em()
-	hi := em.Trunc("i64", em.Bin("ashr", "i64", em.Bin("mul", "i64", em.SExt("i32", a, "i64"), em.SExt("i32", b, "i64")), "32"), "i32")
-	return c.selectRegWrite(ins.Args[3].Reg, cond, em.Bin("add", "i32", hi, acc))
 }
 
 func (c *armCtx) lowerARMDIVUHW(cond string, ins asm.Instr) error {
