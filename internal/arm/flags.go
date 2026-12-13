@@ -2,9 +2,11 @@ package arm
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
+
 	"github.com/xgo-dev/plan9asm/internal/asm"
 	"github.com/xgo-dev/plan9asm/internal/exclusive"
-	"strings"
 )
 
 type armFlagMask uint8
@@ -17,27 +19,19 @@ const (
 	armFlagAll armFlagMask = armFlagN | armFlagZ | armFlagC | armFlagV
 )
 
+var armCondReqMap = map[string]armFlagMask{
+	"EQ": armFlagZ, "NE": armFlagZ,
+	"CS": armFlagC, "HS": armFlagC, "CC": armFlagC, "LO": armFlagC,
+	"MI": armFlagN, "PL": armFlagN, "VS": armFlagV, "VC": armFlagV,
+	"HI": armFlagC | armFlagZ, "LS": armFlagC | armFlagZ,
+	"GE": armFlagN | armFlagV, "LT": armFlagN | armFlagV,
+	"GT": armFlagZ | armFlagN | armFlagV, "LE": armFlagZ | armFlagN | armFlagV,
+	"AL": 0, "": 0,
+}
+
 func armCondRequiredFlags(cond string) (armFlagMask, bool) {
-	switch strings.ToUpper(cond) {
-	case "EQ", "NE":
-		return armFlagZ, true
-	case "CS", "HS", "CC", "LO":
-		return armFlagC, true
-	case "MI", "PL":
-		return armFlagN, true
-	case "VS", "VC":
-		return armFlagV, true
-	case "HI", "LS":
-		return armFlagC | armFlagZ, true
-	case "GE", "LT":
-		return armFlagN | armFlagV, true
-	case "GT", "LE":
-		return armFlagZ | armFlagN | armFlagV, true
-	case "AL", "":
-		return 0, true
-	default:
-		return 0, false
-	}
+	m, ok := armCondReqMap[strings.ToUpper(cond)]
+	return m, ok
 }
 
 func (c *armCtx) requireFlags(req armFlagMask, context string) error {
@@ -47,62 +41,28 @@ func (c *armCtx) requireFlags(req armFlagMask, context string) error {
 	return nil
 }
 
-func (c *armCtx) storeFlag(slot string, v string) {
-	fmt.Fprintf(c.b, "  store i1 %s, ptr %s\n", v, slot)
-}
+func (c *armCtx) storeFlag(slot string, v string) { c.em().Store("i1", v, slot) }
 
 func (c *armCtx) storeFlagsFromStatus(status string) {
-	for _, item := range []struct {
-		shift int
-		slot  string
-	}{
-		{31, c.flagsNSlot},
-		{30, c.flagsZSlot},
-		{29, c.flagsCSlot},
-		{28, c.flagsVSlot},
-	} {
-		shifted := c.newTmp()
-		flag := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = lshr i32 %s, %d\n", shifted, status, item.shift)
-		fmt.Fprintf(c.b, "  %%%s = trunc i32 %%%s to i1\n", flag, shifted)
-		c.storeFlag(item.slot, "%"+flag)
+	em := c.em()
+	slots := [4]string{c.flagsNSlot, c.flagsZSlot, c.flagsCSlot, c.flagsVSlot}
+	for i, slot := range slots {
+		c.storeFlag(slot, em.Trunc("i32", em.Bin("lshr", "i32", status, strconv.Itoa(31-i)), "i1"))
 	}
 	c.flagsDef = armFlagAll
 	c.flagsTouched |= armFlagAll
 }
 
-// readCPSR lowers MOVW CPSR, Rd. When all four NZCV flags are defined in the
-// translator's LLVM flag slots, it reads the hardware CPSR for bits [27:0] and
-// overlays bits [31:28] from the live tracked NZCV slots so preceding CMP/TST/
-// ALU.S updates are observed accurately. Before any source flag mutation, use the entry
-// snapshot even if lowering an earlier instruction changed the hardware flags.
-// Otherwise (partial or call-clobbered flags where LLVM codegen may have
-// clobbered hardware NZCV), it returns ErrProbeNeedsContext.
 func (c *armCtx) readCPSR() (string, error) {
 	if c.flagsDef == armFlagAll {
+		em := c.em()
 		raw := c.newTmp()
 		fmt.Fprintf(c.b, "  %%%s = call i32 asm sideeffect %q, %q()\n", raw, "mrs $0, cpsr", "=r,~{memory}")
-		masked := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = and i32 %%%s, 268435455\n", masked, raw)
-		cur := "%" + masked
-		for _, item := range []struct {
-			shift int
-			slot  string
-		}{
-			{31, c.flagsNSlot},
-			{30, c.flagsZSlot},
-			{29, c.flagsCSlot},
-			{28, c.flagsVSlot},
-		} {
-			ld := c.newTmp()
-			ext := c.newTmp()
-			sh := c.newTmp()
-			or := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = load i1, ptr %s\n", ld, item.slot)
-			fmt.Fprintf(c.b, "  %%%s = zext i1 %%%s to i32\n", ext, ld)
-			fmt.Fprintf(c.b, "  %%%s = shl i32 %%%s, %d\n", sh, ext, item.shift)
-			fmt.Fprintf(c.b, "  %%%s = or i32 %s, %%%s\n", or, cur, sh)
-			cur = "%" + or
+		cur := em.Bin("and", "i32", "%"+raw, "268435455")
+		slots := [4]string{c.flagsNSlot, c.flagsZSlot, c.flagsCSlot, c.flagsVSlot}
+		for i, slot := range slots {
+			bit := em.Bin("shl", "i32", em.ZExt("i1", em.Load("i1", slot), "i32"), strconv.Itoa(31-i))
+			cur = em.Bin("or", "i32", cur, bit)
 		}
 		return cur, nil
 	}
@@ -117,11 +77,8 @@ func (c *armCtx) storeFlagPred(pred, slot, v string) {
 		c.storeFlag(slot, v)
 		return
 	}
-	oldV := c.newTmp()
-	sel := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = load i1, ptr %s\n", oldV, slot)
-	fmt.Fprintf(c.b, "  %%%s = select i1 %s, i1 %s, i1 %%%s\n", sel, pred, v, oldV)
-	c.storeFlag(slot, "%"+sel)
+	em := c.em()
+	c.storeFlag(slot, em.Select(pred, "i1", v, em.Load("i1", slot)))
 }
 
 func (c *armCtx) evalFlagPred(cond string) (string, error) {
@@ -140,82 +97,51 @@ func (c *armCtx) storeFlagCond(cond, slot, v string) error {
 	return nil
 }
 
+func (c *armCtx) setFlagsArithWithCarry(isSub bool, cond, dst, src, res, carryOverride string) error {
+	pred, err := c.evalFlagPred(cond)
+	if err != nil {
+		return err
+	}
+	c.flagsTouched |= armFlagAll
+	if pred == "" {
+		c.flagsDef |= armFlagAll
+	}
+	em := c.em()
+	z, n := em.ICmp("eq", "i32", res, "0"), em.ICmp("slt", "i32", res, "0")
+	carryVal := carryOverride
+	if carryVal == "" {
+		if isSub {
+			carryVal = em.ICmp("uge", "i32", dst, src)
+		} else {
+			carryVal = em.ICmp("ult", "i32", res, dst)
+		}
+	}
+	x1 := em.Bin("xor", "i32", dst, src)
+	if !isSub {
+		x1 = em.Bin("xor", "i32", x1, "-1")
+	}
+	ov := em.ICmp("slt", "i32", em.Bin("and", "i32", x1, em.Bin("xor", "i32", dst, res)), "0")
+	c.storeFlagPred(pred, c.flagsZSlot, z)
+	c.storeFlagPred(pred, c.flagsNSlot, n)
+	c.storeFlagPred(pred, c.flagsCSlot, carryVal)
+	c.storeFlagPred(pred, c.flagsVSlot, ov)
+	return nil
+}
+
 func (c *armCtx) setFlagsSub(cond, dst, src, res string) error {
-	return c.setFlagsSubWithCarry(cond, dst, src, res, "")
+	return c.setFlagsArithWithCarry(true, cond, dst, src, res, "")
 }
 
 func (c *armCtx) setFlagsSubWithCarry(cond, dst, src, res, carryOverride string) error {
-	pred, err := c.evalFlagPred(cond)
-	if err != nil {
-		return err
-	}
-	c.flagsTouched |= armFlagAll
-	if pred == "" {
-		c.flagsDef |= armFlagAll
-	}
-	z := c.newTmp()
-	n := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp eq i32 %s, 0\n", z, res)
-	fmt.Fprintf(c.b, "  %%%s = icmp slt i32 %s, 0\n", n, res)
-	carryVal := carryOverride
-	if carryVal == "" {
-		carry := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = icmp uge i32 %s, %s\n", carry, dst, src)
-		carryVal = "%" + carry
-	}
-	x1 := c.newTmp()
-	x2 := c.newTmp()
-	x3 := c.newTmp()
-	ov := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = xor i32 %s, %s\n", x1, dst, src)
-	fmt.Fprintf(c.b, "  %%%s = xor i32 %s, %s\n", x2, dst, res)
-	fmt.Fprintf(c.b, "  %%%s = and i32 %%%s, %%%s\n", x3, x1, x2)
-	fmt.Fprintf(c.b, "  %%%s = icmp slt i32 %%%s, 0\n", ov, x3)
-	c.storeFlagPred(pred, c.flagsZSlot, "%"+z)
-	c.storeFlagPred(pred, c.flagsNSlot, "%"+n)
-	c.storeFlagPred(pred, c.flagsCSlot, carryVal)
-	c.storeFlagPred(pred, c.flagsVSlot, "%"+ov)
-	return nil
+	return c.setFlagsArithWithCarry(true, cond, dst, src, res, carryOverride)
 }
 
 func (c *armCtx) setFlagsAdd(cond, dst, src, res string) error {
-	return c.setFlagsAddWithCarry(cond, dst, src, res, "")
+	return c.setFlagsArithWithCarry(false, cond, dst, src, res, "")
 }
 
 func (c *armCtx) setFlagsAddWithCarry(cond, dst, src, res, carryOverride string) error {
-	pred, err := c.evalFlagPred(cond)
-	if err != nil {
-		return err
-	}
-	c.flagsTouched |= armFlagAll
-	if pred == "" {
-		c.flagsDef |= armFlagAll
-	}
-	z := c.newTmp()
-	n := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp eq i32 %s, 0\n", z, res)
-	fmt.Fprintf(c.b, "  %%%s = icmp slt i32 %s, 0\n", n, res)
-	carryVal := carryOverride
-	if carryVal == "" {
-		carry := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = icmp ult i32 %s, %s\n", carry, res, dst)
-		carryVal = "%" + carry
-	}
-	x1 := c.newTmp()
-	nx1 := c.newTmp()
-	x2 := c.newTmp()
-	x3 := c.newTmp()
-	ov := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = xor i32 %s, %s\n", x1, dst, src)
-	fmt.Fprintf(c.b, "  %%%s = xor i32 %%%s, -1\n", nx1, x1)
-	fmt.Fprintf(c.b, "  %%%s = xor i32 %s, %s\n", x2, dst, res)
-	fmt.Fprintf(c.b, "  %%%s = and i32 %%%s, %%%s\n", x3, nx1, x2)
-	fmt.Fprintf(c.b, "  %%%s = icmp slt i32 %%%s, 0\n", ov, x3)
-	c.storeFlagPred(pred, c.flagsZSlot, "%"+z)
-	c.storeFlagPred(pred, c.flagsNSlot, "%"+n)
-	c.storeFlagPred(pred, c.flagsCSlot, carryVal)
-	c.storeFlagPred(pred, c.flagsVSlot, "%"+ov)
-	return nil
+	return c.setFlagsArithWithCarry(false, cond, dst, src, res, carryOverride)
 }
 
 func (c *armCtx) setFlagsNZCV(cond, n, z, carry, v string) error {
@@ -253,12 +179,9 @@ func (c *armCtx) setFlagsLogicCarry(cond, res, carryOut string, carryDefined boo
 			c.flagsDef |= armFlagC
 		}
 	}
-	z := c.newTmp()
-	n := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp eq i32 %s, 0\n", z, res)
-	fmt.Fprintf(c.b, "  %%%s = icmp slt i32 %s, 0\n", n, res)
-	c.storeFlagPred(pred, c.flagsZSlot, "%"+z)
-	c.storeFlagPred(pred, c.flagsNSlot, "%"+n)
+	em := c.em()
+	c.storeFlagPred(pred, c.flagsZSlot, em.ICmp("eq", "i32", res, "0"))
+	c.storeFlagPred(pred, c.flagsNSlot, em.ICmp("slt", "i32", res, "0"))
 	if carryOut != "" {
 		c.storeFlagPred(pred, c.flagsCSlot, carryOut)
 	}
@@ -274,12 +197,9 @@ func (c *armCtx) setFlagsLogic64(cond, res64 string) error {
 	if pred == "" {
 		c.flagsDef |= armFlagN | armFlagZ
 	}
-	z := c.newTmp()
-	n := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp eq i64 %s, 0\n", z, res64)
-	fmt.Fprintf(c.b, "  %%%s = icmp slt i64 %s, 0\n", n, res64)
-	c.storeFlagPred(pred, c.flagsZSlot, "%"+z)
-	c.storeFlagPred(pred, c.flagsNSlot, "%"+n)
+	em := c.em()
+	c.storeFlagPred(pred, c.flagsZSlot, em.ICmp("eq", "i64", res64, "0"))
+	c.storeFlagPred(pred, c.flagsNSlot, em.ICmp("slt", "i64", res64, "0"))
 	return nil
 }
 
@@ -291,43 +211,9 @@ func (c *armCtx) condValue(cond string) (string, error) {
 	if err := c.requireFlags(req, "condition "+cond); err != nil {
 		return "", err
 	}
-	ldN := c.newTmp()
-	ldZ := c.newTmp()
-	ldC := c.newTmp()
-	ldV := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = load i1, ptr %s\n", ldN, c.flagsNSlot)
-	fmt.Fprintf(c.b, "  %%%s = load i1, ptr %s\n", ldZ, c.flagsZSlot)
-	fmt.Fprintf(c.b, "  %%%s = load i1, ptr %s\n", ldC, c.flagsCSlot)
-	fmt.Fprintf(c.b, "  %%%s = load i1, ptr %s\n", ldV, c.flagsVSlot)
-	n := "%" + ldN
-	z := "%" + ldZ
-	carry := "%" + ldC
-	v := "%" + ldV
-	not := func(x string) string {
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = xor i1 %s, true\n", t, x)
-		return "%" + t
-	}
-	and := func(a, b string) string {
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = and i1 %s, %s\n", t, a, b)
-		return "%" + t
-	}
-	or := func(a, b string) string {
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = or i1 %s, %s\n", t, a, b)
-		return "%" + t
-	}
-	xor := func(a, b string) string {
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = xor i1 %s, %s\n", t, a, b)
-		return "%" + t
-	}
-	eq := func(a, b string) string {
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = icmp eq i1 %s, %s\n", t, a, b)
-		return "%" + t
-	}
+	em := c.em()
+	n, z, carry, v := em.Load("i1", c.flagsNSlot), em.Load("i1", c.flagsZSlot), em.Load("i1", c.flagsCSlot), em.Load("i1", c.flagsVSlot)
+	not := func(x string) string { return em.Bin("xor", "i1", x, "true") }
 	switch strings.ToUpper(cond) {
 	case "EQ":
 		return z, nil
@@ -338,17 +224,17 @@ func (c *armCtx) condValue(cond string) (string, error) {
 	case "CC", "LO":
 		return not(carry), nil
 	case "HI":
-		return and(carry, not(z)), nil
+		return em.Bin("and", "i1", carry, not(z)), nil
 	case "LS":
-		return or(not(carry), z), nil
+		return em.Bin("or", "i1", not(carry), z), nil
 	case "LT":
-		return xor(n, v), nil
+		return em.Bin("xor", "i1", n, v), nil
 	case "GE":
-		return eq(n, v), nil
+		return em.ICmp("eq", "i1", n, v), nil
 	case "GT":
-		return and(not(z), eq(n, v)), nil
+		return em.Bin("and", "i1", not(z), em.ICmp("eq", "i1", n, v)), nil
 	case "LE":
-		return or(z, xor(n, v)), nil
+		return em.Bin("or", "i1", z, em.Bin("xor", "i1", n, v)), nil
 	case "MI":
 		return n, nil
 	case "PL":
@@ -370,17 +256,16 @@ func armRegShiftDefinesCarry(arg asm.Operand) bool {
 
 func armImmShiftEffAmount(op string, raw int64) int64 {
 	imm5 := raw & 31
-	switch {
-	case raw == 0:
+	if raw == 0 {
 		return 0
-	case imm5 == 0:
+	}
+	if imm5 == 0 {
 		if op == "SLL" {
 			return 0
 		}
 		return 32
-	default:
-		return imm5
 	}
+	return imm5
 }
 
 func (c *armCtx) armInstrUpdateFlags(cur, touched armFlagMask, baseOp, cond string, setFlags bool, ins asm.Instr) (armFlagMask, armFlagMask) {
@@ -388,13 +273,33 @@ func (c *armCtx) armInstrUpdateFlags(cur, touched armFlagMask, baseOp, cond stri
 		return armFlagAll, touched | armFlagAll
 	}
 	uncond := cond == "" || strings.EqualFold(cond, "AL")
+	applyMask := func(defM, touchM armFlagMask) (armFlagMask, armFlagMask) {
+		touched |= touchM
+		if uncond {
+			cur |= defM
+		}
+		return cur, touched
+	}
+	logicCarry := func(arg asm.Operand, allowImm bool) (armFlagMask, armFlagMask) {
+		m, t := armFlagN|armFlagZ, armFlagN|armFlagZ
+		if arg.Kind == asm.OpRegShift {
+			t |= armFlagC
+			if armRegShiftDefinesCarry(arg) {
+				m |= armFlagC
+			}
+		} else if allowImm && arg.Kind == asm.OpImm && arg.ImmRaw == "" {
+			if _, ok := armImmLogicalCarry(baseOp, arg.Imm); ok {
+				m |= armFlagC
+				t |= armFlagC
+			}
+		}
+		return applyMask(m, t)
+	}
 	switch baseOp {
 	case "BL", "CALL":
 		if len(ins.Args) >= 1 {
-			tgt := ins.Args[len(ins.Args)-1]
-			if tgt.Kind == asm.OpSym {
-				s := strings.TrimSpace(tgt.Sym)
-				if strings.HasSuffix(s, "(SB)") {
+			if tgt := ins.Args[len(ins.Args)-1]; tgt.Kind == asm.OpSym {
+				if s := strings.TrimSpace(tgt.Sym); strings.HasSuffix(s, "(SB)") {
 					callee := c.resolve(strings.TrimSuffix(s, "(SB)"))
 					if callee == "runtime.entersyscall" || callee == "runtime.exitsyscall" {
 						return cur, touched
@@ -409,151 +314,55 @@ func (c *armCtx) armInstrUpdateFlags(cur, touched armFlagMask, baseOp, cond stri
 				}
 			}
 		}
-		// General calls (both direct LLVM calls and indirect blx) clobber
-		// hardware CPSR and do not return translated LLVM flag slots.
 		return 0, touched | armFlagAll
 	case "CMP", "CMN", "CMPF", "CMPD":
-		touched |= armFlagAll
-		if uncond {
-			cur |= armFlagAll
-		}
+		return applyMask(armFlagAll, armFlagAll)
 	case "ADD", "SUB", "RSB", "ADC", "SBC", "RSC":
 		if setFlags {
-			touched |= armFlagAll
-			if uncond {
-				cur |= armFlagAll
-			}
+			return applyMask(armFlagAll, armFlagAll)
 		}
 	case "MUL", "MULU", "MULA", "MULL", "MULLU", "MULAL", "MULALU":
 		if setFlags {
-			touched |= armFlagN | armFlagZ
-			if uncond {
-				cur |= armFlagN | armFlagZ
-			}
+			return applyMask(armFlagN|armFlagZ, armFlagN|armFlagZ)
 		}
 	case "DIV", "DIVU", "MOD", "MODU":
-		// Software division/zero-guard codegen on ARMv7 may clobber hardware CPSR.
 		touched |= armFlagAll
-	case "TST", "TEQ":
-		m := armFlagN | armFlagZ
-		t := armFlagN | armFlagZ
-		if len(ins.Args) >= 1 {
-			switch ins.Args[0].Kind {
-			case asm.OpRegShift:
-				t |= armFlagC
-				if armRegShiftDefinesCarry(ins.Args[0]) {
-					m |= armFlagC
-				}
-			case asm.OpImm:
-				if ins.Args[0].ImmRaw == "" {
-					if _, ok := armImmLogicalCarry(baseOp, ins.Args[0].Imm); ok {
-						m |= armFlagC
-						t |= armFlagC
-					}
-				}
-			}
+	case "TST", "TEQ", "AND", "ORR", "EOR", "BIC":
+		if (baseOp == "TST" || baseOp == "TEQ" || setFlags) && len(ins.Args) >= 1 {
+			return logicCarry(ins.Args[0], true)
 		}
-		touched |= t
-		if uncond {
-			cur |= m
-		}
-	case "AND", "ORR", "EOR", "BIC":
-		if !setFlags {
-			return cur, touched
-		}
-		m := armFlagN | armFlagZ
-		t := armFlagN | armFlagZ
-		if len(ins.Args) >= 1 {
-			switch ins.Args[0].Kind {
-			case asm.OpRegShift:
-				t |= armFlagC
-				if armRegShiftDefinesCarry(ins.Args[0]) {
-					m |= armFlagC
-				}
-			case asm.OpImm:
-				if ins.Args[0].ImmRaw == "" {
-					if _, ok := armImmLogicalCarry(baseOp, ins.Args[0].Imm); ok {
-						m |= armFlagC
-						t |= armFlagC
-					}
-				}
-			}
-		}
-		touched |= t
-		if uncond {
-			cur |= m
+		if baseOp == "TST" || baseOp == "TEQ" || setFlags {
+			return applyMask(armFlagN|armFlagZ, armFlagN|armFlagZ)
 		}
 	case "MVN":
-		if !setFlags {
-			return cur, touched
-		}
-		m := armFlagN | armFlagZ
-		t := armFlagN | armFlagZ
-		if len(ins.Args) == 2 && ins.Args[0].Kind == asm.OpRegShift {
-			t |= armFlagC
-			if armRegShiftDefinesCarry(ins.Args[0]) {
-				m |= armFlagC
+		if setFlags {
+			if len(ins.Args) == 2 || len(ins.Args) == 3 {
+				return logicCarry(ins.Args[len(ins.Args)-2], false)
 			}
-		} else if len(ins.Args) == 3 && ins.Args[1].Kind == asm.OpRegShift {
-			t |= armFlagC
-			if armRegShiftDefinesCarry(ins.Args[1]) {
-				m |= armFlagC
-			}
-		}
-		touched |= t
-		if uncond {
-			cur |= m
+			return applyMask(armFlagN|armFlagZ, armFlagN|armFlagZ)
 		}
 	case "MOVW":
 		if len(ins.Args) == 2 && ins.Args[1].Kind == asm.OpIdent && strings.EqualFold(ins.Args[1].Ident, "CPSR") {
-			touched |= armFlagAll
-			if uncond {
-				cur |= armFlagAll
-			}
-			return cur, touched
+			return applyMask(armFlagAll, armFlagAll)
 		}
 		if setFlags && len(ins.Args) == 2 && ins.Args[1].Kind == asm.OpReg {
-			m := armFlagN | armFlagZ
-			t := armFlagN | armFlagZ
-			if ins.Args[0].Kind == asm.OpRegShift {
-				t |= armFlagC
-				if armRegShiftDefinesCarry(ins.Args[0]) {
-					m |= armFlagC
-				}
-			}
-			touched |= t
-			if uncond {
-				cur |= m
-			}
+			return logicCarry(ins.Args[0], false)
 		}
 	case "SLL", "SRL", "SRA":
-		if !setFlags {
-			return cur, touched
-		}
-		m := armFlagN | armFlagZ
-		touched |= armFlagN | armFlagZ | armFlagC
-		if len(ins.Args) >= 1 && ins.Args[0].Kind == asm.OpImm && ins.Args[0].ImmRaw == "" {
-			if armImmShiftEffAmount(baseOp, ins.Args[0].Imm) != 0 {
+		if setFlags {
+			m := armFlagN | armFlagZ
+			if len(ins.Args) >= 1 && ins.Args[0].Kind == asm.OpImm && ins.Args[0].ImmRaw == "" && armImmShiftEffAmount(baseOp, ins.Args[0].Imm) != 0 {
 				m |= armFlagC
 			}
-		}
-		if uncond {
-			cur |= m
+			return applyMask(m, armFlagN|armFlagZ|armFlagC)
 		}
 	}
 	return cur, touched
 }
 
-// computeBlockFlagsDefIn computes, per basic block:
-//   - in: must-defined NZCV flag mask (intersection across reachable predecessors, 0 at entry),
-//   - touched: may-touched NZCV flag mask (union across reachable predecessors, 0 at entry),
-//   - reachable: whether the block is reachable from entry.
 func (c *armCtx) computeBlockFlagsDefIn() ([]armFlagMask, []armFlagMask, []bool, [][]int) {
 	n := len(c.blocks)
-	in := make([]armFlagMask, n)
-	touched := make([]armFlagMask, n)
-	reachable := make([]bool, n)
-	edges := make([][]int, n)
+	in, touched, reachable, edges := make([]armFlagMask, n), make([]armFlagMask, n), make([]bool, n), make([][]int, n)
 	if n == 0 {
 		return in, touched, reachable, edges
 	}
@@ -562,8 +371,7 @@ func (c *armCtx) computeBlockFlagsDefIn() ([]armFlagMask, []armFlagMask, []bool,
 		blockIdx[blk.name] = i
 	}
 	reachable[0] = true
-	queue := []int{0}
-	inQueue := make([]bool, n)
+	queue, inQueue := []int{0}, make([]bool, n)
 	inQueue[0] = true
 
 	var bi int
@@ -571,41 +379,35 @@ func (c *armCtx) computeBlockFlagsDefIn() ([]armFlagMask, []armFlagMask, []bool,
 		if s < 0 || s >= n {
 			return
 		}
-		// A revisited block contributes the same successors.
 		edges[bi] = append(edges[bi], s)
 		if !reachable[s] {
-			reachable[s] = true
-			in[s] = outDef
-			touched[s] = outTouched
+			reachable[s], in[s], touched[s] = true, outDef, outTouched
 			if !inQueue[s] {
-				queue = append(queue, s)
-				inQueue[s] = true
+				queue, inQueue[s] = append(queue, s), true
 			}
 			return
 		}
-		mergedDef := in[s] & outDef
-		mergedTouched := touched[s] | outTouched
-		if mergedDef != in[s] || mergedTouched != touched[s] {
-			in[s] = mergedDef
-			touched[s] = mergedTouched
+		if mergedDef, mergedTouched := in[s]&outDef, touched[s]|outTouched; mergedDef != in[s] || mergedTouched != touched[s] {
+			in[s], touched[s] = mergedDef, mergedTouched
 			if !inQueue[s] {
-				queue = append(queue, s)
-				inQueue[s] = true
+				queue, inQueue[s] = append(queue, s), true
+			}
+		}
+	}
+	enqueueTarget := func(arg asm.Operand, cur, curTouched armFlagMask) {
+		if tgt, ok := c.resolveBranchTarget(bi, arg); ok {
+			if ti, ok := blockIdx[tgt]; ok {
+				enqueue(ti, cur, curTouched)
 			}
 		}
 	}
 
 	for len(queue) > 0 {
 		bi = queue[0]
-		edges[bi] = edges[bi][:0]
-		queue = queue[1:]
-		inQueue[bi] = false
-		cur := in[bi]
-		curTouched := touched[bi]
-		terminated := false
+		edges[bi], queue, inQueue[bi] = edges[bi][:0], queue[1:], false
+		cur, curTouched, terminated := in[bi], touched[bi], false
 		for _, ins := range c.blocks[bi].instrs {
-			rawOp := strings.ToUpper(string(ins.Op))
-			baseOp, cond, _, setFlags := armDecodeOp(rawOp)
+			baseOp, cond, _, setFlags := armDecodeOp(strings.ToUpper(string(ins.Op)))
 			if curTouched == 0 && baseOp == "MOVW" && len(ins.Args) == 2 && ins.Args[0].Kind == asm.OpIdent && strings.EqualFold(ins.Args[0].Ident, "CPSR") {
 				c.needsEntryCPSR = true
 			}
@@ -620,40 +422,23 @@ func (c *armCtx) computeBlockFlagsDefIn() ([]armFlagMask, []armFlagMask, []bool,
 			case "UNDEF", "RFE":
 				terminated = true
 			case "BX", "BXRET":
-				if cond == "" {
-					terminated = true
-				}
+				terminated = cond == ""
 			case "B":
 				if len(ins.Args) == 1 {
 					if cond != "" && cond != "AL" {
-						if tgt, ok := c.resolveBranchTarget(bi, ins.Args[0]); ok {
-							if ti, ok := blockIdx[tgt]; ok {
-								enqueue(ti, cur, curTouched)
-							}
-						}
+						enqueueTarget(ins.Args[0], cur, curTouched)
 						if bi+1 < n {
 							enqueue(bi+1, cur, curTouched)
 						}
-						terminated = true
-					} else {
-						if !(ins.Args[0].Kind == asm.OpSym && strings.HasSuffix(ins.Args[0].Sym, "(SB)")) &&
-							!(ins.Args[0].Kind == asm.OpMem && ins.Args[0].Mem.Base != asm.PC) {
-							if tgt, ok := c.resolveBranchTarget(bi, ins.Args[0]); ok {
-								if ti, ok := blockIdx[tgt]; ok {
-									enqueue(ti, cur, curTouched)
-								}
-							}
-						}
-						terminated = true
+					} else if !(ins.Args[0].Kind == asm.OpSym && strings.HasSuffix(ins.Args[0].Sym, "(SB)")) &&
+						!(ins.Args[0].Kind == asm.OpMem && ins.Args[0].Mem.Base != asm.PC) {
+						enqueueTarget(ins.Args[0], cur, curTouched)
 					}
+					terminated = true
 				}
 			case "BEQ", "BNE", "BLT", "BGE", "BGT", "BLE", "BHS", "BHI", "BLS", "BLO", "BCC", "BCS", "BMI", "BPL", "BVS", "BVC":
 				if len(ins.Args) == 1 {
-					if tgt, ok := c.resolveBranchTarget(bi, ins.Args[0]); ok {
-						if ti, ok := blockIdx[tgt]; ok {
-							enqueue(ti, cur, curTouched)
-						}
-					}
+					enqueueTarget(ins.Args[0], cur, curTouched)
 					if bi+1 < n {
 						enqueue(bi+1, cur, curTouched)
 					}

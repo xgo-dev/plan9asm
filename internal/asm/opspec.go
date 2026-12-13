@@ -174,3 +174,54 @@ func (t *OpTable) Len() int {
 	}
 	return len(t.specs)
 }
+
+// ArchFeature returns the LLVM target feature string recorded on op's OpSpec,
+// or "" if op is not registered or has no feature requirement.
+func (t *OpTable) ArchFeature(op Op) string {
+	if s, ok := t.Lookup(op); ok {
+		return s.ArchFeature
+	}
+	return ""
+}
+
+// ExpandOps clones base once for each opcode name in ops.
+func ExpandOps(base OpSpec, ops ...Op) []OpSpec {
+	out := make([]OpSpec, len(ops))
+	for i, op := range ops {
+		s := base
+		s.Op = op
+		out[i] = s
+	}
+	return out
+}
+
+// WidthVariant defines a suffix + width override for ExpandWidths.
+type WidthVariant struct {
+	Suffix string
+	Width  uint16
+}
+
+// ExpandWidths builds one OpSpec per (prefix+suffix, width) variant from base.
+func ExpandWidths(prefix string, base OpSpec, variants ...WidthVariant) []OpSpec {
+	out := make([]OpSpec, len(variants))
+	for i, v := range variants {
+		s := base
+		s.Op = Op(prefix + v.Suffix)
+		s.Width = v.Width
+		out[i] = s
+	}
+	return out
+}
+
+// MergeOpSpecs flattens multiple OpSpec slices into one slice.
+func MergeOpSpecs(groups ...[]OpSpec) []OpSpec {
+	total := 0
+	for _, g := range groups {
+		total += len(g)
+	}
+	out := make([]OpSpec, 0, total)
+	for _, g := range groups {
+		out = append(out, g...)
+	}
+	return out
+}

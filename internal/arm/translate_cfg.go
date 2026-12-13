@@ -292,20 +292,19 @@ func (c *armCtx) returnToCaller(ins asm.Instr) error {
 	return c.lowerRET()
 }
 
+func (c *armCtx) loadRetSlotValue(slot asm.FrameSlot) (string, error) {
+	if c.fpResWritten[slot.Index] || c.fpResAddrTaken[slot.Index] {
+		return c.loadFPResult(slot)
+	}
+	return c.loadRetSlotFallback(slot)
+}
+
 func (c *armCtx) lowerRET() error {
 	if len(c.fpResults) == 0 {
 		return c.returnRegisters()
-
 	}
 	if len(c.fpResults) == 1 {
-		slot := c.fpResults[0]
-		var v string
-		var err error
-		if c.fpResWritten[slot.Index] || c.fpResAddrTaken[slot.Index] {
-			v, err = c.loadFPResult(slot)
-		} else {
-			v, err = c.loadRetSlotFallback(slot)
-		}
+		v, err := c.loadRetSlotValue(c.fpResults[0])
 		if err != nil {
 			return err
 		}
@@ -313,48 +312,26 @@ func (c *armCtx) lowerRET() error {
 		return nil
 	}
 	if c.sig.Ret == asm.I64 && len(c.fpResults) == 2 && c.fpResults[0].Type == asm.I32 && c.fpResults[1].Type == asm.I32 {
-		parts := make([]string, 2)
-		for i, slot := range c.fpResults {
-			var err error
-			if c.fpResWritten[slot.Index] || c.fpResAddrTaken[slot.Index] {
-				parts[i], err = c.loadFPResult(slot)
-			} else {
-				parts[i], err = c.loadRetSlotFallback(slot)
-			}
-			if err != nil {
-				return err
-			}
-		}
-		lo := c.newTmp()
-		hi := c.newTmp()
-		shifted := c.newTmp()
-		joined := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", lo, parts[0])
-		fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", hi, parts[1])
-		fmt.Fprintf(c.b, "  %%%s = shl i64 %%%s, 32\n", shifted, hi)
-		fmt.Fprintf(c.b, "  %%%s = or i64 %%%s, %%%s\n", joined, lo, shifted)
-		fmt.Fprintf(c.b, "  ret i64 %%%s\n", joined)
-		return nil
-	}
-	cur := "undef"
-	last := ""
-	for _, slot := range c.fpResults {
-		var v string
-		var err error
-		if c.fpResWritten[slot.Index] || c.fpResAddrTaken[slot.Index] {
-			v, err = c.loadFPResult(slot)
-		} else {
-			v, err = c.loadRetSlotFallback(slot)
-		}
+		lo, err := c.loadRetSlotValue(c.fpResults[0])
 		if err != nil {
 			return err
 		}
-		name := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = insertvalue %s %s, %s %s, %d\n", name, c.sig.Ret, cur, slot.Type, v, slot.Index)
-		cur = "%" + name
-		last = cur
+		hi, err := c.loadRetSlotValue(c.fpResults[1])
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(c.b, "  ret i64 %s\n", c.packI32Pair(lo, hi))
+		return nil
 	}
-	fmt.Fprintf(c.b, "  ret %s %s\n", c.sig.Ret, last)
+	cur, em := "undef", c.em()
+	for _, slot := range c.fpResults {
+		v, err := c.loadRetSlotValue(slot)
+		if err != nil {
+			return err
+		}
+		cur = em.InsertValue(string(c.sig.Ret), cur, string(slot.Type), v, slot.Index)
+	}
+	fmt.Fprintf(c.b, "  ret %s %s\n", c.sig.Ret, cur)
 	return nil
 }
 

@@ -26,65 +26,46 @@ const (
 
 type arm64LSEDesc struct {
 	kind  arm64LSEKind
+	rmwOp string
 	order string // monotonic, acquire, release, acq_rel
 	ty    asm.LLVMType
 	align int
 	bits  int
 }
 
+var arm64LSEPrefixes = []struct {
+	pfx   string
+	kind  arm64LSEKind
+	rmwOp string
+}{
+	{"LDADD", lseAdd, "add"}, {"LDCLR", lseClr, "and"}, {"LDEOR", lseEor, "xor"}, {"LDOR", lseOr, "or"},
+	{"LDSMAX", lseSMax, "max"}, {"LDSMIN", lseSMin, "min"}, {"LDUMAX", lseUMax, "umax"}, {"LDUMIN", lseUMin, "umin"},
+	{"SWP", lseSwp, "xchg"}, {"CASP", lseCasp, ""}, {"CAS", lseCas, ""},
+}
+
 // parseARM64LSEOp decodes the entire AArch64 LSE atomic opcode matrix
-// (LD{ADD,CLR,EOR,OR,SMAX,SMIN,UMAX,UMIN}, SWP, CAS, CASP x {"",A,L,AL} x {B,H,W,D})
-// into a structured descriptor without hand-writing 160+ case clauses.
+// (LD{ADD,CLR,EOR,OR,SMAX,SMIN,UMAX,UMIN}, SWP, CAS, CASP x {"",A,L,AL} x {B,H,W,D}).
 func parseARM64LSEOp(op asm.Op) (arm64LSEDesc, bool) {
 	s := string(op)
 	var kind arm64LSEKind
-	var rest string
-	switch {
-	case strings.HasPrefix(s, "LDADD"):
-		kind, rest = lseAdd, strings.TrimPrefix(s, "LDADD")
-	case strings.HasPrefix(s, "LDCLR"):
-		kind, rest = lseClr, strings.TrimPrefix(s, "LDCLR")
-	case strings.HasPrefix(s, "LDEOR"):
-		kind, rest = lseEor, strings.TrimPrefix(s, "LDEOR")
-	case strings.HasPrefix(s, "LDOR"):
-		kind, rest = lseOr, strings.TrimPrefix(s, "LDOR")
-	case strings.HasPrefix(s, "LDSMAX"):
-		kind, rest = lseSMax, strings.TrimPrefix(s, "LDSMAX")
-	case strings.HasPrefix(s, "LDSMIN"):
-		kind, rest = lseSMin, strings.TrimPrefix(s, "LDSMIN")
-	case strings.HasPrefix(s, "LDUMAX"):
-		kind, rest = lseUMax, strings.TrimPrefix(s, "LDUMAX")
-	case strings.HasPrefix(s, "LDUMIN"):
-		kind, rest = lseUMin, strings.TrimPrefix(s, "LDUMIN")
-	case strings.HasPrefix(s, "SWP"):
-		kind, rest = lseSwp, strings.TrimPrefix(s, "SWP")
-	case strings.HasPrefix(s, "CASP"):
-		kind, rest = lseCasp, strings.TrimPrefix(s, "CASP")
-	case strings.HasPrefix(s, "CAS"):
-		kind, rest = lseCas, strings.TrimPrefix(s, "CAS")
-	default:
+	var rmwOp, rest string
+	for _, p := range arm64LSEPrefixes {
+		if strings.HasPrefix(s, p.pfx) {
+			kind, rmwOp, rest = p.kind, p.rmwOp, s[len(p.pfx):]
+			break
+		}
+	}
+	if kind == lseNone || len(rest) == 0 {
 		return arm64LSEDesc{}, false
 	}
-	if len(rest) == 0 {
+	orderMap := map[string]string{"": "monotonic", "A": "acquire", "L": "release", "AL": "acq_rel"}
+	order, ok := orderMap[rest[:len(rest)-1]]
+	if !ok {
 		return arm64LSEDesc{}, false
 	}
-	widthChar := rest[len(rest)-1]
-	ordStr := rest[:len(rest)-1]
-	order := ""
-	switch ordStr {
-	case "":
-		order = "monotonic"
-	case "A":
-		order = "acquire"
-	case "L":
-		order = "release"
-	case "AL":
-		order = "acq_rel"
-	default:
-		return arm64LSEDesc{}, false
-	}
+	w := rest[len(rest)-1]
 	if kind == lseCasp {
-		switch widthChar {
+		switch w {
 		case 'W':
 			return arm64LSEDesc{kind: kind, order: order, ty: asm.I64, align: 8, bits: 32}, true
 		case 'D':
@@ -93,48 +74,37 @@ func parseARM64LSEOp(op asm.Op) (arm64LSEDesc, bool) {
 			return arm64LSEDesc{}, false
 		}
 	}
-	switch widthChar {
+	switch w {
 	case 'B':
-		return arm64LSEDesc{kind: kind, order: order, ty: asm.I8, align: 1, bits: 8}, true
+		return arm64LSEDesc{kind: kind, rmwOp: rmwOp, order: order, ty: asm.I8, align: 1, bits: 8}, true
 	case 'H':
-		return arm64LSEDesc{kind: kind, order: order, ty: asm.I16, align: 2, bits: 16}, true
+		return arm64LSEDesc{kind: kind, rmwOp: rmwOp, order: order, ty: asm.I16, align: 2, bits: 16}, true
 	case 'W':
-		return arm64LSEDesc{kind: kind, order: order, ty: asm.I32, align: 4, bits: 32}, true
+		return arm64LSEDesc{kind: kind, rmwOp: rmwOp, order: order, ty: asm.I32, align: 4, bits: 32}, true
 	case 'D':
-		return arm64LSEDesc{kind: kind, order: order, ty: asm.I64, align: 8, bits: 64}, true
+		return arm64LSEDesc{kind: kind, rmwOp: rmwOp, order: order, ty: asm.I64, align: 8, bits: 64}, true
 	default:
 		return arm64LSEDesc{}, false
 	}
 }
 
-func (c *arm64Ctx) lowerAtomicDeclarative(op asm.Op, ins asm.Instr) (ok bool, terminated bool, err error) {
-	// Exclusive / acquire-release halfword & non-ordered exclusives & pairs.
-	switch op {
-	case "STLRH":
-		if len(ins.Args) != 2 || ins.Args[0].Kind != asm.OpReg || ins.Args[1].Kind != asm.OpMem {
-			return true, false, fmt.Errorf("arm64 STLRH expects reg, mem: %q", ins.Raw)
-		}
-		src, err := c.loadReg(ins.Args[0].Reg)
-		if err != nil {
-			return true, false, err
-		}
-		v, err := c.atomicTruncFromI64(src, asm.I16)
-		if err != nil {
-			return true, false, err
-		}
-		ptr, err := c.atomicMemPtr(ins.Args[1].Mem)
-		if err != nil {
-			return true, false, err
-		}
-		fmt.Fprintf(c.b, "  store atomic i16 %s, ptr %s release, align 2\n", v, ptr)
-		return true, false, nil
-
+func arm64CmpxchgFailOrder(ord string) string {
+	switch ord {
+	case "release":
+		return "monotonic"
+	case "acq_rel":
+		return "acquire"
+	default:
+		return ord
 	}
+}
 
+func (c *arm64Ctx) lowerAtomicDeclarative(op asm.Op, ins asm.Instr) (ok bool, terminated bool, err error) {
 	desc, found := parseARM64LSEOp(op)
 	if !found {
 		return false, false, nil
 	}
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	switch desc.kind {
 	case lseCas:
 		if len(ins.Args) != 3 || ins.Args[0].Kind != asm.OpReg || ins.Args[1].Kind != asm.OpMem || ins.Args[2].Kind != asm.OpReg {
@@ -160,17 +130,10 @@ func (c *arm64Ctx) lowerAtomicDeclarative(op asm.Op, ins asm.Instr) (ok bool, te
 		if err != nil {
 			return true, false, err
 		}
-		failOrd := desc.order
-		if failOrd == "release" {
-			failOrd = "monotonic"
-		} else if failOrd == "acq_rel" {
-			failOrd = "acquire"
-		}
 		cx := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = cmpxchg ptr %s, %s %s, %s %s %s %s, align %d\n", cx, ptr, desc.ty, exp, desc.ty, newv, desc.order, failOrd, desc.align)
-		old := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = extractvalue {%s, i1} %%%s, 0\n", old, desc.ty, cx)
-		old64, err := c.atomicExtendToI64("%"+old, desc.ty)
+		fmt.Fprintf(c.b, "  %%%s = cmpxchg ptr %s, %s %s, %s %s %s %s, align %d\n", cx, ptr, desc.ty, exp, desc.ty, newv, desc.order, arm64CmpxchgFailOrder(desc.order), desc.align)
+		old := em.ExtractValue(fmt.Sprintf("{%s, i1}", desc.ty), "%"+cx, 0)
+		old64, err := c.atomicExtendToI64(old, desc.ty)
 		if err != nil {
 			return true, false, err
 		}
@@ -180,6 +143,7 @@ func (c *arm64Ctx) lowerAtomicDeclarative(op asm.Op, ins asm.Instr) (ok bool, te
 		if len(ins.Args) != 3 || ins.Args[0].Kind != asm.OpRegList || len(ins.Args[0].RegList) != 2 || ins.Args[1].Kind != asm.OpMem || ins.Args[2].Kind != asm.OpRegList || len(ins.Args[2].RegList) != 2 {
 			return true, false, fmt.Errorf("arm64 %s expects (expLo,expHi), mem, (newLo,newHi): %q", op, ins.Raw)
 		}
+		elemTy, wideTy, shift := fmt.Sprintf("i%d", desc.bits), string(desc.ty), fmt.Sprintf("%d", desc.bits)
 		packPair := func(regs []asm.Reg) (string, error) {
 			lo, err := c.loadReg(regs[0])
 			if err != nil {
@@ -190,21 +154,9 @@ func (c *arm64Ctx) lowerAtomicDeclarative(op asm.Op, ins asm.Instr) (ok bool, te
 				return "", err
 			}
 			if desc.bits == 32 {
-				lo32, hi32, lo64, hi64, hiSh, out := c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i32\n", lo32, lo)
-				fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i32\n", hi32, hi)
-				fmt.Fprintf(c.b, "  %%%s = zext i32 %%%s to i64\n", lo64, lo32)
-				fmt.Fprintf(c.b, "  %%%s = zext i32 %%%s to i64\n", hi64, hi32)
-				fmt.Fprintf(c.b, "  %%%s = shl i64 %%%s, 32\n", hiSh, hi64)
-				fmt.Fprintf(c.b, "  %%%s = or i64 %%%s, %%%s\n", out, hiSh, lo64)
-				return "%" + out, nil
+				lo, hi = em.Trunc("i64", lo, "i32"), em.Trunc("i64", hi, "i32")
 			}
-			lo128, hi128, hiSh, out := c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = zext i64 %s to i128\n", lo128, lo)
-			fmt.Fprintf(c.b, "  %%%s = zext i64 %s to i128\n", hi128, hi)
-			fmt.Fprintf(c.b, "  %%%s = shl i128 %%%s, 64\n", hiSh, hi128)
-			fmt.Fprintf(c.b, "  %%%s = or i128 %%%s, %%%s\n", out, hiSh, lo128)
-			return "%" + out, nil
+			return em.Bin("or", wideTy, em.Bin("shl", wideTy, em.ZExt(elemTy, hi, wideTy), shift), em.ZExt(elemTy, lo, wideTy)), nil
 		}
 		expVal, err := packPair(ins.Args[0].RegList)
 		if err != nil {
@@ -218,50 +170,25 @@ func (c *arm64Ctx) lowerAtomicDeclarative(op asm.Op, ins asm.Instr) (ok bool, te
 		if err != nil {
 			return true, false, err
 		}
-		failOrd := desc.order
-		if failOrd == "release" {
-			failOrd = "monotonic"
-		} else if failOrd == "acq_rel" {
-			failOrd = "acquire"
-		}
 		cx := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = cmpxchg ptr %s, %s %s, %s %s %s %s, align %d\n", cx, ptr, desc.ty, expVal, desc.ty, newVal, desc.order, failOrd, desc.align)
-		old := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = extractvalue {%s, i1} %%%s, 0\n", old, desc.ty, cx)
-		if desc.bits == 32 {
-			lo32, hiSh, hi32, lo64, hi64 := c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = trunc i64 %%%s to i32\n", lo32, old)
-			fmt.Fprintf(c.b, "  %%%s = lshr i64 %%%s, 32\n", hiSh, old)
-			fmt.Fprintf(c.b, "  %%%s = trunc i64 %%%s to i32\n", hi32, hiSh)
-			fmt.Fprintf(c.b, "  %%%s = zext i32 %%%s to i64\n", lo64, lo32)
-			fmt.Fprintf(c.b, "  %%%s = zext i32 %%%s to i64\n", hi64, hi32)
-			if err := c.storeReg(ins.Args[0].RegList[0], "%"+lo64); err != nil {
-				return true, false, err
-			}
-			return true, false, c.storeReg(ins.Args[0].RegList[1], "%"+hi64)
-		}
-		lo64, hiSh, hi64 := c.newTmp(), c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = trunc i128 %%%s to i64\n", lo64, old)
-		fmt.Fprintf(c.b, "  %%%s = lshr i128 %%%s, 64\n", hiSh, old)
-		fmt.Fprintf(c.b, "  %%%s = trunc i128 %%%s to i64\n", hi64, hiSh)
-		if err := c.storeReg(ins.Args[0].RegList[0], "%"+lo64); err != nil {
+		fmt.Fprintf(c.b, "  %%%s = cmpxchg ptr %s, %s %s, %s %s %s %s, align %d\n", cx, ptr, desc.ty, expVal, desc.ty, newVal, desc.order, arm64CmpxchgFailOrder(desc.order), desc.align)
+		old := em.ExtractValue(fmt.Sprintf("{%s, i1}", desc.ty), "%"+cx, 0)
+		lo := em.Trunc(wideTy, old, elemTy)
+		hi := em.Trunc(wideTy, em.Bin("lshr", wideTy, old, shift), elemTy)
+		if err := c.storeWidth(ins.Args[0].RegList[0], lo, uint16(desc.bits)); err != nil {
 			return true, false, err
 		}
-		return true, false, c.storeReg(ins.Args[0].RegList[1], "%"+hi64)
+		return true, false, c.storeWidth(ins.Args[0].RegList[1], hi, uint16(desc.bits))
 
 	default:
-		// LD{ADD,CLR,EOR,OR,SMAX,SMIN,UMAX,UMIN} and SWP: srcReg, (ptr)[, dstReg]
-		if (len(ins.Args) != 2 && len(ins.Args) != 3) || ins.Args[0].Kind != asm.OpReg || ins.Args[1].Kind != asm.OpMem {
+		if (len(ins.Args) != 2 && len(ins.Args) != 3) || ins.Args[0].Kind != asm.OpReg || ins.Args[1].Kind != asm.OpMem || (len(ins.Args) == 3 && ins.Args[2].Kind != asm.OpReg) {
 			return true, false, fmt.Errorf("arm64 %s expects srcReg, mem[, dstReg]: %q", op, ins.Raw)
-		}
-		if len(ins.Args) == 3 && ins.Args[2].Kind != asm.OpReg {
-			return true, false, fmt.Errorf("arm64 %s dst must be reg: %q", op, ins.Raw)
 		}
 		src64, err := c.loadReg(ins.Args[0].Reg)
 		if err != nil {
 			return true, false, err
 		}
-		src, err := c.atomicTruncFromI64(src64, desc.ty)
+		arg, err := c.atomicTruncFromI64(src64, desc.ty)
 		if err != nil {
 			return true, false, err
 		}
@@ -269,33 +196,11 @@ func (c *arm64Ctx) lowerAtomicDeclarative(op asm.Op, ins asm.Instr) (ok bool, te
 		if err != nil {
 			return true, false, err
 		}
-		rmwOp := ""
-		arg := src
-		switch desc.kind {
-		case lseAdd:
-			rmwOp = "add"
-		case lseClr:
-			rmwOp = "and"
-			inv := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = xor %s %s, -1\n", inv, desc.ty, src)
-			arg = "%" + inv
-		case lseEor:
-			rmwOp = "xor"
-		case lseOr:
-			rmwOp = "or"
-		case lseSMax:
-			rmwOp = "max"
-		case lseSMin:
-			rmwOp = "min"
-		case lseUMax:
-			rmwOp = "umax"
-		case lseUMin:
-			rmwOp = "umin"
-		case lseSwp:
-			rmwOp = "xchg"
+		if desc.kind == lseClr {
+			arg = em.Bin("xor", string(desc.ty), arg, "-1")
 		}
 		old := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = atomicrmw %s ptr %s, %s %s %s\n", old, rmwOp, ptr, desc.ty, arg, desc.order)
+		fmt.Fprintf(c.b, "  %%%s = atomicrmw %s ptr %s, %s %s %s\n", old, desc.rmwOp, ptr, desc.ty, arg, desc.order)
 		if len(ins.Args) == 2 {
 			return true, false, nil
 		}

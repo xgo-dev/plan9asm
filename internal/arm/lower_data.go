@@ -36,9 +36,7 @@ func (c *armCtx) lowerDataWithFlags(op, cond string, postInc, setFlags bool, ins
 			if ferr != nil {
 				return true, false, ferr
 			}
-			tr := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i32\n", tr, raw)
-			v = "%" + tr
+			v = c.em().Trunc("i64", raw, "i32")
 		} else if setFlags && src.Kind == asm.OpRegShift {
 			v, shiftCarry, err = c.evalShiftWithCarry(src, true)
 			carryDef = armRegShiftDefinesCarry(src)
@@ -49,23 +47,7 @@ func (c *armCtx) lowerDataWithFlags(op, cond string, postInc, setFlags bool, ins
 			return true, false, err
 		}
 		if dst.Kind == asm.OpReg && strings.HasPrefix(string(dst.Reg), "F") {
-			ext := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", ext, v)
-			v64 := "%" + ext
-			if cond == "" || strings.EqualFold(cond, "AL") {
-				return true, false, c.storeFReg(dst.Reg, v64)
-			}
-			cv, cerr := c.condValue(cond)
-			if cerr != nil {
-				return true, false, cerr
-			}
-			oldV, ferr := c.loadFReg(dst.Reg)
-			if ferr != nil {
-				return true, false, ferr
-			}
-			sel := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = select i1 %s, i64 %s, i64 %s\n", sel, cv, v64, oldV)
-			return true, false, c.storeFReg(dst.Reg, "%"+sel)
+			return true, false, c.storeFRegCond(dst.Reg, cond, c.em().ZExt("i32", v, "i64"))
 		}
 		if err := c.storeARMValue(dst, v, 32, cond, postInc, ins.Raw); err != nil {
 			return true, false, err
@@ -92,6 +74,12 @@ func (c *armCtx) lowerDataWithFlags(op, cond string, postInc, setFlags bool, ins
 			bits = 16
 		}
 		signed := op == "MOVB" || op == "MOVBS" || op == "MOVH" || op == "MOVHS"
+		extOp := "zext"
+		if signed {
+			extOp = "sext"
+		}
+		ty := fmt.Sprintf("i%d", bits)
+		em := c.em()
 		switch src.Kind {
 		case asm.OpMem:
 			v, err = c.loadMem(src.Mem, bits, postInc, signed)
@@ -103,26 +91,12 @@ func (c *armCtx) lowerDataWithFlags(op, cond string, postInc, setFlags bool, ins
 				if perr != nil {
 					return true, false, perr
 				}
-				ld, ext := c.newTmp(), c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = load i%d, ptr %s\n", ld, bits, p)
-				if signed {
-					fmt.Fprintf(c.b, "  %%%s = sext i%d %%%s to i32\n", ext, bits, ld)
-				} else {
-					fmt.Fprintf(c.b, "  %%%s = zext i%d %%%s to i32\n", ext, bits, ld)
-				}
-				v = "%" + ext
+				v = em.Cast(extOp, ty, em.Load(ty, p), "i32")
 			}
 		default:
 			v, err = c.evalFrameMove32(src, bits)
 			if err == nil && dst.Kind == asm.OpReg {
-				tr, ext := c.newTmp(), c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = trunc i32 %s to i%d\n", tr, v, bits)
-				if signed {
-					fmt.Fprintf(c.b, "  %%%s = sext i%d %%%s to i32\n", ext, bits, tr)
-				} else {
-					fmt.Fprintf(c.b, "  %%%s = zext i%d %%%s to i32\n", ext, bits, tr)
-				}
-				v = "%" + ext
+				v = em.Cast(extOp, ty, em.Trunc("i32", v, ty), "i32")
 			}
 		}
 		if err != nil {
@@ -183,15 +157,12 @@ func (c *armCtx) selectRegWrite(dst asm.Reg, cond string, newV string) error {
 	if err != nil {
 		return err
 	}
-	t := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = select i1 %s, i32 %s, i32 %s\n", t, cv, newV, oldV)
-	return c.storeReg(dst, "%"+t)
+	return c.storeReg(dst, c.em().Select(cv, "i32", newV, oldV))
 }
 
 func (c *armCtx) storeARMValue(dst asm.Operand, v string, bits int, cond string, postInc bool, raw string) error {
 	switch dst.Kind {
 	case asm.OpReg:
-		// ARM register file holds full words; loads already extended to i32.
 		return c.selectRegWrite(dst.Reg, cond, v)
 	case asm.OpMem:
 		if cond != "" {
@@ -211,20 +182,14 @@ func (c *armCtx) storeARMValue(dst asm.Operand, v string, bits int, cond string,
 		if err != nil {
 			return err
 		}
-		switch bits {
-		case 32:
-			fmt.Fprintf(c.b, "  store i32 %s, ptr %s\n", v, p)
-		case 16:
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = trunc i32 %s to i16\n", t, v)
-			fmt.Fprintf(c.b, "  store i16 %%%s, ptr %s\n", t, p)
-		case 8:
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = trunc i32 %s to i8\n", t, v)
-			fmt.Fprintf(c.b, "  store i8 %%%s, ptr %s\n", t, p)
-		default:
+		if bits != 32 && bits != 16 && bits != 8 {
 			return fmt.Errorf("arm: unsupported symbol store bits %d", bits)
 		}
+		em, ty := c.em(), fmt.Sprintf("i%d", bits)
+		if bits < 32 {
+			v = em.Trunc("i32", v, ty)
+		}
+		em.Store(ty, v, p)
 		return nil
 	case asm.OpIdent:
 		switch strings.ToUpper(dst.Ident) {

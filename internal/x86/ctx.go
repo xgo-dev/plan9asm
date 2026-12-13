@@ -179,65 +179,23 @@ func (c *amd64Ctx) xSlotName(i int) string {
 	return fmt.Sprintf("%%x%d", i)
 }
 
-func amd64ParseXReg(r asm.Reg) (idx int, ok bool) {
+func amd64ParsePrefixedReg(r asm.Reg, prefix byte, maxIdx int) (int, bool) {
 	s := strings.ToUpper(strings.TrimSpace(string(r)))
-	if !strings.HasPrefix(s, "X") {
+	if len(s) < 2 || s[0] != prefix {
 		return 0, false
 	}
-	n, err := strconv.Atoi(strings.TrimPrefix(s, "X"))
-	if err != nil || n < 0 || n > 31 {
+	n, err := strconv.Atoi(s[1:])
+	if err != nil || n < 0 || n > maxIdx {
 		return 0, false
 	}
 	return n, true
 }
 
-func amd64ParseYReg(r asm.Reg) (idx int, ok bool) {
-	s := strings.ToUpper(strings.TrimSpace(string(r)))
-	if !strings.HasPrefix(s, "Y") {
-		return 0, false
-	}
-	n, err := strconv.Atoi(strings.TrimPrefix(s, "Y"))
-	if err != nil || n < 0 || n > 31 {
-		return 0, false
-	}
-	return n, true
-}
-
-func amd64ParseZReg(r asm.Reg) (idx int, ok bool) {
-	s := strings.ToUpper(strings.TrimSpace(string(r)))
-	if !strings.HasPrefix(s, "Z") {
-		return 0, false
-	}
-	n, err := strconv.Atoi(strings.TrimPrefix(s, "Z"))
-	if err != nil || n < 0 || n > 31 {
-		return 0, false
-	}
-	return n, true
-}
-
-func amd64ParseKReg(r asm.Reg) (idx int, ok bool) {
-	s := strings.ToUpper(strings.TrimSpace(string(r)))
-	if !strings.HasPrefix(s, "K") {
-		return 0, false
-	}
-	n, err := strconv.Atoi(strings.TrimPrefix(s, "K"))
-	if err != nil || n < 0 || n > 7 {
-		return 0, false
-	}
-	return n, true
-}
-
-func amd64ParseX87Reg(r asm.Reg) (idx int, ok bool) {
-	s := strings.ToUpper(strings.TrimSpace(string(r)))
-	if !strings.HasPrefix(s, "F") {
-		return 0, false
-	}
-	n, err := strconv.Atoi(strings.TrimPrefix(s, "F"))
-	if err != nil || n < 0 || n > 7 {
-		return 0, false
-	}
-	return n, true
-}
+func amd64ParseXReg(r asm.Reg) (int, bool)   { return amd64ParsePrefixedReg(r, 'X', 31) }
+func amd64ParseYReg(r asm.Reg) (int, bool)   { return amd64ParsePrefixedReg(r, 'Y', 31) }
+func amd64ParseZReg(r asm.Reg) (int, bool)   { return amd64ParsePrefixedReg(r, 'Z', 31) }
+func amd64ParseKReg(r asm.Reg) (int, bool)   { return amd64ParsePrefixedReg(r, 'K', 7) }
+func amd64ParseX87Reg(r asm.Reg) (int, bool) { return amd64ParsePrefixedReg(r, 'F', 7) }
 
 func (c *amd64Ctx) scanUsedRegs() {
 	markReg := func(r asm.Reg) {
@@ -518,37 +476,18 @@ func (c *amd64Ctx) emitEntryAllocas() error {
 		}
 	}
 
-	c.flagsZSlot = "%flags_z"
-	c.flagsSltSlot = "%flags_slt"
-	c.flagsCFSlot = "%flags_cf"
-	c.flagsOFSlot = "%flags_of"
-	c.flagsPFSlot = "%flags_pf"
-	c.flagsAFSlot = "%flags_af"
+	c.flagsZSlot, c.flagsSltSlot, c.flagsCFSlot, c.flagsOFSlot, c.flagsPFSlot, c.flagsAFSlot =
+		"%flags_z", "%flags_slt", "%flags_cf", "%flags_of", "%flags_pf", "%flags_af"
 	if c.goarch == "386" {
 		c.directionSlot = "%direction_backward"
 		c.flagsIDSlot = "%flags_id"
 	} else if c.usesStringOrDir() {
 		c.directionSlot = "%direction_backward"
 	}
-	fmt.Fprintf(c.b, "  %s = alloca i1\n", c.flagsZSlot)
-	fmt.Fprintf(c.b, "  store i1 false, ptr %s\n", c.flagsZSlot)
-	fmt.Fprintf(c.b, "  %s = alloca i1\n", c.flagsSltSlot)
-	fmt.Fprintf(c.b, "  store i1 false, ptr %s\n", c.flagsSltSlot)
-	fmt.Fprintf(c.b, "  %s = alloca i1\n", c.flagsCFSlot)
-	fmt.Fprintf(c.b, "  store i1 false, ptr %s\n", c.flagsCFSlot)
-	fmt.Fprintf(c.b, "  %s = alloca i1\n", c.flagsOFSlot)
-	fmt.Fprintf(c.b, "  store i1 false, ptr %s\n", c.flagsOFSlot)
-	fmt.Fprintf(c.b, "  %s = alloca i1\n", c.flagsPFSlot)
-	fmt.Fprintf(c.b, "  store i1 false, ptr %s\n", c.flagsPFSlot)
-	fmt.Fprintf(c.b, "  %s = alloca i1\n", c.flagsAFSlot)
-	fmt.Fprintf(c.b, "  store i1 false, ptr %s\n", c.flagsAFSlot)
-	if c.flagsIDSlot != "" {
-		fmt.Fprintf(c.b, "  %s = alloca i1\n", c.flagsIDSlot)
-		fmt.Fprintf(c.b, "  store i1 false, ptr %s\n", c.flagsIDSlot)
-	}
-	if c.directionSlot != "" {
-		fmt.Fprintf(c.b, "  %s = alloca i1\n", c.directionSlot)
-		fmt.Fprintf(c.b, "  store i1 false, ptr %s\n", c.directionSlot)
+	for _, slot := range []string{c.flagsZSlot, c.flagsSltSlot, c.flagsCFSlot, c.flagsOFSlot, c.flagsPFSlot, c.flagsAFSlot, c.flagsIDSlot, c.directionSlot} {
+		if slot != "" {
+			fmt.Fprintf(c.b, "  %s = alloca i1\n  store i1 false, ptr %s\n", slot, slot)
+		}
 	}
 
 	// Virtual stack for stack-manipulation instructions used by some stdlib asm
@@ -594,71 +533,51 @@ func (c *amd64Ctx) emitEntryAllocas() error {
 
 	// Map LLVM args -> simulated registers for ABIInternal-ish entrypoints and
 	// for helper<> bodies with explicit ArgRegs.
+	seedArgReg := func(r asm.Reg, ty asm.LLVMType, val string) error {
+		slot, ok := c.regSlot[r]
+		if !ok {
+			return nil
+		}
+		v, ok, err := amd64ValueAsI64(c, ty, val)
+		if err != nil || !ok {
+			return err
+		}
+		fmt.Fprintf(c.b, "  store i64 %s, ptr %s\n", v, slot)
+		return nil
+	}
 	if len(c.sig.ArgRegs) > 0 {
 		for i := 0; i < len(c.sig.Args) && i < len(c.sig.ArgRegs); i++ {
-			r := c.sig.ArgRegs[i]
-			slot, ok := c.regSlot[r]
-			if !ok {
-				continue
-			}
-			arg := fmt.Sprintf("%%arg%d", i)
-			v, ok, err := amd64ValueAsI64(c, c.sig.Args[i], arg)
-			if err != nil {
+			if err := seedArgReg(c.sig.ArgRegs[i], c.sig.Args[i], fmt.Sprintf("%%arg%d", i)); err != nil {
 				return err
 			}
-			if !ok {
-				continue
-			}
-			fmt.Fprintf(c.b, "  store i64 %s, ptr %s\n", v, slot)
 		}
 		return nil
 	}
-
-	// Default Go internal ABI integer argument registers (ssa/opGen.go).
-	goABI := []asm.Reg{asm.AX, asm.BX, asm.CX, asm.DI, asm.SI, asm.Reg("R8"), asm.Reg("R9"), asm.Reg("R10"), asm.Reg("R11")}
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	regIdx := 0
-	for ai := 0; ai < len(c.sig.Args) && regIdx < len(goABI); ai++ {
-		arg := fmt.Sprintf("%%arg%d", ai)
-		argTy := c.sig.Args[ai]
+	for ai := 0; ai < len(c.sig.Args) && regIdx < len(x86GoABIRegs); ai++ {
+		arg, argTy := fmt.Sprintf("%%arg%d", ai), c.sig.Args[ai]
 		if fields, ok := asm.ParseLiteralStructFields(argTy); ok && asm.LiteralFieldsAllScalar(fields) {
 			for fi, fTy := range fields {
-				if regIdx >= len(goABI) {
+				if regIdx >= len(x86GoABIRegs) {
 					break
 				}
-				r := goABI[regIdx]
+				r := x86GoABIRegs[regIdx]
 				regIdx++
-				slot, ok := c.regSlot[r]
-				if !ok {
+				if _, ok := c.regSlot[r]; !ok {
 					continue
 				}
-				t := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = extractvalue %s %s, %d\n", t, argTy, arg, fi)
-				v, ok, err := amd64ValueAsI64(c, fTy, "%"+t)
-				if err != nil {
+				if err := seedArgReg(r, fTy, em.ExtractValue(string(argTy), arg, fi)); err != nil {
 					return err
 				}
-				if !ok {
-					continue
-				}
-				fmt.Fprintf(c.b, "  store i64 %s, ptr %s\n", v, slot)
 			}
 			continue
 		}
-
-		r := goABI[regIdx]
+		r := x86GoABIRegs[regIdx]
 		regIdx++
-		slot, ok := c.regSlot[r]
-		if !ok {
-			continue
-		}
-		v, ok, err := amd64ValueAsI64(c, argTy, arg)
-		if err != nil {
+		if err := seedArgReg(r, argTy, arg); err != nil {
 			return err
 		}
-		if !ok {
-			continue
-		}
-		fmt.Fprintf(c.b, "  store i64 %s, ptr %s\n", v, slot)
 	}
 	return nil
 }
@@ -953,147 +872,74 @@ func models386SPWrite(ins asm.Instr) bool {
 	}
 }
 
-func (c *amd64Ctx) pushI64(v string) {
-	if c.localStackSlot != "" {
-		sp, err := c.loadReg(asm.SP)
-		if err == nil {
-			next := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = sub i64 %s, 8\n", next, sp)
-			_ = c.storeRegUnchecked(asm.SP, "%"+next)
-			p := c.ptrFromAddrI64("%" + next)
-			fmt.Fprintf(c.b, "  store i64 %s, ptr %s, align 1\n", v, p)
-			return
-		}
+func (c *amd64Ctx) pushLocalStack(width int, ty, v string) error {
+	sp, err := c.loadReg(asm.SP)
+	if err != nil {
+		return err
 	}
-	sp := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = load i64, ptr %s\n", sp, c.vspSlot)
-	full := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp uge i64 %%%s, 64\n", full, sp)
-	idx := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = select i1 %%%s, i64 63, i64 %%%s\n", idx, full, sp)
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	next := em.Bin("sub", "i64", sp, fmt.Sprintf("%d", width))
+	if err := c.storeRegUnchecked(asm.SP, next); err != nil {
+		return err
+	}
+	em.StoreAlign(ty, v, c.ptrFromAddrI64(next), 1)
+	return nil
+}
+
+func (c *amd64Ctx) popLocalStack(width int, ty string) (string, error) {
+	sp, err := c.loadReg(asm.SP)
+	if err != nil {
+		return "", err
+	}
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	v := em.LoadAlign(ty, c.ptrFromAddrI64(sp), 1)
+	if err := c.storeRegUnchecked(asm.SP, em.Bin("add", "i64", sp, fmt.Sprintf("%d", width))); err != nil {
+		return "", err
+	}
+	return v, nil
+}
+
+func (c *amd64Ctx) pushI64(v string) {
+	if c.localStackSlot != "" && c.pushLocalStack(8, "i64", v) == nil {
+		return
+	}
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	sp := em.Load("i64", c.vspSlot)
+	full := em.ICmp("uge", "i64", sp, "64")
+	idx := em.Select(full, "i64", "63", sp)
 	ptr := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = getelementptr inbounds [64 x i64], ptr %s, i32 0, i64 %%%s\n", ptr, c.vstackSlot, idx)
-	fmt.Fprintf(c.b, "  store i64 %s, ptr %%%s\n", v, ptr)
-	inc := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = add i64 %%%s, 1\n", inc, sp)
-	next := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = select i1 %%%s, i64 64, i64 %%%s\n", next, full, inc)
-	fmt.Fprintf(c.b, "  store i64 %%%s, ptr %s\n", next, c.vspSlot)
+	fmt.Fprintf(c.b, "  %%%s = getelementptr inbounds [64 x i64], ptr %s, i32 0, i64 %s\n", ptr, c.vstackSlot, idx)
+	em.Store("i64", v, "%"+ptr)
+	em.Store("i64", em.Select(full, "i64", "64", em.Bin("add", "i64", sp, "1")), c.vspSlot)
 }
 
 func (c *amd64Ctx) popI64() string {
 	if c.localStackSlot != "" {
-		sp, err := c.loadReg(asm.SP)
-		if err == nil {
-			p := c.ptrFromAddrI64(sp)
-			val := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = load i64, ptr %s, align 1\n", val, p)
-			next := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = add i64 %s, 8\n", next, sp)
-			_ = c.storeRegUnchecked(asm.SP, "%"+next)
-			return "%" + val
+		if v, err := c.popLocalStack(8, "i64"); err == nil {
+			return v
 		}
 	}
-	sp := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = load i64, ptr %s\n", sp, c.vspSlot)
-	empty := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp eq i64 %%%s, 0\n", empty, sp)
-	dec := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = sub i64 %%%s, 1\n", dec, sp)
-	idx := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = select i1 %%%s, i64 0, i64 %%%s\n", idx, empty, dec)
-	fmt.Fprintf(c.b, "  store i64 %%%s, ptr %s\n", idx, c.vspSlot)
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	sp := em.Load("i64", c.vspSlot)
+	idx := em.Select(em.ICmp("eq", "i64", sp, "0"), "i64", "0", em.Bin("sub", "i64", sp, "1"))
+	em.Store("i64", idx, c.vspSlot)
 	ptr := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = getelementptr inbounds [64 x i64], ptr %s, i32 0, i64 %%%s\n", ptr, c.vstackSlot, idx)
-	val := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = load i64, ptr %%%s\n", val, ptr)
-	return "%" + val
+	fmt.Fprintf(c.b, "  %%%s = getelementptr inbounds [64 x i64], ptr %s, i32 0, i64 %s\n", ptr, c.vstackSlot, idx)
+	return em.Load("i64", "%"+ptr)
 }
 
-func (c *amd64Ctx) pushI16(v string) error {
-	sp, err := c.loadReg(asm.SP)
-	if err != nil {
-		return err
-	}
-	next := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = sub i64 %s, 2\n", next, sp)
-	if err := c.storeRegUnchecked(asm.SP, "%"+next); err != nil {
-		return err
-	}
-	p := c.ptrFromAddrI64("%" + next)
-	fmt.Fprintf(c.b, "  store i16 %s, ptr %s, align 1\n", v, p)
-	return nil
-}
-
-func (c *amd64Ctx) popI16() (string, error) {
-	sp, err := c.loadReg(asm.SP)
-	if err != nil {
-		return "", err
-	}
-	p := c.ptrFromAddrI64(sp)
-	v := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = load i16, ptr %s, align 1\n", v, p)
-	next := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = add i64 %s, 2\n", next, sp)
-	if err := c.storeRegUnchecked(asm.SP, "%"+next); err != nil {
-		return "", err
-	}
-	return "%" + v, nil
-}
-
-func (c *amd64Ctx) pushI32(v string) error {
-	sp, err := c.loadReg(asm.SP)
-	if err != nil {
-		return err
-	}
-	next := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = sub i64 %s, 4\n", next, sp)
-	if err := c.storeRegUnchecked(asm.SP, "%"+next); err != nil {
-		return err
-	}
-	p := c.ptrFromAddrI64("%" + next)
-	fmt.Fprintf(c.b, "  store i32 %s, ptr %s, align 1\n", v, p)
-	return nil
-}
-
-func (c *amd64Ctx) popI32() (string, error) {
-	sp, err := c.loadReg(asm.SP)
-	if err != nil {
-		return "", err
-	}
-	p := c.ptrFromAddrI64(sp)
-	v := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = load i32, ptr %s, align 1\n", v, p)
-	next := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = add i64 %s, 4\n", next, sp)
-	if err := c.storeRegUnchecked(asm.SP, "%"+next); err != nil {
-		return "", err
-	}
-	return "%" + v, nil
-}
+func (c *amd64Ctx) pushI16(v string) error  { return c.pushLocalStack(2, "i16", v) }
+func (c *amd64Ctx) popI16() (string, error) { return c.popLocalStack(2, "i16") }
+func (c *amd64Ctx) pushI32(v string) error  { return c.pushLocalStack(4, "i32", v) }
+func (c *amd64Ctx) popI32() (string, error) { return c.popLocalStack(4, "i32") }
 
 func amd64ValueAsI64(c *amd64Ctx, ty asm.LLVMType, v string) (out string, ok bool, err error) {
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	switch ty {
 	case asm.Ptr:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %s to i64\n", t, v)
-		return "%" + t, true, nil
-	case asm.I1:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i1 %s to i64\n", t, v)
-		return "%" + t, true, nil
-	case asm.I8:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i8 %s to i64\n", t, v)
-		return "%" + t, true, nil
-	case asm.I16:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i16 %s to i64\n", t, v)
-		return "%" + t, true, nil
-	case asm.I32:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", t, v)
-		return "%" + t, true, nil
+		return em.PtrToInt(v, "i64"), true, nil
+	case asm.I1, asm.I8, asm.I16, asm.I32:
+		return em.ZExt(string(ty), v, "i64"), true, nil
 	case asm.I64:
 		return v, true, nil
 	default:
@@ -1174,92 +1020,70 @@ func amd64ByteRegBase(r asm.Reg) (base asm.Reg, shift uint, ok bool) {
 
 func (c *amd64Ctx) loadReg(r asm.Reg) (string, error) {
 	if mIdx, ok := amd64ParseMReg(r); ok && c.usedX87 {
-		// Intel SDM Vol. 1 §9.2.1: any MMX access resets x87 TOP to 0 and reads
-		// the low 64-bit significand of physical x87 data register R[mIdx].
 		c.resetX87TopForMMX()
-		ptr := c.x87PhysMantissaPtr(mIdx)
-		return c.x87IR("load i64, ptr %s", ptr), nil
+		return c.x87IR("load i64, ptr %s", c.x87PhysMantissaPtr(mIdx)), nil
 	}
-	// Model byte aliases used by stdlib asm. Reads return the selected byte as a
-	// zero-extended i64.
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	if base, shift, ok := amd64ByteAlias(r); ok {
 		v, err := c.loadReg(base)
 		if err != nil {
 			return "", err
 		}
 		if shift != 0 {
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = lshr i64 %s, %d\n", t, v, shift)
-			v = "%" + t
+			v = em.Bin("lshr", "i64", v, fmt.Sprintf("%d", shift))
 		}
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = and i64 %s, 255\n", t, v)
-		return "%" + t, nil
+		return em.Bin("and", "i64", v, "255"), nil
 	}
 	slot, ok := c.regSlot[r]
 	if !ok {
 		return "0", nil
 	}
-	t := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = load i64, ptr %s\n", t, slot)
-	return "%" + t, nil
+	return em.Load("i64", slot), nil
 }
 
 func (c *amd64Ctx) storeReg(r asm.Reg, v string) error {
 	if c.goarch == "386" && !c.allowSPWrite {
-		if r == asm.SP {
-			return fmt.Errorf("386 direct SP write is unsupported; use ADJSP or a modeled stack instruction")
-		}
-		if base, _, ok := amd64ByteAlias(r); ok && base == asm.SP {
+		if base, _, ok := amd64ByteAlias(r); r == asm.SP || (ok && base == asm.SP) {
 			return fmt.Errorf("386 direct SP write is unsupported; use ADJSP or a modeled stack instruction")
 		}
 	}
 	return c.storeRegUnchecked(r, v)
 }
 
+func (c *amd64Ctx) insertSubRegI64(cur, val string, mask int64, shift uint) string {
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	cleared := em.Bin("and", "i64", cur, fmt.Sprintf("%d", ^(mask<<shift)))
+	if shift != 0 {
+		val = em.Bin("shl", "i64", val, fmt.Sprintf("%d", shift))
+	}
+	return em.Bin("or", "i64", cleared, val)
+}
+
 func (c *amd64Ctx) storeRegUnchecked(r asm.Reg, v string) error {
 	if mIdx, ok := amd64ParseMReg(r); ok && c.usedX87 {
-		// Intel SDM Vol. 1 §9.2.1: any MMX write resets x87 TOP to 0, writes the
-		// 64-bit payload into physical R[mIdx].mantissa, and sets R[mIdx].signExp
-		// to 0xFFFF.
 		c.resetX87TopForMMX()
-		mPtr := c.x87PhysMantissaPtr(mIdx)
-		ePtr := c.x87PhysSignExpPtr(mIdx)
-		fmt.Fprintf(c.b, "  store i64 %s, ptr %s\n", v, mPtr)
-		fmt.Fprintf(c.b, "  store i16 -1, ptr %s\n", ePtr)
+		em := asm.NewIREmitter(c.b, c.newTmp)
+		em.Store("i64", v, c.x87PhysMantissaPtr(mIdx))
+		em.Store("i16", "-1", c.x87PhysSignExpPtr(mIdx))
 		return nil
 	}
-	// See loadReg for byte-alias handling.
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	if base, shift, ok := amd64ByteAlias(r); ok {
 		cur, err := c.loadReg(base)
 		if err != nil {
 			return err
 		}
-		mask := int64(0xff) << shift
-		cleared := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = and i64 %s, %d\n", cleared, cur, ^mask)
-		byteVal := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = and i64 %s, 255\n", byteVal, v)
-		ins := "%" + byteVal
-		if shift != 0 {
-			shifted := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = shl i64 %%%s, %d\n", shifted, byteVal, shift)
-			ins = "%" + shifted
-		}
-		merged := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = or i64 %%%s, %s\n", merged, cleared, ins)
 		r = base
-		v = "%" + merged
+		v = c.insertSubRegI64(cur, em.Bin("and", "i64", v, "255"), 0xff, shift)
 	}
-	slot, ok := c.regSlot[r]
-	if !ok {
-		return nil
+	if slot, ok := c.regSlot[r]; ok {
+		em.Store("i64", v, slot)
 	}
-	fmt.Fprintf(c.b, "  store i64 %s, ptr %s\n", v, slot)
 	return nil
 }
 
 func (c *amd64Ctx) storeRegSized(r asm.Reg, ty asm.LLVMType, v string) error {
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	switch ty {
 	case asm.I8:
 		base, shift, ok := amd64ByteRegBase(r)
@@ -1270,20 +1094,7 @@ func (c *amd64Ctx) storeRegSized(r asm.Reg, ty asm.LLVMType, v string) error {
 		if err != nil {
 			return err
 		}
-		mask := int64(0xff) << shift
-		cleared := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = and i64 %s, %d\n", cleared, cur, ^mask)
-		ext := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i8 %s to i64\n", ext, v)
-		ins := "%" + ext
-		if shift != 0 {
-			shifted := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = shl i64 %%%s, %d\n", shifted, ext, shift)
-			ins = "%" + shifted
-		}
-		merged := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = or i64 %%%s, %s\n", merged, cleared, ins)
-		return c.storeReg(base, "%"+merged)
+		return c.storeReg(base, c.insertSubRegI64(cur, em.ZExt("i8", v, "i64"), 0xff, shift))
 	case asm.I16:
 		base, ok := amd64FullRegBase(r)
 		if !ok {
@@ -1293,24 +1104,15 @@ func (c *amd64Ctx) storeRegSized(r asm.Reg, ty asm.LLVMType, v string) error {
 		if err != nil {
 			return err
 		}
-		cleared := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = and i64 %s, %d\n", cleared, cur, ^int64(0xffff))
-		ext := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i16 %s to i64\n", ext, v)
-		merged := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = or i64 %%%s, %%%s\n", merged, cleared, ext)
-		return c.storeReg(base, "%"+merged)
+		return c.storeReg(base, c.insertSubRegI64(cur, em.ZExt("i16", v, "i64"), 0xffff, 0))
 	case asm.I32:
 		base, ok := amd64FullRegBase(r)
 		if !ok {
 			return fmt.Errorf("not a GP reg for i32 store: %s", r)
 		}
-		ext := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", ext, v)
-		return c.storeReg(base, "%"+ext)
+		return c.storeReg(base, em.ZExt("i32", v, "i64"))
 	case asm.I64:
-		base, ok := amd64FullRegBase(r)
-		if ok {
+		if base, ok := amd64FullRegBase(r); ok {
 			return c.storeReg(base, v)
 		}
 		return c.storeReg(r, v)
@@ -1329,9 +1131,38 @@ func (c *amd64Ctx) clearVectorUpper(idx, lowBytes int) {
 	if slot == "" || width <= lowBytes {
 		return
 	}
-	upper := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = getelementptr i8, ptr %s, i64 %d\n", upper, slot, lowBytes)
-	fmt.Fprintf(c.b, "  store <%d x i8> zeroinitializer, ptr %%%s, align 1\n", width-lowBytes, upper)
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	upper := em.GEP("i8", slot, "i64", fmt.Sprintf("%d", lowBytes))
+	em.StoreAlign(fmt.Sprintf("<%d x i8>", width-lowBytes), "zeroinitializer", upper, 1)
+}
+
+func (c *amd64Ctx) loadVecSlot(r asm.Reg, prefix byte, bytes int, slots map[int]string) (string, error) {
+	idx, ok := amd64ParsePrefixedReg(r, prefix, 31)
+	if !ok {
+		return "", fmt.Errorf("not a %c reg: %s", prefix, r)
+	}
+	vecTy := fmt.Sprintf("<%d x i8>", bytes)
+	slot, ok := slots[idx]
+	if !ok {
+		return vecTy + " zeroinitializer", nil
+	}
+	return asm.NewIREmitter(c.b, c.newTmp).Load(vecTy, slot), nil
+}
+
+func (c *amd64Ctx) storeVecSlot(r asm.Reg, prefix byte, bytes int, slots map[int]string, v string) error {
+	idx, ok := amd64ParsePrefixedReg(r, prefix, 31)
+	if !ok {
+		return fmt.Errorf("not a %c reg: %s", prefix, r)
+	}
+	slot, ok := slots[idx]
+	if !ok {
+		return nil
+	}
+	if c.zeroUpperVector && bytes < 64 {
+		c.clearVectorUpper(idx, bytes)
+	}
+	asm.NewIREmitter(c.b, c.newTmp).Store(fmt.Sprintf("<%d x i8>", bytes), v, slot)
+	return nil
 }
 
 func (c *amd64Ctx) loadX(r asm.Reg) (string, error) {
@@ -1343,82 +1174,23 @@ func (c *amd64Ctx) loadX(r asm.Reg) (string, error) {
 	if !ok {
 		return "<16 x i8> zeroinitializer", nil
 	}
-	t := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = load <16 x i8>, ptr %s\n", t, slot)
-	return "%" + t, nil
+	return asm.NewIREmitter(c.b, c.newTmp).Load("<16 x i8>", slot), nil
 }
 
 func (c *amd64Ctx) storeX(r asm.Reg, v string) error {
-	idx, ok := amd64ParseXReg(r)
-	if !ok {
+	if _, ok := amd64ParseXReg(r); !ok {
 		return fmt.Errorf("not an X reg: %s", r)
 	}
-	slot, ok := c.xRegSlot[idx]
-	if !ok {
-		return nil
-	}
-	if c.zeroUpperVector {
-		c.clearVectorUpper(idx, 16)
-	}
-	fmt.Fprintf(c.b, "  store <16 x i8> %s, ptr %s\n", v, slot)
-	return nil
+	return c.storeVecSlot(r, 'X', 16, c.xRegSlot, v)
 }
 
-func (c *amd64Ctx) loadY(r asm.Reg) (string, error) {
-	idx, ok := amd64ParseYReg(r)
-	if !ok {
-		return "", fmt.Errorf("not a Y reg: %s", r)
-	}
-	slot, ok := c.yRegSlot[idx]
-	if !ok {
-		return "<32 x i8> zeroinitializer", nil
-	}
-	t := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = load <32 x i8>, ptr %s\n", t, slot)
-	return "%" + t, nil
-}
-
+func (c *amd64Ctx) loadY(r asm.Reg) (string, error) { return c.loadVecSlot(r, 'Y', 32, c.yRegSlot) }
 func (c *amd64Ctx) storeY(r asm.Reg, v string) error {
-	idx, ok := amd64ParseYReg(r)
-	if !ok {
-		return fmt.Errorf("not a Y reg: %s", r)
-	}
-	slot, ok := c.yRegSlot[idx]
-	if !ok {
-		return nil
-	}
-	if c.zeroUpperVector {
-		c.clearVectorUpper(idx, 32)
-	}
-	fmt.Fprintf(c.b, "  store <32 x i8> %s, ptr %s\n", v, slot)
-	return nil
+	return c.storeVecSlot(r, 'Y', 32, c.yRegSlot, v)
 }
-
-func (c *amd64Ctx) loadZ(r asm.Reg) (string, error) {
-	idx, ok := amd64ParseZReg(r)
-	if !ok {
-		return "", fmt.Errorf("not a Z reg: %s", r)
-	}
-	slot, ok := c.zRegSlot[idx]
-	if !ok {
-		return "<64 x i8> zeroinitializer", nil
-	}
-	t := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = load <64 x i8>, ptr %s\n", t, slot)
-	return "%" + t, nil
-}
-
+func (c *amd64Ctx) loadZ(r asm.Reg) (string, error) { return c.loadVecSlot(r, 'Z', 64, c.zRegSlot) }
 func (c *amd64Ctx) storeZ(r asm.Reg, v string) error {
-	idx, ok := amd64ParseZReg(r)
-	if !ok {
-		return fmt.Errorf("not a Z reg: %s", r)
-	}
-	slot, ok := c.zRegSlot[idx]
-	if !ok {
-		return nil
-	}
-	fmt.Fprintf(c.b, "  store <64 x i8> %s, ptr %s\n", v, slot)
-	return nil
+	return c.storeVecSlot(r, 'Z', 64, c.zRegSlot, v)
 }
 
 func (c *amd64Ctx) loadK(r asm.Reg) (string, error) {
@@ -1430,9 +1202,7 @@ func (c *amd64Ctx) loadK(r asm.Reg) (string, error) {
 	if !ok {
 		return "0", nil
 	}
-	t := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = load i64, ptr %s\n", t, slot)
-	return "%" + t, nil
+	return asm.NewIREmitter(c.b, c.newTmp).Load("i64", slot), nil
 }
 
 func (c *amd64Ctx) storeK(r asm.Reg, v string) error {
@@ -1440,36 +1210,22 @@ func (c *amd64Ctx) storeK(r asm.Reg, v string) error {
 	if !ok {
 		return fmt.Errorf("not a K reg: %s", r)
 	}
-	slot, ok := c.kRegSlot[idx]
-	if !ok {
-		return nil
+	if slot, ok := c.kRegSlot[idx]; ok {
+		asm.NewIREmitter(c.b, c.newTmp).Store("i64", v, slot)
 	}
-	fmt.Fprintf(c.b, "  store i64 %s, ptr %s\n", v, slot)
 	return nil
 }
 
 func (c *amd64Ctx) setZFlagFromI64(v string) {
-	t := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp eq i64 %s, 0\n", t, v)
-	fmt.Fprintf(c.b, "  store i1 %%%s, ptr %s\n", t, c.flagsZSlot)
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	em.Store("i1", em.ICmp("eq", "i64", v, "0"), c.flagsZSlot)
 }
 
-func (c *amd64Ctx) setZSFlagsFromI64(v string) {
-	c.setZSPFlagsSized(asm.I64, v)
-}
-
-func (c *amd64Ctx) setZSFlagsFromI32(v string) {
-	c.setZSPFlagsSized(asm.I32, v)
-}
-
-func (c *amd64Ctx) setCmpFlags(a, b string) {
-	c.setCmpFlagsSized(asm.I64, a, b)
-}
-
+func (c *amd64Ctx) setZSFlagsFromI64(v string) { c.setZSPFlagsSized(asm.I64, v) }
+func (c *amd64Ctx) setZSFlagsFromI32(v string) { c.setZSPFlagsSized(asm.I32, v) }
+func (c *amd64Ctx) setCmpFlags(a, b string)    { c.setCmpFlagsSized(asm.I64, a, b) }
 func (c *amd64Ctx) loadFlag(slot string) string {
-	t := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = load i1, ptr %s\n", t, slot)
-	return "%" + t
+	return asm.NewIREmitter(c.b, c.newTmp).Load("i1", slot)
 }
 
 func (c *amd64Ctx) fpParam(off int64) (slot asm.FrameSlot, ok bool) {
@@ -1541,67 +1297,40 @@ func (c *amd64Ctx) extractFrameSlotArg(aggTy asm.LLVMType, arg string, slot asm.
 }
 
 func (c *amd64Ctx) evalFPToI64(off int64) (string, error) {
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	slot, ok := c.fpParam(off)
 	if !ok {
 		if c.goarch == "386" {
 			for baseOff, candidate := range c.fpParams {
-				if off != baseOff+4 || !isSplit64FrameType(candidate.Type) {
-					continue
+				if off == baseOff+4 && isSplit64FrameType(candidate.Type) {
+					full, err := c.evalFPToI64(baseOff)
+					if err != nil {
+						return "", err
+					}
+					return em.Bin("lshr", "i64", full, "32"), nil
 				}
-				full, err := c.evalFPToI64(baseOff)
-				if err != nil {
-					return "", err
-				}
-				hi := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = lshr i64 %s, 32\n", hi, full)
-				return "%" + hi, nil
 			}
 		}
 		if alloca, ty, rok := c.fpResultAlloca(off); rok && ty != "" {
-			ld := c.newTmp()
-			align := ""
+			var v string
 			if c.classicFrame != "" {
-				align = ", align 1"
+				v = em.LoadAlign(string(ty), alloca, 1)
+			} else {
+				v = em.Load(string(ty), alloca)
 			}
-			fmt.Fprintf(c.b, "  %%%s = load %s, ptr %s%s\n", ld, ty, alloca, align)
-			v := "%" + ld
-			switch ty {
-			case asm.I64:
-				return v, nil
-			case asm.I1:
-				z := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = zext i1 %s to i64\n", z, v)
-				return "%" + z, nil
-			case asm.I8:
-				z := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = zext i8 %s to i64\n", z, v)
-				return "%" + z, nil
-			case asm.I16:
-				z := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = zext i16 %s to i64\n", z, v)
-				return "%" + z, nil
-			case asm.I32:
-				z := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", z, v)
-				return "%" + z, nil
-			case asm.Ptr:
-				p := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %s to i64\n", p, v)
-				return "%" + p, nil
+			if out, ok, err := amd64ValueAsI64(c, ty, v); ok || err != nil {
+				return out, err
 			}
 		}
 		if c.goarch == "386" {
 			for _, candidate := range c.fpResults {
-				if off != candidate.Offset+4 || !isSplit64FrameType(candidate.Type) {
-					continue
+				if off == candidate.Offset+4 && isSplit64FrameType(candidate.Type) {
+					full, err := c.evalFPToI64(candidate.Offset)
+					if err != nil {
+						return "", err
+					}
+					return em.Bin("lshr", "i64", full, "32"), nil
 				}
-				full, err := c.evalFPToI64(candidate.Offset)
-				if err != nil {
-					return "", err
-				}
-				hi := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = lshr i64 %s, 32\n", hi, full)
-				return "%" + hi, nil
 			}
 		}
 		return "", fmt.Errorf("%w: x86 FP offset %d has no bound argument or result slot", asm.ErrProbeNeedsContext, off)
@@ -1610,84 +1339,48 @@ func (c *amd64Ctx) evalFPToI64(off int64) (string, error) {
 	if idx < 0 || idx >= len(c.sig.Args) {
 		return "", fmt.Errorf("FP read slot: invalid arg index %d at +%d(FP)", idx, off)
 	}
-	arg := fmt.Sprintf("%%arg%d", idx)
-
-	// If this FP slot refers to a field within an aggregate argument (string/slice/struct/array),
-	// extract that field path first.
-	ty := slot.Type
+	arg, ty := fmt.Sprintf("%%arg%d", idx), slot.Type
 	if c.classicFrame != "" {
-		loaded := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = load %s, ptr %s, align 1\n", loaded, ty, c.classicFramePtr(off))
-		arg = "%" + loaded
+		arg = em.LoadAlign(string(ty), c.classicFramePtr(off), 1)
 	} else if len(slot.Fields) > 0 || slot.Field >= 0 {
 		arg = c.extractFrameSlotArg(c.sig.Args[idx], arg, slot)
 	}
+	if out, ok, err := amd64ValueAsI64(c, ty, arg); ok || err != nil {
+		return out, err
+	}
 	switch ty {
-	case asm.Ptr:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %s to i64\n", t, arg)
-		return "%" + t, nil
-	case asm.I1:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i1 %s to i64\n", t, arg)
-		return "%" + t, nil
-	case asm.I8:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i8 %s to i64\n", t, arg)
-		return "%" + t, nil
-	case asm.I16:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i16 %s to i64\n", t, arg)
-		return "%" + t, nil
-	case asm.I32:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", t, arg)
-		return "%" + t, nil
-	case asm.I64:
-		return arg, nil
 	case asm.LLVMType("double"):
-		// MOVQ from a float64 FP slot copies raw bits, not numeric conversion.
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast double %s to i64\n", t, arg)
-		return "%" + t, nil
+		return em.Bitcast("double", arg, "i64"), nil
 	case asm.LLVMType("float"):
-		// MOVL/MOVQ from float32 slots use raw IEEE-754 bits.
-		bits := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast float %s to i32\n", bits, arg)
-		z := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext i32 %%%s to i64\n", z, bits)
-		return "%" + z, nil
+		return em.ZExt("i32", em.Bitcast("float", arg, "i32"), "i64"), nil
 	default:
 		return "", fmt.Errorf("FP read unsupported type %q at +%d(FP)", ty, off)
 	}
 }
 
 func (c *amd64Ctx) storeFPResult(off int64, ty asm.LLVMType, v string) error {
-	align := ""
-	if c.classicFrame != "" {
-		// The 386 ABI frame is a byte array, and FP offsets need not provide
-		// the natural alignment required by the value stored in a slot.
-		align = ", align 1"
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	storeAlloca := func(t asm.LLVMType, val, dst string) {
+		if c.classicFrame != "" {
+			em.StoreAlign(string(t), val, dst, 1)
+		} else {
+			em.Store(string(t), val, dst)
+		}
 	}
-	// An FP move addresses bytes, including a low or high word of a wider
-	// result. LLVM opaque pointers allow the machine-width store directly.
-	width := x86ABI0SlotBytes(ty, c.goarch)
-	ptrBytes := x86ABI0SlotBytes(asm.Ptr, c.goarch)
+	width, ptrBytes := x86ABI0SlotBytes(ty, c.goarch), x86ABI0SlotBytes(asm.Ptr, c.goarch)
 	if slot, ok := asm.PartialFrameSlot(c.fpResults, off, width, ptrBytes); ok {
 		ptr := c.fpResAllocaIdx[slot.Index]
 		if off != slot.Offset {
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = getelementptr i8, ptr %s, i64 %d\n", t, ptr, off-slot.Offset)
-			ptr = "%" + t
+			ptr = em.GEP("i8", ptr, "i64", fmt.Sprintf("%d", off-slot.Offset))
 		}
-		fmt.Fprintf(c.b, "  store %s %s, ptr %s, align 1\n", ty, v, ptr)
+		em.StoreAlign(string(ty), v, ptr, 1)
 		c.fpResWritten[slot.Index] = true
 		return nil
 	}
 	if c.classicFrame != "" {
 		for _, param := range c.sig.Frame.Params {
 			if param.Contains(off, width, ptrBytes) {
-				fmt.Fprintf(c.b, "  store %s %s, ptr %s, align 1\n", ty, v, c.classicFramePtr(off))
+				em.StoreAlign(string(ty), v, c.classicFramePtr(off), 1)
 				return nil
 			}
 		}
@@ -1697,85 +1390,33 @@ func (c *amd64Ctx) storeFPResult(off int64, ty asm.LLVMType, v string) error {
 		return fmt.Errorf("unsupported FP write slot: +%d(FP)", off)
 	}
 	if slotTy != "" && slotTy != ty {
-		if c.goarch == "386" && ty == asm.I32 && slotTy == asm.Ptr {
-			p := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = inttoptr i32 %s to ptr\n", p, v)
-			fmt.Fprintf(c.b, "  store ptr %%%s, ptr %s%s\n", p, alloca, align)
-			c.markFPResultWritten(off)
-			return nil
-		}
-		intBits := func(t asm.LLVMType) (int, bool) {
-			switch t {
-			case asm.I1:
-				return 1, true
-			case asm.I8:
-				return 8, true
-			case asm.I16:
-				return 16, true
-			case asm.I32:
-				return 32, true
-			case asm.I64:
-				return 64, true
-			default:
-				return 0, false
-			}
-		}
-		if fromBits, okFrom := intBits(ty); okFrom {
-			if toBits, okTo := intBits(slotTy); okTo {
-				cast := v
-				if fromBits > toBits {
-					t := c.newTmp()
-					fmt.Fprintf(c.b, "  %%%s = trunc %s %s to %s\n", t, ty, v, slotTy)
-					cast = "%" + t
-				} else if fromBits < toBits {
-					t := c.newTmp()
-					fmt.Fprintf(c.b, "  %%%s = zext %s %s to %s\n", t, ty, v, slotTy)
-					cast = "%" + t
-				}
-				fmt.Fprintf(c.b, "  store %s %s, ptr %s%s\n", slotTy, cast, alloca, align)
-				c.markFPResultWritten(off)
-				return nil
-			}
-		}
-		// Cast integer sizes when needed (common: i64 reg -> i32 return slot).
+		intBits := map[asm.LLVMType]int{asm.I1: 1, asm.I8: 8, asm.I16: 16, asm.I32: 32, asm.I64: 64}
+		var cast string
 		switch {
-		case ty == asm.I64 && slotTy == asm.I32:
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i32\n", t, v)
-			fmt.Fprintf(c.b, "  store i32 %%%s, ptr %s%s\n", t, alloca, align)
-			c.markFPResultWritten(off)
-			return nil
+		case c.goarch == "386" && ty == asm.I32 && slotTy == asm.Ptr:
+			cast = em.IntToPtr("i32", v)
+		case intBits[ty] > 0 && intBits[slotTy] > 0:
+			if intBits[ty] > intBits[slotTy] {
+				cast = em.Trunc(string(ty), v, string(slotTy))
+			} else {
+				cast = em.ZExt(string(ty), v, string(slotTy))
+			}
 		case ty == asm.I64 && slotTy == asm.LLVMType("double"):
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = bitcast i64 %s to double\n", t, v)
-			fmt.Fprintf(c.b, "  store double %%%s, ptr %s%s\n", t, alloca, align)
-			c.markFPResultWritten(off)
-			return nil
+			cast = em.Bitcast("i64", v, "double")
 		case ty == asm.LLVMType("double") && slotTy == asm.I64:
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = bitcast double %s to i64\n", t, v)
-			fmt.Fprintf(c.b, "  store i64 %%%s, ptr %s%s\n", t, alloca, align)
-			c.markFPResultWritten(off)
-			return nil
+			cast = em.Bitcast("double", v, "i64")
 		case ty == asm.I64 && slotTy == asm.Ptr:
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = inttoptr i64 %s to ptr\n", t, v)
-			fmt.Fprintf(c.b, "  store ptr %%%s, ptr %s%s\n", t, alloca, align)
-			c.markFPResultWritten(off)
-			return nil
+			cast = em.IntToPtr("i64", v)
 		case ty == asm.Ptr && slotTy == asm.I64:
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %s to i64\n", t, v)
-			fmt.Fprintf(c.b, "  store i64 %%%s, ptr %s%s\n", t, alloca, align)
-			c.markFPResultWritten(off)
-			return nil
-		case ty == asm.I64 && slotTy == asm.I64:
-			// ok
+			cast = em.PtrToInt(v, "i64")
 		default:
 			return fmt.Errorf("FP write type mismatch: have %s want %s at +%d(FP)", ty, slotTy, off)
 		}
+		storeAlloca(slotTy, cast, alloca)
+		c.markFPResultWritten(off)
+		return nil
 	}
-	fmt.Fprintf(c.b, "  store %s %s, ptr %s%s\n", ty, v, alloca, align)
+	storeAlloca(ty, v, alloca)
 	c.markFPResultWritten(off)
 	return nil
 }
@@ -1789,13 +1430,11 @@ func (c *amd64Ctx) loadFPResult(slot asm.FrameSlot) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("missing fp result alloca for index %d", slot.Index)
 	}
-	t := c.newTmp()
-	align := ""
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	if c.classicFrame != "" {
-		align = ", align 1"
+		return em.LoadAlign(string(slot.Type), alloca, 1), nil
 	}
-	fmt.Fprintf(c.b, "  %%%s = load %s, ptr %s%s\n", t, slot.Type, alloca, align)
-	return "%" + t, nil
+	return em.Load(string(slot.Type), alloca), nil
 }
 
 func isAMD64FloatRetTy(ty asm.LLVMType) bool {
@@ -1803,12 +1442,10 @@ func isAMD64FloatRetTy(ty asm.LLVMType) bool {
 }
 
 func (c *amd64Ctx) retIntRegByOrd(i int) (asm.Reg, bool) {
-	// Go internal ABI integer return registers on amd64.
-	retRegs := []asm.Reg{asm.AX, asm.BX, asm.CX, asm.DI, asm.SI, asm.Reg("R8"), asm.Reg("R9"), asm.Reg("R10"), asm.Reg("R11")}
-	if i < 0 || i >= len(retRegs) {
+	if i < 0 || i >= len(x86GoABIRegs) {
 		return "", false
 	}
-	return retRegs[i], true
+	return x86GoABIRegs[i], true
 }
 
 func (c *amd64Ctx) loadRetIntRegTyped(ord int, ty asm.LLVMType) (string, error) {
@@ -1820,39 +1457,18 @@ func (c *amd64Ctx) loadRetIntRegTyped(ord int, ty asm.LLVMType) (string, error) 
 	if err != nil {
 		return "", err
 	}
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	switch ty {
 	case asm.I64:
 		return v, nil
-	case asm.I32:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i32\n", t, v)
-		return "%" + t, nil
-	case asm.I16:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i16\n", t, v)
-		return "%" + t, nil
-	case asm.I8:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i8\n", t, v)
-		return "%" + t, nil
-	case asm.I1:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i1\n", t, v)
-		return "%" + t, nil
+	case asm.I32, asm.I16, asm.I8, asm.I1:
+		return em.Trunc("i64", v, string(ty)), nil
 	case asm.Ptr:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = inttoptr i64 %s to ptr\n", t, v)
-		return "%" + t, nil
+		return em.IntToPtr("i64", v), nil
 	case asm.LLVMType("double"):
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast i64 %s to double\n", t, v)
-		return "%" + t, nil
+		return em.Bitcast("i64", v, "double"), nil
 	case asm.LLVMType("float"):
-		t32 := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i32\n", t32, v)
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast i32 %%%s to float\n", t, t32)
-		return "%" + t, nil
+		return em.Bitcast("i32", em.Trunc("i64", v, "i32"), "float"), nil
 	default:
 		return "", fmt.Errorf("unsupported return cast to %s", ty)
 	}
@@ -1866,23 +1482,12 @@ func (c *amd64Ctx) loadRetFloatRegTyped(ord int, ty asm.LLVMType) (string, error
 	if err != nil {
 		return "", err
 	}
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	switch ty {
 	case asm.LLVMType("double"):
-		bc := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast <16 x i8> %s to <2 x i64>\n", bc, xv)
-		lo := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = extractelement <2 x i64> %%%s, i32 0\n", lo, bc)
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast i64 %%%s to double\n", t, lo)
-		return "%" + t, nil
+		return em.Bitcast("i64", em.ExtractElem("<2 x i64>", em.Bitcast("<16 x i8>", xv, "<2 x i64>"), "i32", "0"), "double"), nil
 	case asm.LLVMType("float"):
-		bc := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast <16 x i8> %s to <4 x i32>\n", bc, xv)
-		lo := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = extractelement <4 x i32> %%%s, i32 0\n", lo, bc)
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = bitcast i32 %%%s to float\n", t, lo)
-		return "%" + t, nil
+		return em.Bitcast("i32", em.ExtractElem("<4 x i32>", em.Bitcast("<16 x i8>", xv, "<4 x i32>"), "i32", "0"), "float"), nil
 	default:
 		return "", fmt.Errorf("unsupported float return type %s", ty)
 	}
@@ -1890,7 +1495,6 @@ func (c *amd64Ctx) loadRetFloatRegTyped(ord int, ty asm.LLVMType) (string, error
 
 func (c *amd64Ctx) retClassOrdinal(slot asm.FrameSlot) (isFloat bool, ord int) {
 	isFloat = isAMD64FloatRetTy(slot.Type)
-	ord = 0
 	for _, r := range c.fpResults {
 		if r.Index == slot.Index {
 			return isFloat, ord
@@ -1910,13 +1514,6 @@ func (c *amd64Ctx) loadRetSlotFallback(slot asm.FrameSlot) (string, error) {
 	return c.loadRetIntRegTyped(ord, slot.Type)
 }
 
-// Examples:
-//   r2r1<>+0(SB)
-//   runtime·memequal(SB)
-
-// Also accept bare symbol names used by a few platform asm stubs
-// (e.g. windows arm64 shared-user-data aliases).
-
 func (c *amd64Ctx) addrFromMem(mem asm.MemRef) (addrI64 string, err error) {
 	if mem.Segment != "" {
 		return "", fmt.Errorf("segment-relative memory requires a segment-aware pointer")
@@ -1925,32 +1522,21 @@ func (c *amd64Ctx) addrFromMem(mem asm.MemRef) (addrI64 string, err error) {
 }
 
 func (c *amd64Ctx) addrFromPlainMem(mem asm.MemRef) (addrI64 string, err error) {
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	if mem.GoTLSOffset {
-		// Let the ELF linker resolve the Go runtime TLS symbol. For 386,
-		// general-register operands denote an explicit thread pointer plus
-		// the relocation; a bare (TLS) denotes this thread's actual slot.
-		slot := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call ptr @llvm.threadlocal.address.p0(ptr @runtime.tlsg)\n", slot)
-		addr := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %%%s to i64\n", addr, slot)
+		addr := em.PtrToInt(em.Call("ptr", "@llvm.threadlocal.address.p0", "ptr @runtime.tlsg"), "i64")
 		if mem.Base != "" {
 			base, err := c.loadReg(mem.Base)
 			if err != nil {
 				return "", err
 			}
-			tp, ti, delta, combined := c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = call ptr @llvm.thread.pointer()\n", tp)
-			fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %%%s to i64\n", ti, tp)
-			fmt.Fprintf(c.b, "  %%%s = sub i64 %%%s, %%%s\n", delta, addr, ti)
-			fmt.Fprintf(c.b, "  %%%s = add i64 %s, %%%s\n", combined, base, delta)
-			addr = combined
+			ti := em.PtrToInt(em.Call("ptr", "@llvm.thread.pointer", ""), "i64")
+			addr = em.Bin("add", "i64", base, em.Bin("sub", "i64", addr, ti))
 		}
 		if mem.Off != 0 {
-			v := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = add i64 %%%s, %d\n", v, addr, mem.Off)
-			addr = v
+			addr = em.Bin("add", "i64", addr, fmt.Sprintf("%d", mem.Off))
 		}
-		return "%" + addr, nil
+		return addr, nil
 	}
 	var cur string
 	if mem.Sym != "" {
@@ -1958,39 +1544,31 @@ func (c *amd64Ctx) addrFromPlainMem(mem asm.MemRef) (addrI64 string, err error) 
 		if err != nil {
 			return "", err
 		}
-		addr := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %s to i64\n", addr, base)
-		cur = "%" + addr
+		cur = em.PtrToInt(base, "i64")
 	} else {
-		base, err := c.loadReg(mem.Base)
-		if err != nil {
+		if cur, err = c.loadReg(mem.Base); err != nil {
 			return "", err
 		}
-		cur = base
 	}
 	if mem.Index != "" {
 		idx, err := c.loadReg(mem.Index)
 		if err != nil {
 			return "", err
 		}
-		if mem.Scale == 0 {
-			mem.Scale = 1
+		scale := mem.Scale
+		if scale == 0 {
+			scale = 1
 		}
-		mul := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = mul i64 %s, %d\n", mul, idx, mem.Scale)
-		add := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = add i64 %s, %%%s\n", add, cur, mul)
-		cur = "%" + add
+		cur = em.Bin("add", "i64", cur, em.Bin("mul", "i64", idx, fmt.Sprintf("%d", scale)))
 	}
 	if mem.Off != 0 {
-		add := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = add i64 %s, %d\n", add, cur, mem.Off)
-		cur = "%" + add
+		cur = em.Bin("add", "i64", cur, fmt.Sprintf("%d", mem.Off))
 	}
 	return cur, nil
 }
 
 func (c *amd64Ctx) ptrFromMem(mem asm.MemRef) (ptr, ptrType string, err error) {
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	if !mem.GoTLSOffset && mem.Segment == "" && mem.Base == asm.SP && mem.Index == "" && c.localStackSlot != "" {
 		spVal, err := c.loadReg(asm.SP)
 		if err != nil {
@@ -1998,9 +1576,7 @@ func (c *amd64Ctx) ptrFromMem(mem asm.MemRef) (ptr, ptrType string, err error) {
 		}
 		p := c.ptrFromAddrI64(spVal)
 		if mem.Off != 0 {
-			g := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = getelementptr i8, ptr %s, i64 %d\n", g, p, mem.Off)
-			p = "%" + g
+			p = em.GEP("i8", p, "i64", fmt.Sprintf("%d", mem.Off))
 		}
 		return p, "ptr", nil
 	}
@@ -2014,24 +1590,18 @@ func (c *amd64Ctx) ptrFromMem(mem asm.MemRef) (ptr, ptrType string, err error) {
 	addressSpace := 0
 	switch mem.Segment {
 	case asm.GS:
-		// LLVM's x86 target maps address space 256 to the GS segment.
 		addressSpace = 256
 	case asm.FS:
-		// LLVM's x86 target maps address space 257 to the FS segment.
 		addressSpace = 257
 	default:
 		return "", "", fmt.Errorf("unsupported x86 segment register %s", mem.Segment)
 	}
-	t := c.newTmp()
 	ptrType = fmt.Sprintf("ptr addrspace(%d)", addressSpace)
-	fmt.Fprintf(c.b, "  %%%s = inttoptr i64 %s to %s\n", t, addr, ptrType)
-	return "%" + t, ptrType, nil
+	return em.Cast("inttoptr", "i64", addr, ptrType), ptrType, nil
 }
 
 func (c *amd64Ctx) ptrFromAddrI64(addrI64 string) string {
-	t := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = inttoptr i64 %s to ptr\n", t, addrI64)
-	return "%" + t
+	return asm.NewIREmitter(c.b, c.newTmp).IntToPtr("i64", addrI64)
 }
 
 func (c *amd64Ctx) ptrFromSB(sym string) (ptr string, err error) {
@@ -2039,13 +1609,9 @@ func (c *amd64Ctx) ptrFromSB(sym string) (ptr string, err error) {
 	if !ok {
 		return "", fmt.Errorf("invalid (SB) sym ref: %q", sym)
 	}
-	base = strings.TrimPrefix(base, "$")
-	res := c.resolve(asm.SBDataSymbol(base))
-	p := asm.LLVMGlobal(res)
+	p := asm.LLVMGlobal(c.resolve(asm.SBDataSymbol(strings.TrimPrefix(base, "$"))))
 	if off == 0 {
 		return p, nil
 	}
-	t := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = getelementptr i8, ptr %s, i64 %d\n", t, p, off)
-	return "%" + t, nil
+	return asm.NewIREmitter(c.b, c.newTmp).GEP("i8", p, "i64", fmt.Sprintf("%d", off)), nil
 }

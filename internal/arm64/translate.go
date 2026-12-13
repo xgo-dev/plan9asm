@@ -133,38 +133,36 @@ func (c *arm64Ctx) lowerOuterBlocks() ([]flagBlock, error) {
 	return c.lowerRegionBlocks(false)
 }
 
+func (c *arm64Ctx) branchEmitters() (arm64EmitBr, arm64EmitCondBr) {
+	return func(target string) {
+			c.flagFlow.successors[0] = target
+			fmt.Fprintf(c.b, "  br label %%%s\n", c.targetLabel(target))
+		}, func(cond, target, fall string) error {
+			cv, err := c.condValue(cond)
+			if err != nil {
+				return err
+			}
+			c.branchIf(cv, target, fall)
+			return nil
+		}
+}
+
 func (c *arm64Ctx) lowerRegionBlocks(emitAllLabels bool) ([]flagBlock, error) {
 	flows := make([]flagBlock, len(c.blocks))
-	emitBr := func(target string) {
-		c.flagFlow.successors[0] = target
-		fmt.Fprintf(c.b, "  br label %%%s\n", c.targetLabel(target))
-	}
-	emitCondBr := func(cond string, target string, fall string) error {
-		cv, err := c.condValue(cond)
-		if err != nil {
-			return err
-		}
-		c.branchIf(cv, target, fall)
-		return nil
-	}
-
-	for bi := 0; bi < len(c.blocks); bi++ {
-		if c.regionPlan != nil {
-			if !c.regionPlan.outerIncluded[bi] {
-				if h := c.regionPlan.frontierHelper[bi]; h != nil {
-					c.emitRegionFrontierStub(bi, h)
-				} else if c.regionPlan.exitStubs[bi] {
-					fmt.Fprintf(c.b, "\n%s:\n  ret i32 %d\n", c.blockLabel(bi), bi)
-				}
-				continue
+	emitBr, emitCondBr := c.branchEmitters()
+	for bi, blk := range c.blocks {
+		if c.regionPlan != nil && !c.regionPlan.outerIncluded[bi] {
+			if h := c.regionPlan.frontierHelper[bi]; h != nil {
+				c.emitRegionFrontierStub(bi, h)
+			} else if c.regionPlan.exitStubs[bi] {
+				fmt.Fprintf(c.b, "\n%s:\n  ret i32 %d\n", c.blockLabel(bi), bi)
 			}
+			continue
 		}
-		blk := c.blocks[bi]
 		c.flagFlow, c.flagsDefined = &flows[bi], 0
 		if emitAllLabels || bi != 0 {
 			fmt.Fprintf(c.b, "\n%s:\n", c.blockLabel(bi))
 		}
-
 		if err := c.lowerBlockBody(bi, blk, emitBr, emitCondBr); err != nil {
 			return nil, err
 		}
@@ -174,24 +172,11 @@ func (c *arm64Ctx) lowerRegionBlocks(emitAllLabels bool) ([]flagBlock, error) {
 
 func (c *arm64Ctx) lowerBlockSubset(subset map[int]bool) ([]flagBlock, error) {
 	flows := make([]flagBlock, len(c.blocks))
-	emitBr := func(target string) {
-		c.flagFlow.successors[0] = target
-		fmt.Fprintf(c.b, "  br label %%%s\n", c.targetLabel(target))
-	}
-	emitCondBr := func(cond string, target string, fall string) error {
-		cv, err := c.condValue(cond)
-		if err != nil {
-			return err
-		}
-		c.branchIf(cv, target, fall)
-		return nil
-	}
-
-	for bi := 0; bi < len(c.blocks); bi++ {
+	emitBr, emitCondBr := c.branchEmitters()
+	for bi, blk := range c.blocks {
 		if !subset[bi] {
 			continue
 		}
-		blk := c.blocks[bi]
 		c.flagFlow, c.flagsDefined = &flows[bi], 0
 		fmt.Fprintf(c.b, "\n%s:\n", c.blockLabel(bi))
 		if err := c.lowerBlockBody(bi, blk, emitBr, emitCondBr); err != nil {
@@ -392,77 +377,47 @@ func (c *arm64Ctx) emitFuncRet(val string) {
 	fmt.Fprintf(c.b, "  ret %s %s\n", c.sig.Ret, val)
 }
 
+func (c *arm64Ctx) loadRetSlotValue(slot asm.FrameSlot) (string, error) {
+	if c.fpResWritten[slot.Index] || c.fpResAddrTaken[slot.Index] {
+		return c.loadFPResult(slot)
+	}
+	return c.loadRetSlotFallback(slot)
+}
+
 func (c *arm64Ctx) lowerRET() error {
-	// Prefer classic Go asm return slots if present; many stdlib asm functions
-	// never materialize the return value in R0 and only store to ret+off(FP).
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	if len(c.fpResults) == 0 {
-		r0, err := c.loadReg(asm.Reg("R0"))
+		r0, err := c.loadReg("R0")
 		if err != nil {
 			return err
 		}
 		switch c.sig.Ret {
 		case asm.Void:
 			c.emitFuncRet("")
-		case asm.I1:
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i1\n", t, r0)
-			c.emitFuncRet("%" + t)
-		case asm.I8:
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i8\n", t, r0)
-			c.emitFuncRet("%" + t)
-		case asm.I16:
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i16\n", t, r0)
-			c.emitFuncRet("%" + t)
-		case asm.I32:
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i32\n", t, r0)
-			c.emitFuncRet("%" + t)
+		case asm.I1, asm.I8, asm.I16, asm.I32:
+			c.emitFuncRet(em.Trunc("i64", r0, string(c.sig.Ret)))
 		default:
 			c.emitFuncRet(r0)
 		}
 		return nil
 	}
-
-	// Return from stored result slots when they are explicitly written
-	// (or their addresses escape). Otherwise fall back to register returns.
 	if len(c.fpResults) == 1 {
-		slot := c.fpResults[0]
-		var v string
-		var err error
-		if c.fpResWritten[slot.Index] || c.fpResAddrTaken[slot.Index] {
-			v, err = c.loadFPResult(slot)
-		} else {
-			v, err = c.loadRetSlotFallback(slot)
-		}
+		v, err := c.loadRetSlotValue(c.fpResults[0])
 		if err != nil {
 			return err
 		}
 		c.emitFuncRet(v)
 		return nil
 	}
-
-	// Aggregate return.
 	cur := "undef"
-	last := ""
 	for _, slot := range c.fpResults {
-		var v string
-		var err error
-		if c.fpResWritten[slot.Index] || c.fpResAddrTaken[slot.Index] {
-			v, err = c.loadFPResult(slot)
-		} else {
-			v, err = c.loadRetSlotFallback(slot)
-		}
+		v, err := c.loadRetSlotValue(slot)
 		if err != nil {
 			return err
 		}
-		name := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = insertvalue %s %s, %s %s, %d\n", name, c.sig.Ret, cur, slot.Type, v, slot.Index)
-		cur = "%" + name
-		last = cur
+		cur = em.InsertValue(string(c.sig.Ret), cur, string(slot.Type), v, slot.Index)
 	}
-	c.emitFuncRet(last)
+	c.emitFuncRet(cur)
 	return nil
 }
 

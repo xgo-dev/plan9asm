@@ -183,22 +183,38 @@ func (s *abi0State) setFlagsFromBytes(b0, b1 uint8) {
 	s.ofInit = (b1 & 0x08) != 0
 }
 
+func (s *abi0State) setAllFlags(cf, of, af, zf, sf, pf bool) {
+	s.cfInit, s.ofInit, s.afInit, s.zfInit, s.sfInit, s.pfInit = cf, of, af, zf, sf, pf
+}
+
+func (s *abi0State) setX87Slot(idx int, init, def, taint bool) {
+	s.x87StackInit[idx] = init
+	s.x87StackMayOcc[idx] = true
+	s.x87StackDef[idx] = def
+	s.x87StackTaint[idx] = taint
+	s.syncX87WriteToMMX(idx, init, def, taint)
+}
+
+func (s *abi0State) clearX87Stack() {
+	s.x87StackInit = [8]bool{}
+	s.x87StackMayOcc = [8]bool{}
+	s.x87StackDef = [8]bool{}
+	s.x87StackTaint = [8]bool{}
+	s.x87TrigRange = false
+}
+
+func deleteBelow[V any](m map[int64]V, limit int64) {
+	for slot := range m {
+		if slot < limit {
+			delete(m, slot)
+		}
+	}
+}
+
 func (s *abi0State) invalidateBelowSP() {
-	for slot := range s.spBytesInit {
-		if slot < s.spOffset {
-			delete(s.spBytesInit, slot)
-		}
-	}
-	for slot := range s.spByteBitDef {
-		if slot < s.spOffset {
-			delete(s.spByteBitDef, slot)
-		}
-	}
-	for slot := range s.spBytesTaintedSP {
-		if slot < s.spOffset {
-			delete(s.spBytesTaintedSP, slot)
-		}
-	}
+	deleteBelow(s.spBytesInit, s.spOffset)
+	deleteBelow(s.spByteBitDef, s.spOffset)
+	deleteBelow(s.spBytesTaintedSP, s.spOffset)
 }
 
 func (s *abi0State) clearCallerSaved() {
@@ -219,22 +235,14 @@ func (s *abi0State) clearCallerSaved() {
 	// leave hardware TOP/tag state arbitrarily changed relative to the caller's
 	// function-local x87 slots. Require the caller to re-establish x87 state
 	// (e.g. via FINIT or MMX+EMMS) before depending on post-CALL x87/MMX state.
-	s.x87StackInit = [8]bool{}
+	s.clearX87Stack()
 	s.x87StackMayOcc = [8]bool{true, true, true, true, true, true, true, true}
-	s.x87StackDef = [8]bool{}
-	s.x87StackTaint = [8]bool{}
-	s.x87TrigRange = false
 	s.x87TopSynced = false
 	s.x87ByTop = nil
 	s.syncMMXFromTopPartitions()
 	s.x87SWBitDef = 0
 	s.x87CWBitDef = 0
-	s.cfInit = false
-	s.pfInit = false
-	s.afInit = false
-	s.zfInit = false
-	s.sfInit = false
-	s.ofInit = false
+	s.setAllFlags(false, false, false, false, false, false)
 	s.dfInit = true
 	s.idInit = true
 }
@@ -531,126 +539,113 @@ func (s *abi0State) popX87() (init, def, taint bool) {
 	return init, def, taint
 }
 
+func cloneMap[K comparable, V any](src map[K]V) map[K]V {
+	out := make(map[K]V, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
+func cloneOptMap[K comparable, V any](src map[K]V) map[K]V {
+	if len(src) == 0 {
+		return nil
+	}
+	return cloneMap(src)
+}
+
+func intersectMaskMap[K comparable, V ~uint8 | ~uint64](dst, src map[K]V) bool {
+	changed := false
+	for k, cur := range dst {
+		if inter := cur & src[k]; inter != cur {
+			if inter == 0 {
+				delete(dst, k)
+			} else {
+				dst[k] = inter
+			}
+			changed = true
+		}
+	}
+	return changed
+}
+
+func intersectBoolMap[K comparable](dst, src map[K]bool) bool {
+	changed := false
+	for k := range dst {
+		if !src[k] {
+			delete(dst, k)
+			changed = true
+		}
+	}
+	return changed
+}
+
+func unionMaskMap[K comparable, V ~uint8 | ~uint64](dst, src map[K]V) bool {
+	changed := false
+	for k, v := range src {
+		if merged := dst[k] | v; merged != dst[k] {
+			dst[k] = merged
+			changed = true
+		}
+	}
+	return changed
+}
+
+func unionBoolMap[K comparable](dst, src map[K]bool) bool {
+	changed := false
+	for k, v := range src {
+		if v && !dst[k] {
+			dst[k] = true
+			changed = true
+		}
+	}
+	return changed
+}
+
+func andBool(dst *bool, other bool) bool {
+	if *dst && !other {
+		*dst = false
+		return true
+	}
+	return false
+}
+
+func orBool(dst *bool, other bool) bool {
+	if other && !*dst {
+		*dst = true
+		return true
+	}
+	return false
+}
+
 func (s *abi0State) clone() *abi0State {
-	out := &abi0State{
-		gpBytesInit:       make(map[asm.Reg]uint8, len(s.gpBytesInit)),
-		gpBitDef:          make(map[asm.Reg]uint64, len(s.gpBitDef)),
-		gpBytesTaintedSP:  make(map[asm.Reg]uint8, len(s.gpBytesTaintedSP)),
-		kBytesInit:        make(map[int]uint8, len(s.kBytesInit)),
-		kBitDef:           make(map[int]uint64, len(s.kBitDef)),
-		kBytesTaintedSP:   make(map[int]uint8, len(s.kBytesTaintedSP)),
-		vecBytesInit:      make(map[int]uint64, len(s.vecBytesInit)),
-		vecByteBitDef:     make(map[int][64]uint8, len(s.vecByteBitDef)),
-		vecBytesTaintedSP: make(map[int]uint64, len(s.vecBytesTaintedSP)),
-		vecFromRaw:        make(map[int]bool, len(s.vecFromRaw)),
-		x87StackInit:      s.x87StackInit,
-		x87StackMayOcc:    s.x87StackMayOcc,
-		x87StackDef:       s.x87StackDef,
-		x87StackTaint:     s.x87StackTaint,
-		x87TopSynced:      s.x87TopSynced,
-		x87TrigRange:      s.x87TrigRange,
-		x87SWBitDef:       s.x87SWBitDef,
-		x87CWBitDef:       s.x87CWBitDef,
-		fxSaved:           s.fxSaved,
-		fpBytesInit:       make(map[int64]bool, len(s.fpBytesInit)),
-		fpByteBitDef:      make(map[int64]uint8, len(s.fpByteBitDef)),
-		fpBytesTaintedSP:  make(map[int64]bool, len(s.fpBytesTaintedSP)),
-		spBytesInit:       make(map[int64]bool, len(s.spBytesInit)),
-		spByteBitDef:      make(map[int64]uint8, len(s.spByteBitDef)),
-		spBytesTaintedSP:  make(map[int64]bool, len(s.spBytesTaintedSP)),
-		spOffset:          s.spOffset,
-		cfInit:            s.cfInit,
-		pfInit:            s.pfInit,
-		afInit:            s.afInit,
-		zfInit:            s.zfInit,
-		sfInit:            s.sfInit,
-		dfInit:            s.dfInit,
-		ofInit:            s.ofInit,
-		idInit:            s.idInit,
-	}
-	if len(s.fpAddresses) > 0 {
-		out.fpAddresses = make(map[asm.Reg]int64, len(s.fpAddresses))
-		for r, off := range s.fpAddresses {
-			out.fpAddresses[r] = off
-		}
-	}
-	if len(s.fpMayAlias) > 0 {
-		out.fpMayAlias = make(map[asm.Reg]bool, len(s.fpMayAlias))
-		for r, v := range s.fpMayAlias {
-			out.fpMayAlias[r] = v
-		}
-	}
+	out := *s
+	out.gpBytesInit = cloneMap(s.gpBytesInit)
+	out.gpBitDef = cloneMap(s.gpBitDef)
+	out.gpBytesTaintedSP = cloneMap(s.gpBytesTaintedSP)
+	out.mmxBytesInit = cloneOptMap(s.mmxBytesInit)
+	out.mmxBitDef = cloneOptMap(s.mmxBitDef)
+	out.mmxBytesTaintedSP = cloneOptMap(s.mmxBytesTaintedSP)
+	out.kBytesInit = cloneMap(s.kBytesInit)
+	out.kBitDef = cloneMap(s.kBitDef)
+	out.kBytesTaintedSP = cloneMap(s.kBytesTaintedSP)
+	out.vecBytesInit = cloneMap(s.vecBytesInit)
+	out.vecByteBitDef = cloneMap(s.vecByteBitDef)
+	out.vecBytesTaintedSP = cloneMap(s.vecBytesTaintedSP)
+	out.vecFromRaw = cloneMap(s.vecFromRaw)
+	out.fpBytesInit = cloneMap(s.fpBytesInit)
+	out.fpByteBitDef = cloneMap(s.fpByteBitDef)
+	out.fpBytesTaintedSP = cloneMap(s.fpBytesTaintedSP)
+	out.spBytesInit = cloneMap(s.spBytesInit)
+	out.spByteBitDef = cloneMap(s.spByteBitDef)
+	out.spBytesTaintedSP = cloneMap(s.spBytesTaintedSP)
+	out.fpAddresses = cloneOptMap(s.fpAddresses)
+	out.fpMayAlias = cloneOptMap(s.fpMayAlias)
 	if s.x87ByTop != nil {
 		cp := *s.x87ByTop
 		out.x87ByTop = &cp
 	}
-	for k, v := range s.gpBytesInit {
-		out.gpBytesInit[k] = v
-	}
-	for k, v := range s.gpBitDef {
-		out.gpBitDef[k] = v
-	}
-	for k, v := range s.gpBytesTaintedSP {
-		out.gpBytesTaintedSP[k] = v
-	}
-	if len(s.mmxBytesInit) > 0 {
-		out.mmxBytesInit = make(map[int]uint8, len(s.mmxBytesInit))
-		for k, v := range s.mmxBytesInit {
-			out.mmxBytesInit[k] = v
-		}
-	}
-	if len(s.mmxBitDef) > 0 {
-		out.mmxBitDef = make(map[int]uint64, len(s.mmxBitDef))
-		for k, v := range s.mmxBitDef {
-			out.mmxBitDef[k] = v
-		}
-	}
-	if len(s.mmxBytesTaintedSP) > 0 {
-		out.mmxBytesTaintedSP = make(map[int]uint8, len(s.mmxBytesTaintedSP))
-		for k, v := range s.mmxBytesTaintedSP {
-			out.mmxBytesTaintedSP[k] = v
-		}
-	}
-	for k, v := range s.kBytesInit {
-		out.kBytesInit[k] = v
-	}
-	for k, v := range s.kBitDef {
-		out.kBitDef[k] = v
-	}
-	for k, v := range s.kBytesTaintedSP {
-		out.kBytesTaintedSP[k] = v
-	}
-	for k, v := range s.vecBytesInit {
-		out.vecBytesInit[k] = v
-	}
-	for k, v := range s.vecByteBitDef {
-		out.vecByteBitDef[k] = v
-	}
-	for k, v := range s.vecBytesTaintedSP {
-		out.vecBytesTaintedSP[k] = v
-	}
-	for k, v := range s.vecFromRaw {
-		out.vecFromRaw[k] = v
-	}
-	for k, v := range s.fpBytesInit {
-		out.fpBytesInit[k] = v
-	}
-	for k, v := range s.fpByteBitDef {
-		out.fpByteBitDef[k] = v
-	}
-	for k, v := range s.fpBytesTaintedSP {
-		out.fpBytesTaintedSP[k] = v
-	}
-	for k, v := range s.spBytesInit {
-		out.spBytesInit[k] = v
-	}
-	for k, v := range s.spByteBitDef {
-		out.spByteBitDef[k] = v
-	}
-	for k, v := range s.spBytesTaintedSP {
-		out.spBytesTaintedSP[k] = v
-	}
-	return out
+	return &out
 }
 
 // merge combines incoming state `other` into `s` at a CFG join point:
@@ -676,84 +671,26 @@ func (s *abi0State) merge(other *abi0State) bool {
 			changed = true
 		}
 	}
-	for r, v := range other.fpMayAlias {
-		if v && !s.fpMayAlias[r] {
-			if s.fpMayAlias == nil {
-				s.fpMayAlias = map[asm.Reg]bool{}
-			}
-			s.fpMayAlias[r] = true
-			changed = true
+	if len(other.fpMayAlias) > 0 {
+		if s.fpMayAlias == nil {
+			s.fpMayAlias = map[asm.Reg]bool{}
 		}
+		changed = unionBoolMap(s.fpMayAlias, other.fpMayAlias) || changed
 	}
-	for k, cur := range s.gpBytesInit {
-		inter := cur & other.gpBytesInit[k]
-		if inter != cur {
-			if inter == 0 {
-				delete(s.gpBytesInit, k)
-			} else {
-				s.gpBytesInit[k] = inter
-			}
-			changed = true
-		}
-	}
-	for k, cur := range s.gpBitDef {
-		inter := cur & other.gpBitDef[k]
-		if inter != cur {
-			if inter == 0 {
-				delete(s.gpBitDef, k)
-			} else {
-				s.gpBitDef[k] = inter
-			}
-			changed = true
-		}
-	}
-	for k, cur := range s.kBytesInit {
-		inter := cur & other.kBytesInit[k]
-		if inter != cur {
-			if inter == 0 {
-				delete(s.kBytesInit, k)
-			} else {
-				s.kBytesInit[k] = inter
-			}
-			changed = true
-		}
-	}
-	for k, cur := range s.kBitDef {
-		inter := cur & other.kBitDef[k]
-		if inter != cur {
-			if inter == 0 {
-				delete(s.kBitDef, k)
-			} else {
-				s.kBitDef[k] = inter
-			}
-			changed = true
-		}
-	}
-	for k, cur := range s.vecBytesInit {
-		inter := cur & other.vecBytesInit[k]
-		if inter != cur {
-			if inter == 0 {
-				delete(s.vecBytesInit, k)
-			} else {
-				s.vecBytesInit[k] = inter
-			}
-			changed = true
-		}
-	}
+	changed = intersectMaskMap(s.gpBytesInit, other.gpBytesInit) || changed
+	changed = intersectMaskMap(s.gpBitDef, other.gpBitDef) || changed
+	changed = intersectMaskMap(s.kBytesInit, other.kBytesInit) || changed
+	changed = intersectMaskMap(s.kBitDef, other.kBitDef) || changed
+	changed = intersectMaskMap(s.vecBytesInit, other.vecBytesInit) || changed
 	for k, cur := range s.vecByteBitDef {
 		oth := other.vecByteBitDef[k]
 		var inter [64]uint8
-		anyNonZero := false
-		diff := false
+		anyNonZero, diff := false, false
 		for b := 0; b < 64; b++ {
 			v := cur[b] & oth[b]
 			inter[b] = v
-			if v != cur[b] {
-				diff = true
-			}
-			if v != 0 {
-				anyNonZero = true
-			}
+			diff = diff || v != cur[b]
+			anyNonZero = anyNonZero || v != 0
 		}
 		if diff {
 			if !anyNonZero {
@@ -765,44 +702,20 @@ func (s *abi0State) merge(other *abi0State) bool {
 		}
 	}
 	for i := 0; i < 8; i++ {
-		if s.x87StackInit[i] && !other.x87StackInit[i] {
-			s.x87StackInit[i] = false
-			changed = true
-		}
-		if other.x87StackMayOcc[i] && !s.x87StackMayOcc[i] {
-			s.x87StackMayOcc[i] = true
-			changed = true
-		}
-		if s.x87StackDef[i] && !other.x87StackDef[i] {
-			s.x87StackDef[i] = false
-			changed = true
-		}
-		if other.x87StackTaint[i] && !s.x87StackTaint[i] {
-			s.x87StackTaint[i] = true
-			changed = true
-		}
+		changed = andBool(&s.x87StackInit[i], other.x87StackInit[i]) || changed
+		changed = orBool(&s.x87StackMayOcc[i], other.x87StackMayOcc[i]) || changed
+		changed = andBool(&s.x87StackDef[i], other.x87StackDef[i]) || changed
+		changed = orBool(&s.x87StackTaint[i], other.x87StackTaint[i]) || changed
 	}
-	if s.x87TrigRange && !other.x87TrigRange {
-		s.x87TrigRange = false
-		changed = true
-	}
-	if s.x87TopSynced && !other.x87TopSynced {
-		s.x87TopSynced = false
-		changed = true
-	}
+	changed = andBool(&s.x87TrigRange, other.x87TrigRange) || changed
+	changed = andBool(&s.x87TopSynced, other.x87TopSynced) || changed
 	mmxChanged := false
 	switch {
 	case s.x87ByTop == nil && other.x87ByTop == nil:
-		// Both represent allReachableEmptyX87ByTop(): identical, zero work.
 	case s.x87ByTop == nil && other.x87ByTop != nil:
-		// s already has every TOP reachable with mmxInit=0 and mmxBitDef=0;
-		// only non-zero SP taint from other can change s.
 		hasTaint := false
 		for t := 0; t < 8 && !hasTaint; t++ {
-			if !other.x87ByTop[t].reachable {
-				continue
-			}
-			for k := 0; k < 8; k++ {
+			for k := 0; other.x87ByTop[t].reachable && k < 8; k++ {
 				if other.x87ByTop[t].mmxTaintSP[k] != 0 {
 					hasTaint = true
 					break
@@ -812,14 +725,10 @@ func (s *abi0State) merge(other *abi0State) bool {
 		if hasTaint {
 			byTop := s.ensureX87ByTop()
 			for t := 0; t < 8; t++ {
-				if !other.x87ByTop[t].reachable {
-					continue
-				}
-				for k := 0; k < 8; k++ {
+				for k := 0; other.x87ByTop[t].reachable && k < 8; k++ {
 					if v := other.x87ByTop[t].mmxTaintSP[k]; v != 0 {
 						byTop[t].mmxTaintSP[k] |= v
-						changed = true
-						mmxChanged = true
+						changed, mmxChanged = true, true
 					}
 				}
 			}
@@ -837,25 +746,21 @@ func (s *abi0State) merge(other *abi0State) bool {
 			}
 			if !s.x87ByTop[t].reachable {
 				s.x87ByTop[t] = otherByTop[t]
-				changed = true
-				mmxChanged = true
+				changed, mmxChanged = true, true
 				continue
 			}
 			for k := 0; k < 8; k++ {
 				if inter := s.x87ByTop[t].mmxInit[k] & otherByTop[t].mmxInit[k]; inter != s.x87ByTop[t].mmxInit[k] {
 					s.x87ByTop[t].mmxInit[k] = inter
-					changed = true
-					mmxChanged = true
+					changed, mmxChanged = true, true
 				}
 				if inter := s.x87ByTop[t].mmxBitDef[k] & otherByTop[t].mmxBitDef[k]; inter != s.x87ByTop[t].mmxBitDef[k] {
 					s.x87ByTop[t].mmxBitDef[k] = inter
-					changed = true
-					mmxChanged = true
+					changed, mmxChanged = true, true
 				}
 				if merged := s.x87ByTop[t].mmxTaintSP[k] | otherByTop[t].mmxTaintSP[k]; merged != s.x87ByTop[t].mmxTaintSP[k] {
 					s.x87ByTop[t].mmxTaintSP[k] = merged
-					changed = true
-					mmxChanged = true
+					changed, mmxChanged = true, true
 				}
 			}
 		}
@@ -871,23 +776,8 @@ func (s *abi0State) merge(other *abi0State) bool {
 		s.x87CWBitDef = inter
 		changed = true
 	}
-	for k := range s.fpBytesInit {
-		if !other.fpBytesInit[k] {
-			delete(s.fpBytesInit, k)
-			changed = true
-		}
-	}
-	for k, cur := range s.fpByteBitDef {
-		inter := cur & other.fpByteBitDef[k]
-		if inter != cur {
-			if inter == 0 {
-				delete(s.fpByteBitDef, k)
-			} else {
-				s.fpByteBitDef[k] = inter
-			}
-			changed = true
-		}
-	}
+	changed = intersectBoolMap(s.fpBytesInit, other.fpBytesInit) || changed
+	changed = intersectMaskMap(s.fpByteBitDef, other.fpByteBitDef) || changed
 	if s.spOffset != other.spOffset {
 		if len(s.spBytesInit) > 0 {
 			s.spBytesInit = make(map[int64]bool)
@@ -898,95 +788,23 @@ func (s *abi0State) merge(other *abi0State) bool {
 			changed = true
 		}
 	} else {
-		for k := range s.spBytesInit {
-			if !other.spBytesInit[k] {
-				delete(s.spBytesInit, k)
-				changed = true
-			}
-		}
-		for k, cur := range s.spByteBitDef {
-			inter := cur & other.spByteBitDef[k]
-			if inter != cur {
-				if inter == 0 {
-					delete(s.spByteBitDef, k)
-				} else {
-					s.spByteBitDef[k] = inter
-				}
-				changed = true
-			}
-		}
+		changed = intersectBoolMap(s.spBytesInit, other.spBytesInit) || changed
+		changed = intersectMaskMap(s.spByteBitDef, other.spByteBitDef) || changed
 	}
-	if s.cfInit && !other.cfInit {
-		s.cfInit = false
-		changed = true
-	}
-	if s.pfInit && !other.pfInit {
-		s.pfInit = false
-		changed = true
-	}
-	if s.afInit && !other.afInit {
-		s.afInit = false
-		changed = true
-	}
-	if s.zfInit && !other.zfInit {
-		s.zfInit = false
-		changed = true
-	}
-	if s.sfInit && !other.sfInit {
-		s.sfInit = false
-		changed = true
-	}
-	if s.dfInit && !other.dfInit {
-		s.dfInit = false
-		changed = true
-	}
-	if s.ofInit && !other.ofInit {
-		s.ofInit = false
-		changed = true
-	}
-	if s.idInit && !other.idInit {
-		s.idInit = false
-		changed = true
-	}
-	for k, v := range other.gpBytesTaintedSP {
-		merged := s.gpBytesTaintedSP[k] | v
-		if merged != s.gpBytesTaintedSP[k] {
-			s.gpBytesTaintedSP[k] = merged
-			changed = true
-		}
-	}
-	for k, v := range other.kBytesTaintedSP {
-		merged := s.kBytesTaintedSP[k] | v
-		if merged != s.kBytesTaintedSP[k] {
-			s.kBytesTaintedSP[k] = merged
-			changed = true
-		}
-	}
-	for k, v := range other.vecBytesTaintedSP {
-		merged := s.vecBytesTaintedSP[k] | v
-		if merged != s.vecBytesTaintedSP[k] {
-			s.vecBytesTaintedSP[k] = merged
-			changed = true
-		}
-	}
-	for k, v := range other.fpBytesTaintedSP {
-		if v && !s.fpBytesTaintedSP[k] {
-			s.fpBytesTaintedSP[k] = true
-			changed = true
-		}
-	}
-	for k, v := range other.spBytesTaintedSP {
-		if v && !s.spBytesTaintedSP[k] {
-			s.spBytesTaintedSP[k] = true
-			changed = true
-		}
-	}
-	for k, v := range other.vecFromRaw {
-		if v && !s.vecFromRaw[k] {
-			s.vecFromRaw[k] = true
-			changed = true
-		}
-	}
+	changed = andBool(&s.cfInit, other.cfInit) || changed
+	changed = andBool(&s.pfInit, other.pfInit) || changed
+	changed = andBool(&s.afInit, other.afInit) || changed
+	changed = andBool(&s.zfInit, other.zfInit) || changed
+	changed = andBool(&s.sfInit, other.sfInit) || changed
+	changed = andBool(&s.dfInit, other.dfInit) || changed
+	changed = andBool(&s.ofInit, other.ofInit) || changed
+	changed = andBool(&s.idInit, other.idInit) || changed
+	changed = unionMaskMap(s.gpBytesTaintedSP, other.gpBytesTaintedSP) || changed
+	changed = unionMaskMap(s.kBytesTaintedSP, other.kBytesTaintedSP) || changed
+	changed = unionMaskMap(s.vecBytesTaintedSP, other.vecBytesTaintedSP) || changed
+	changed = unionBoolMap(s.fpBytesTaintedSP, other.fpBytesTaintedSP) || changed
+	changed = unionBoolMap(s.spBytesTaintedSP, other.spBytesTaintedSP) || changed
+	changed = unionBoolMap(s.vecFromRaw, other.vecFromRaw) || changed
 	return changed
 }
 
@@ -1322,6 +1140,73 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 		return nil
 	}
 
+	fullEval := func(n int64) opEvalResult {
+		return opEvalResult{
+			byteMask:     abi0ByteMaskN(n),
+			bitDef:       abi0BitMaskN(n),
+			fullBitDef:   fullBitDefUniform(n, 0xff),
+			allBytesInit: true,
+			allBitsDef:   true,
+		}
+	}
+	checkMemAddr := func(st *abi0State, opnd asm.Operand, raw string) error {
+		if opnd.Kind != asm.OpMem {
+			return nil
+		}
+		if opnd.Mem.Base != "" && opnd.Mem.Base != asm.SP && opnd.Mem.Base != asm.PC {
+			if err := checkGPRead(st, opnd.Mem.Base, wordMask, raw); err != nil {
+				return err
+			}
+		}
+		if opnd.Mem.Index != "" {
+			if err := checkGPRead(st, opnd.Mem.Index, wordMask, raw); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	evalByteSlot := func(idx int, readBytes int64, initMap map[int]uint8, bitMap map[int]uint64) opEvalResult {
+		n := readBytes
+		if n <= 0 || n > 8 {
+			n = 8
+		}
+		req := uint8(abi0ByteMaskN(n))
+		have := initMap[idx] & req
+		reqBits := abi0ByteMaskToBitMask(req)
+		haveBits := bitMap[idx] & reqBits
+		return opEvalResult{
+			byteMask:     uint64(have),
+			bitDef:       haveBits,
+			fullBitDef:   fullBitDefFromLow64(haveBits, uint64(have), n),
+			allBytesInit: have == req,
+			allBitsDef:   have == req && haveBits == reqBits,
+		}
+	}
+	evalByteRange := func(baseOff, nBytes int64, initMap map[int64]bool, bitMap map[int64]uint8, errFmt string, raw string, dispOff int64) (opEvalResult, error) {
+		if nBytes <= 0 {
+			nBytes = ptrBytes
+		}
+		var bits uint64
+		var full [64]uint8
+		bitsOK := true
+		for b := int64(0); b < nBytes; b++ {
+			slot := baseOff + b
+			if !initMap[slot] {
+				return opEvalResult{}, fmt.Errorf(errFmt, asm.ErrProbeNeedsContext, raw, dispOff+b, dispOff, nBytes)
+			}
+			bd := bitMap[slot]
+			if b < 64 {
+				full[b] = bd
+			}
+			if b < 8 {
+				bits |= uint64(bd) << uint(b*8)
+			}
+			if bd != 0xff {
+				bitsOK = false
+			}
+		}
+		return opEvalResult{byteMask: abi0ByteMaskN(nBytes), bitDef: bits, fullBitDef: full, allBytesInit: true, allBitsDef: bitsOK}, nil
+	}
 	// evalOperand evaluates both the exact byte-level initialization bitmask and
 	// exact per-bit definedness bitmask across ALL register classes (GP, MMX,
 	// AVX-512 K-mask, XMM/YMM/ZMM 64-byte, x87 stack, FP, and SP stack) while
@@ -1329,59 +1214,17 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 	evalOperand := func(st *abi0State, op asm.Operand, readBytes int64, isLEA bool, opName asm.Op, raw string) (opEvalResult, error) {
 		switch op.Kind {
 		case asm.OpImm, asm.OpSym:
-			bm := abi0ByteMaskN(readBytes)
-			return opEvalResult{
-				byteMask:     bm,
-				bitDef:       abi0BitMaskN(readBytes),
-				fullBitDef:   fullBitDefUniform(readBytes, 0xff),
-				allBytesInit: true,
-				allBitsDef:   true,
-			}, nil
+			return fullEval(readBytes), nil
 
 		case asm.OpReg:
 			if op.Reg == asm.SP {
-				bm := abi0ByteMaskN(readBytes)
-				return opEvalResult{
-					byteMask:     bm,
-					bitDef:       abi0BitMaskN(readBytes),
-					fullBitDef:   fullBitDefUniform(readBytes, 0xff),
-					allBytesInit: true,
-					allBitsDef:   true,
-				}, nil
+				return fullEval(readBytes), nil
 			}
 			if idx, ok := amd64ParseMReg(op.Reg); ok {
-				n := readBytes
-				if n <= 0 || n > 8 {
-					n = 8
-				}
-				req := uint8(abi0ByteMaskN(n))
-				have := st.mmxBytesInit[idx] & req
-				reqBits := abi0ByteMaskToBitMask(req)
-				haveBits := st.mmxBitDef[idx] & reqBits
-				return opEvalResult{
-					byteMask:     uint64(have),
-					bitDef:       haveBits,
-					fullBitDef:   fullBitDefFromLow64(haveBits, uint64(have), n),
-					allBytesInit: have == req,
-					allBitsDef:   have == req && haveBits == reqBits,
-				}, nil
+				return evalByteSlot(idx, readBytes, st.mmxBytesInit, st.mmxBitDef), nil
 			}
 			if idx, ok := amd64ParseKReg(op.Reg); ok {
-				n := readBytes
-				if n <= 0 || n > 8 {
-					n = 8
-				}
-				req := uint8(abi0ByteMaskN(n))
-				have := st.kBytesInit[idx] & req
-				reqBits := abi0ByteMaskToBitMask(req)
-				haveBits := st.kBitDef[idx] & reqBits
-				return opEvalResult{
-					byteMask:     uint64(have),
-					bitDef:       haveBits,
-					fullBitDef:   fullBitDefFromLow64(haveBits, uint64(have), n),
-					allBytesInit: have == req,
-					allBitsDef:   have == req && haveBits == reqBits,
-				}, nil
+				return evalByteSlot(idx, readBytes, st.kBytesInit, st.kBitDef), nil
 			}
 			if idx, ok := amd64ParseX87Reg(op.Reg); ok {
 				n := readBytes
@@ -1391,17 +1234,10 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 				if !st.x87StackInit[idx] {
 					return opEvalResult{}, nil
 				}
-				bm := abi0ByteMaskN(n)
 				if !st.x87StackDef[idx] {
-					return opEvalResult{byteMask: bm, allBytesInit: true, allBitsDef: false}, nil
+					return opEvalResult{byteMask: abi0ByteMaskN(n), allBytesInit: true}, nil
 				}
-				return opEvalResult{
-					byteMask:     bm,
-					bitDef:       abi0BitMaskN(n),
-					fullBitDef:   fullBitDefUniform(n, 0xff),
-					allBytesInit: true,
-					allBitsDef:   true,
-				}, nil
+				return fullEval(n), nil
 			}
 			if idx, ok := anyVecRegIndex(op.Reg); ok {
 				req := vecRegReadByteMask(op.Reg, opName, readBytes)
@@ -1427,24 +1263,16 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 						bitsOK = false
 					}
 				}
-				return opEvalResult{
-					byteMask:     have,
-					bitDef:       low64,
-					fullBitDef:   full,
-					allBytesInit: allInit,
-					allBitsDef:   bitsOK,
-				}, nil
+				return opEvalResult{byteMask: have, bitDef: low64, fullBitDef: full, allBytesInit: allInit, allBitsDef: bitsOK}, nil
 			}
 			req := gpRegReadByteMask(op.Reg, readBytes, wordMask)
 			r := canonicalGP(op.Reg)
 			have := st.gpBytesInit[r] & req
 			reqBits := abi0ByteMaskToBitMask(req)
 			haveBits := st.gpBitDef[r] & reqBits
-			alignedBytes := uint64(have)
-			alignedBits := haveBits
+			alignedBytes, alignedBits := uint64(have), haveBits
 			if req == 0x02 {
-				alignedBytes = uint64((have >> 1) & 0x01)
-				alignedBits = (haveBits >> 8) & 0xff
+				alignedBytes, alignedBits = uint64((have>>1)&0x01), (haveBits>>8)&0xff
 			}
 			return opEvalResult{
 				byteMask:     alignedBytes,
@@ -1456,45 +1284,10 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 
 		case asm.OpFP:
 			if isLEA {
-				return opEvalResult{
-					byteMask:     abi0ByteMaskN(ptrBytes),
-					bitDef:       abi0BitMaskN(ptrBytes),
-					fullBitDef:   fullBitDefUniform(ptrBytes, 0xff),
-					allBytesInit: true,
-					allBitsDef:   true,
-				}, nil
+				return fullEval(ptrBytes), nil
 			}
-			nBytes := readBytes
-			if nBytes <= 0 {
-				nBytes = ptrBytes
-			}
-			var bits uint64
-			var full [64]uint8
-			bitsOK := true
-			for b := int64(0); b < nBytes; b++ {
-				off := op.FPOffset + b
-				if !st.fpBytesInit[off] {
-					return opEvalResult{}, fmt.Errorf("%w: %s reads uninitialized FP byte +%d(FP) (read +%d(FP) width %d)",
-						asm.ErrProbeNeedsContext, raw, off, op.FPOffset, nBytes)
-				}
-				bd := st.fpByteBitDef[off]
-				if b < 64 {
-					full[b] = bd
-				}
-				if b < 8 {
-					bits |= uint64(bd) << uint(b*8)
-				}
-				if bd != 0xff {
-					bitsOK = false
-				}
-			}
-			return opEvalResult{
-				byteMask:     abi0ByteMaskN(nBytes),
-				bitDef:       bits,
-				fullBitDef:   full,
-				allBytesInit: true,
-				allBitsDef:   bitsOK,
-			}, nil
+			return evalByteRange(op.FPOffset, readBytes, st.fpBytesInit, st.fpByteBitDef,
+				"%w: %s reads uninitialized FP byte +%d(FP) (read +%d(FP) width %d)", raw, op.FPOffset)
 
 		case asm.OpMem:
 			if op.Mem.Base == asm.SP && !op.Mem.GoTLSOffset && op.Mem.Segment == "" {
@@ -1505,74 +1298,27 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 							return opEvalResult{}, nil
 						}
 						if (st.gpBitDef[r] & wordBitMask) != wordBitMask {
-							return opEvalResult{byteMask: abi0ByteMaskN(ptrBytes), allBytesInit: true, allBitsDef: false}, nil
+							return opEvalResult{byteMask: abi0ByteMaskN(ptrBytes), allBytesInit: true}, nil
 						}
 					}
-					return opEvalResult{
-						byteMask:     abi0ByteMaskN(ptrBytes),
-						bitDef:       abi0BitMaskN(ptrBytes),
-						fullBitDef:   fullBitDefUniform(ptrBytes, 0xff),
-						allBytesInit: true,
-						allBitsDef:   true,
-					}, nil
+					return fullEval(ptrBytes), nil
 				}
 				if op.Mem.Index != "" {
-					// Indexed stack read (e.g. sha256block_amd64.s (SP)(SI*1)):
-					// index register must be initialized and bit-defined, and the loaded
-					// bytes are conservatively treated as uninitialized so they cannot
-					// satisfy an ABI0 result slot or be dereferenced as a pointer.
 					if err := checkGPRead(st, op.Mem.Index, wordMask, raw); err != nil {
 						return opEvalResult{}, err
 					}
 					return opEvalResult{}, nil
 				}
-				nBytes := readBytes
-				if nBytes <= 0 {
-					nBytes = ptrBytes
-				}
-				var bits uint64
-				var full [64]uint8
-				bitsOK := true
-				for b := int64(0); b < nBytes; b++ {
-					off := op.Mem.Off + b
-					slot := st.spOffset + off
-					if !st.spBytesInit[slot] {
-						return opEvalResult{}, fmt.Errorf("%w: %s reads uninitialized stack byte %d(SP) (read %d(SP) width %d)",
-							asm.ErrProbeNeedsContext, raw, off, op.Mem.Off, nBytes)
-					}
-					bd := st.spByteBitDef[slot]
-					if b < 64 {
-						full[b] = bd
-					}
-					if b < 8 {
-						bits |= uint64(bd) << uint(b*8)
-					}
-					if bd != 0xff {
-						bitsOK = false
-					}
-				}
-				return opEvalResult{
-					byteMask:     abi0ByteMaskN(nBytes),
-					bitDef:       bits,
-					fullBitDef:   full,
-					allBytesInit: true,
-					allBitsDef:   bitsOK,
-				}, nil
+				return evalByteRange(st.spOffset+op.Mem.Off, readBytes, st.spBytesInit, st.spByteBitDef,
+					"%w: %s reads uninitialized stack byte %d(SP) (read %d(SP) width %d)", raw, op.Mem.Off)
 			}
 			if isLEA {
-				okBytes := true
-				okBits := true
-				if op.Mem.Base != "" && op.Mem.Base != asm.PC {
-					r := canonicalGP(op.Mem.Base)
-					if (st.gpBytesInit[r] & wordMask) != wordMask {
-						okBytes = false
+				okBytes, okBits := true, true
+				for _, reg := range []asm.Reg{op.Mem.Base, op.Mem.Index} {
+					if reg == "" || reg == asm.PC {
+						continue
 					}
-					if (st.gpBitDef[r] & wordBitMask) != wordBitMask {
-						okBits = false
-					}
-				}
-				if op.Mem.Index != "" {
-					r := canonicalGP(op.Mem.Index)
+					r := canonicalGP(reg)
 					if (st.gpBytesInit[r] & wordMask) != wordMask {
 						okBytes = false
 					}
@@ -1584,80 +1330,62 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 					return opEvalResult{}, nil
 				}
 				if !okBits {
-					return opEvalResult{byteMask: abi0ByteMaskN(ptrBytes), allBytesInit: true, allBitsDef: false}, nil
+					return opEvalResult{byteMask: abi0ByteMaskN(ptrBytes), allBytesInit: true}, nil
 				}
-				return opEvalResult{
-					byteMask:     abi0ByteMaskN(ptrBytes),
-					bitDef:       abi0BitMaskN(ptrBytes),
-					fullBitDef:   fullBitDefUniform(ptrBytes, 0xff),
-					allBytesInit: true,
-					allBitsDef:   true,
-				}, nil
+				return fullEval(ptrBytes), nil
 			}
-			if op.Mem.Base != "" && op.Mem.Base != asm.SP && op.Mem.Base != asm.PC {
-				if err := checkGPRead(st, op.Mem.Base, wordMask, raw); err != nil {
-					return opEvalResult{}, err
-				}
+			if err := checkMemAddr(st, op, raw); err != nil {
+				return opEvalResult{}, err
 			}
-			if op.Mem.Index != "" {
-				if err := checkGPRead(st, op.Mem.Index, wordMask, raw); err != nil {
-					return opEvalResult{}, err
-				}
-			}
-			return opEvalResult{
-				byteMask:     abi0ByteMaskN(readBytes),
-				bitDef:       abi0BitMaskN(readBytes),
-				fullBitDef:   fullBitDefUniform(readBytes, 0xff),
-				allBytesInit: true,
-				allBitsDef:   true,
-			}, nil
+			return fullEval(readBytes), nil
 		}
-		return opEvalResult{
-			byteMask:     abi0ByteMaskN(readBytes),
-			bitDef:       abi0BitMaskN(readBytes),
-			fullBitDef:   fullBitDefUniform(readBytes, 0xff),
-			allBytesInit: true,
-			allBitsDef:   true,
-		}, nil
+		return fullEval(readBytes), nil
 	}
 
+	evalTaintRange := func(baseOff, nBytes int64, taintMap map[int64]bool) (mask uint64, anyTaint bool) {
+		if nBytes <= 0 {
+			nBytes = ptrBytes
+		}
+		for b := int64(0); b < nBytes; b++ {
+			if taintMap[baseOff+b] {
+				anyTaint = true
+				if b < 64 {
+					mask |= uint64(1) << uint(b)
+				}
+			}
+		}
+		return mask, anyTaint
+	}
 	// evalOperandTaintSP returns per-byte private SP-frame address taint for op
 	// (bit b of mask corresponds to byte b aligned to bit 0 across up to 64 bytes, plus anyTaint).
 	evalOperandTaintSP := func(st *abi0State, op asm.Operand, readBytes int64, isLEA bool, opName asm.Op) (mask uint64, anyTaint bool) {
+		clamp8 := func(n int64) int64 {
+			if n <= 0 || n > 8 {
+				return 8
+			}
+			return n
+		}
 		switch op.Kind {
 		case asm.OpReg:
 			if op.Reg == asm.SP {
 				return uint64(wordMask), true
 			}
 			if idx, ok := amd64ParseMReg(op.Reg); ok {
-				n := readBytes
-				if n <= 0 || n > 8 {
-					n = 8
-				}
-				raw := uint64(st.mmxBytesTaintedSP[idx]) & abi0ByteMaskN(n)
+				raw := uint64(st.mmxBytesTaintedSP[idx]) & abi0ByteMaskN(clamp8(readBytes))
 				return raw, raw != 0
 			}
 			if idx, ok := amd64ParseKReg(op.Reg); ok {
-				n := readBytes
-				if n <= 0 || n > 8 {
-					n = 8
-				}
-				raw := uint64(st.kBytesTaintedSP[idx]) & abi0ByteMaskN(n)
+				raw := uint64(st.kBytesTaintedSP[idx]) & abi0ByteMaskN(clamp8(readBytes))
 				return raw, raw != 0
 			}
 			if idx, ok := amd64ParseX87Reg(op.Reg); ok {
 				if st.x87StackTaint[idx] {
-					n := readBytes
-					if n <= 0 || n > 8 {
-						n = 8
-					}
-					return abi0ByteMaskN(n), true
+					return abi0ByteMaskN(clamp8(readBytes)), true
 				}
 				return 0, false
 			}
 			if idx, ok := anyVecRegIndex(op.Reg); ok {
-				req := vecRegReadByteMask(op.Reg, opName, readBytes)
-				raw := st.vecBytesTaintedSP[idx] & req
+				raw := st.vecBytesTaintedSP[idx] & vecRegReadByteMask(op.Reg, opName, readBytes)
 				return raw, raw != 0
 			}
 			req := gpRegReadByteMask(op.Reg, readBytes, wordMask)
@@ -1672,36 +1400,25 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 				if isLEA {
 					return uint64(wordMask), true
 				}
-				nBytes := readBytes
-				if nBytes <= 0 {
-					nBytes = ptrBytes
-				}
 				if op.Mem.Index != "" {
 					if len(st.spBytesTaintedSP) > 0 {
-						n := nBytes
-						if n > 64 {
+						n := readBytes
+						if n <= 0 {
+							n = ptrBytes
+						} else if n > 64 {
 							n = 64
 						}
 						return abi0ByteMaskN(n), true
 					}
 					return 0, false
 				}
-				for b := int64(0); b < nBytes; b++ {
-					if st.spBytesTaintedSP[st.spOffset+op.Mem.Off+b] {
-						anyTaint = true
-						if b < 64 {
-							mask |= uint64(1) << uint(b)
-						}
-					}
-				}
-				return mask, anyTaint
+				return evalTaintRange(st.spOffset+op.Mem.Off, readBytes, st.spBytesTaintedSP)
 			}
 			if isLEA {
-				if op.Mem.Base != "" && op.Mem.Base != asm.PC && st.gpBytesTaintedSP[canonicalGP(op.Mem.Base)] != 0 {
-					return uint64(wordMask), true
-				}
-				if op.Mem.Index != "" && st.gpBytesTaintedSP[canonicalGP(op.Mem.Index)] != 0 {
-					return uint64(wordMask), true
+				for _, reg := range []asm.Reg{op.Mem.Base, op.Mem.Index} {
+					if reg != "" && reg != asm.PC && st.gpBytesTaintedSP[canonicalGP(reg)] != 0 {
+						return uint64(wordMask), true
+					}
 				}
 			}
 			return 0, false
@@ -1710,19 +1427,7 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 			if isLEA {
 				return 0, false
 			}
-			nBytes := readBytes
-			if nBytes <= 0 {
-				nBytes = ptrBytes
-			}
-			for b := int64(0); b < nBytes; b++ {
-				if st.fpBytesTaintedSP[op.FPOffset+b] {
-					anyTaint = true
-					if b < 64 {
-						mask |= uint64(1) << uint(b)
-					}
-				}
-			}
-			return mask, anyTaint
+			return evalTaintRange(op.FPOffset, readBytes, st.fpBytesTaintedSP)
 		}
 		return 0, false
 	}
@@ -2080,6 +1785,29 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 
 	var retStates []*abi0State
 	var finalState *abi0State
+	advance := func(pc int, st *abi0State) {
+		if pc+1 < len(instrs) {
+			enqueue(pc+1, st, false)
+		} else {
+			finalState = st
+		}
+	}
+	opWidthBytes := func(op asm.Op) int64 {
+		_, align, _, ok := x86WidthSuffix(string(op))
+		if ok {
+			return int64(align)
+		}
+		return 8
+	}
+	intersectBytes := func(maskA, maskB uint64, fullA, fullB [64]uint8, w int64) (mask uint64, full [64]uint8) {
+		mask = maskA & maskB
+		for b := int64(0); b < w && b < 64; b++ {
+			if (mask & (uint64(1) << uint(b))) != 0 {
+				full[b] = fullA[b] & fullB[b]
+			}
+		}
+		return mask, full
+	}
 
 	for len(queue) > 0 {
 		pc := queue[0]
@@ -2100,11 +1828,7 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 			} else {
 				st.restoreFXSpill(goarch, format)
 			}
-			if pc+1 < len(instrs) {
-				enqueue(pc+1, st, false)
-			} else {
-				finalState = st
-			}
+			advance(pc, st)
 			continue
 		}
 
@@ -2139,36 +1863,17 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 			op == "NO_LOCAL_POINTERS" || op == "FUNCDATA" || op == "PCDATA" || op == "GO_ARGS" ||
 			op == "VZEROUPPER" || op == "VZEROALL" ||
 			op == "LFENCE" || op == "SFENCE" || op == "MFENCE" || op == "PAUSE" {
-			if pc+1 < len(instrs) {
-				enqueue(pc+1, st, false)
-			} else {
-				finalState = st
-			}
+			advance(pc, st)
 			continue
 		}
 		if op == "CLD" || op == "STD" {
 			st.dfInit = true
-			if pc+1 < len(instrs) {
-				enqueue(pc+1, st, false)
-			} else {
-				finalState = st
-			}
+			advance(pc, st)
 			continue
 		}
 		if op == "EMMS" {
-			// Intel SDM Vol. 2A EMMS: sets the x87 FPU tag word to 0xFFFF (all
-			// 8 x87 slots empty) without altering TOP or physical data R0..R7
-			// (aliased by M0..M7).
-			st.x87StackInit = [8]bool{}
-			st.x87StackMayOcc = [8]bool{}
-			st.x87StackDef = [8]bool{}
-			st.x87StackTaint = [8]bool{}
-			st.x87TrigRange = false
-			if pc+1 < len(instrs) {
-				enqueue(pc+1, st, false)
-			} else {
-				finalState = st
-			}
+			st.clearX87Stack()
+			advance(pc, st)
 			continue
 		}
 
@@ -2184,7 +1889,6 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 		}
 
 		if op == "UD2" || op == "HLT" || op == "UNDEF" {
-			// Trap/halt terminates the path without reaching RET.
 			continue
 		}
 
@@ -2194,75 +1898,53 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 			inTrigRange := st.x87TrigRange
 			switch cat {
 			case x87CatControlLoad, x87CatControlStore, x87CatExamine, x87CatStatusTest, x87CatNop:
-				// These leave ST(0) intact.
 			default:
 				st.x87TrigRange = false
 			}
-			checkMemAddr := func(opnd asm.Operand) error {
-				if opnd.Kind != asm.OpMem {
-					return nil
-				}
-				if opnd.Mem.Base != "" && opnd.Mem.Base != asm.SP && opnd.Mem.Base != asm.PC {
-					if err := checkGPRead(st, opnd.Mem.Base, wordMask, ins.Raw); err != nil {
-						return err
-					}
-				}
-				if opnd.Mem.Index != "" {
-					if err := checkGPRead(st, opnd.Mem.Index, wordMask, ins.Raw); err != nil {
-						return err
-					}
-				}
-				return nil
-			}
 			writeX87BitsToDst := func(dst asm.Operand, w int64, initVal bool, bitDef uint64, taintVal bool) error {
-				if err := checkMemAddr(dst); err != nil {
+				if err := checkMemAddr(st, dst, ins.Raw); err != nil {
 					return err
 				}
-				var vm, bd uint64
+				var vm, bd, tm uint64
 				var full [64]uint8
 				if initVal {
 					vm = abi0ByteMaskN(w)
 					bd = bitDef & abi0BitMaskN(w)
 					full = fullBitDefFromLow64(bd, vm, w)
 				}
-				var tm uint64
 				if taintVal {
 					tm = abi0ByteMaskN(w)
 				}
-				specF := asm.OpSpec{Op: op, Width: uint16(w * 8), Effect: asm.EffectWriteOnly}
-				return writeDstMask(st, dst, w, vm, bd, full, op, specF, false, false, tm, taintVal, true)
+				return writeDstMask(st, dst, w, vm, bd, full, op, asm.OpSpec{Op: op, Width: uint16(w * 8), Effect: asm.EffectWriteOnly}, false, false, tm, taintVal, true)
 			}
 			writeX87ToDst := func(dst asm.Operand, w int64, initVal, defVal, taintVal bool) error {
-				var bd uint64
-				if initVal && defVal {
-					bd = abi0BitMaskN(w)
-				}
 				if w > 8 {
-					if err := checkMemAddr(dst); err != nil {
+					if err := checkMemAddr(st, dst, ins.Raw); err != nil {
 						return err
 					}
-					var vm uint64
+					var vm, bd, tm uint64
 					var full [64]uint8
 					if initVal {
 						vm = abi0ByteMaskN(w)
 						if defVal {
+							bd = abi0BitMaskN(w)
 							full = fullBitDefUniform(w, 0xff)
 						}
 					}
-					var tm uint64
 					if taintVal {
 						tm = abi0ByteMaskN(w)
 					}
-					specF := asm.OpSpec{Op: op, Width: uint16(w * 8), Effect: asm.EffectWriteOnly}
-					return writeDstMask(st, dst, w, vm, bd, full, op, specF, false, false, tm, taintVal, true)
+					return writeDstMask(st, dst, w, vm, bd, full, op, asm.OpSpec{Op: op, Width: uint16(w * 8), Effect: asm.EffectWriteOnly}, false, false, tm, taintVal, true)
+				}
+				var bd uint64
+				if initVal && defVal {
+					bd = abi0BitMaskN(w)
 				}
 				return writeX87BitsToDst(dst, w, initVal, bd, taintVal)
 			}
 
 			switch cat {
 			case x87CatConst:
-				// All 7 constants in x87ConstSpecs (FLD1, FLDZ, FLDPI, FLDL2E, FLDL2T, FLDLG2, FLDLN2).
-				// Irrational constants (SigCeil != "") depend ONLY on live FLDCW RC bits (0x0c00).
 				constDef := true
 				if cst, ok := x87ConstSpecs[op]; ok && cst.SigCeil != "" {
 					constDef = (st.x87CWBitDef & x87CWMaskRC) == x87CWMaskRC
@@ -2282,33 +1964,16 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 					} else if !ovf {
 						st.x87SWBitDef |= x87SWMaskC1
 					}
-				case x87MoveStoreReg:
-					srcInit := st.x87StackInit[plan.SrcIdx]
-					srcDef := srcInit && st.x87StackDef[plan.SrcIdx]
-					srcTaint := st.x87StackTaint[plan.SrcIdx]
-					st.x87StackInit[plan.DstIdx] = srcInit
-					st.x87StackMayOcc[plan.DstIdx] = true
-					st.x87StackDef[plan.DstIdx] = srcDef
-					st.x87StackTaint[plan.DstIdx] = srcTaint
-					st.syncX87WriteToMMX(plan.DstIdx, srcInit, srcDef, srcTaint)
-					if !srcInit {
-						st.invalidateX87StackFault()
-					} else {
-						st.x87SWBitDef |= x87SWMaskC1
-					}
-				case x87MoveStorePopReg:
-					// FSTP ST(dstIdx): write ST(dstIdx) = ST(srcIdx) BEFORE popping ST(0).
+				case x87MoveStoreReg, x87MoveStorePopReg:
 					srcInit := st.x87StackInit[plan.SrcIdx]
 					srcDef := srcInit && st.x87StackDef[plan.SrcIdx]
 					srcTaint := st.x87StackTaint[plan.SrcIdx]
 					topInit := st.x87StackInit[0]
-					st.x87StackInit[plan.DstIdx] = srcInit
-					st.x87StackMayOcc[plan.DstIdx] = true
-					st.x87StackDef[plan.DstIdx] = srcDef
-					st.x87StackTaint[plan.DstIdx] = srcTaint
-					st.syncX87WriteToMMX(plan.DstIdx, srcInit, srcDef, srcTaint)
-					_, _, _ = st.popX87()
-					if !srcInit || !topInit {
+					st.setX87Slot(plan.DstIdx, srcInit, srcDef, srcTaint)
+					if plan.Kind == x87MoveStorePopReg {
+						_, _, _ = st.popX87()
+					}
+					if !srcInit || (plan.Kind == x87MoveStorePopReg && !topInit) {
 						st.invalidateX87StackFault()
 					} else {
 						st.x87SWBitDef |= x87SWMaskC1
@@ -2319,27 +1984,19 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 						return nil, err
 					}
 					_, anyT := evalOperandTaintSP(st, ins.Args[plan.MemArg], plan.MemBytes, false, op)
-					if op == "FMOVD" || op == "FMOVF" {
-						if !(ev.allBytesInit && ev.allBitsDef) {
-							st.x87SWBitDef &^= x87SWMaskIEDE
-						}
+					if (op == "FMOVD" || op == "FMOVF") && !(ev.allBytesInit && ev.allBitsDef) {
+						st.x87SWBitDef &^= x87SWMaskIEDE
 					}
 					if plan.Kind == x87MovePushMem {
 						if !st.pushX87(ev.allBytesInit, ev.allBitsDef, anyT) {
 							st.x87SWBitDef |= x87SWMaskC1
 						}
 					} else {
-						st.x87StackInit[plan.DstIdx] = ev.allBytesInit
-						st.x87StackMayOcc[plan.DstIdx] = true
-						st.x87StackDef[plan.DstIdx] = ev.allBytesInit && ev.allBitsDef
-						st.x87StackTaint[plan.DstIdx] = anyT
-						st.syncX87WriteToMMX(plan.DstIdx, ev.allBytesInit, ev.allBytesInit && ev.allBitsDef, anyT)
+						st.setX87Slot(plan.DstIdx, ev.allBytesInit, ev.allBytesInit && ev.allBitsDef, anyT)
 						st.x87SWBitDef |= x87SWMaskC1
 					}
 				case x87MoveStoreMem, x87MoveStorePopMem:
-					init0 := st.x87StackInit[plan.SrcIdx]
-					def0 := st.x87StackDef[plan.SrcIdx]
-					taint0 := st.x87StackTaint[plan.SrcIdx]
+					init0, def0, taint0 := st.x87StackInit[plan.SrcIdx], st.x87StackDef[plan.SrcIdx], st.x87StackTaint[plan.SrcIdx]
 					if !init0 {
 						st.x87SWBitDef &^= x87SWMaskStackFlt
 					}
@@ -2348,8 +2005,7 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 							st.x87SWBitDef |= x87SWMaskC1
 						}
 					} else {
-						rcDef := (st.x87CWBitDef & x87CWMaskRC) == x87CWMaskRC
-						def0 = def0 && rcDef
+						def0 = def0 && (st.x87CWBitDef&x87CWMaskRC) == x87CWMaskRC
 						if init0 && def0 {
 							st.x87SWBitDef |= x87SWMaskC1
 						} else {
@@ -2388,10 +2044,8 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 						st.x87StackDef[i0], st.x87StackDef[i1] = st.x87StackDef[i1], st.x87StackDef[i0]
 						st.x87StackTaint[i0], st.x87StackTaint[i1] = st.x87StackTaint[i1], st.x87StackTaint[i0]
 						if !bothInit {
-							st.x87StackMayOcc[i0] = true
-							st.x87StackMayOcc[i1] = true
-							st.x87StackDef[i0] = false
-							st.x87StackDef[i1] = false
+							st.x87StackMayOcc[i0], st.x87StackMayOcc[i1] = true, true
+							st.x87StackDef[i0], st.x87StackDef[i1] = false, false
 							st.invalidateX87StackFault()
 						} else {
 							st.syncX87WriteToMMX(i0, st.x87StackInit[i0], st.x87StackDef[i0], st.x87StackTaint[i0])
@@ -2426,15 +2080,9 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 						st.x87SWBitDef &^= (x87SWMaskExc | x87SWMaskC1)
 					}
 					if dstIdx, ok := x87OperandReg(ins.Args[1]); ok {
-						st.x87StackInit[dstIdx] = initRes
-						st.x87StackMayOcc[dstIdx] = true
-						st.x87StackDef[dstIdx] = defRes
-						st.x87StackTaint[dstIdx] = taintRes
-						st.syncX87WriteToMMX(dstIdx, initRes, defRes, taintRes)
-					} else {
-						if err := writeX87ToDst(ins.Args[1], 8, initRes, defRes, taintRes); err != nil {
-							return nil, err
-						}
+						st.setX87Slot(dstIdx, initRes, defRes, taintRes)
+					} else if err := writeX87ToDst(ins.Args[1], 8, initRes, defRes, taintRes); err != nil {
+						return nil, err
 					}
 					if aspec.pop {
 						_, _, _ = st.popX87()
@@ -2445,11 +2093,9 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 				var lhsOp, rhsOp asm.Operand
 				switch len(ins.Args) {
 				case 0:
-					lhsOp = asm.Operand{Kind: asm.OpReg, Reg: "F0"}
-					rhsOp = asm.Operand{Kind: asm.OpReg, Reg: "F1"}
+					lhsOp, rhsOp = asm.Operand{Kind: asm.OpReg, Reg: "F0"}, asm.Operand{Kind: asm.OpReg, Reg: "F1"}
 				case 1:
-					lhsOp = asm.Operand{Kind: asm.OpReg, Reg: "F0"}
-					rhsOp = ins.Args[0]
+					lhsOp, rhsOp = asm.Operand{Kind: asm.OpReg, Reg: "F0"}, ins.Args[0]
 				case 2:
 					if idx, ok := x87OperandReg(ins.Args[1]); ok && idx == 0 {
 						lhsOp, rhsOp = ins.Args[1], ins.Args[0]
@@ -2457,31 +2103,17 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 						lhsOp, rhsOp = ins.Args[0], ins.Args[1]
 					}
 				}
-				bothInit := true
-				bothDef := true
-				if lhsOp.Kind != 0 {
-					evL, err := evalOperand(st, lhsOp, cspec.memBytes, false, op, ins.Raw)
+				bothInit, bothDef := true, true
+				for _, cmpOp := range []asm.Operand{lhsOp, rhsOp} {
+					if cmpOp.Kind == 0 {
+						continue
+					}
+					ev, err := evalOperand(st, cmpOp, cspec.memBytes, false, op, ins.Raw)
 					if err != nil {
 						return nil, err
 					}
-					if !evL.allBytesInit {
-						bothInit = false
-						bothDef = false
-					} else if !evL.allBitsDef {
-						bothDef = false
-					}
-				}
-				if rhsOp.Kind != 0 {
-					evR, err := evalOperand(st, rhsOp, cspec.memBytes, false, op, ins.Raw)
-					if err != nil {
-						return nil, err
-					}
-					if !evR.allBytesInit {
-						bothInit = false
-						bothDef = false
-					} else if !evR.allBitsDef {
-						bothDef = false
-					}
+					bothInit = bothInit && ev.allBytesInit
+					bothDef = bothDef && ev.allBytesInit && ev.allBitsDef
 				}
 				if !bothInit {
 					st.x87SWBitDef &^= x87SWMaskStackFlt
@@ -2492,12 +2124,7 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 					st.x87SWBitDef &^= x87SWMaskIEDE
 				}
 				if cspec.eflags {
-					st.cfInit = bothDef
-					st.pfInit = bothDef
-					st.zfInit = bothDef
-					st.ofInit = true
-					st.sfInit = true
-					st.afInit = true
+					st.setAllFlags(bothDef, true, true, bothDef, true, bothDef)
 				} else if bothDef {
 					st.x87SWBitDef |= x87SWMaskCC
 				} else {
@@ -2528,59 +2155,41 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 						if !st.x87StackInit[srcIdx] || !st.x87StackInit[dstIdx] {
 							st.invalidateX87StackFault()
 						} else {
-							// Intel SDM Vol. 2A FCMOVcc: C1 is undefined when no stack underflow occurs.
 							st.x87SWBitDef &^= x87SWMaskC1
 						}
-						st.x87StackInit[dstIdx] = initRes
-						st.x87StackMayOcc[dstIdx] = true
-						st.x87StackDef[dstIdx] = defRes
-						st.x87StackTaint[dstIdx] = taintRes
-						st.syncX87WriteToMMX(dstIdx, initRes, defRes, taintRes)
+						st.setX87Slot(dstIdx, initRes, defRes, taintRes)
 					}
 				}
 			case x87CatUnaryInPlace:
-				// Preserves F0 init/taint in place; FSQRT depends on RC|PC, FRNDINT depends on RC,
-				// and both update C1 and sticky exceptions (while preserving TOP and C3/C2/C0).
 				init0 := st.x87StackInit[0]
 				st.x87StackMayOcc[0] = true
 				if !init0 {
 					st.invalidateX87StackFault()
 				}
-				switch op {
-				case "FSQRT":
-					cwDef := (st.x87CWBitDef & (x87CWMaskRC | x87CWMaskPC)) == (x87CWMaskRC | x87CWMaskPC)
-					st.x87StackDef[0] = init0 && st.x87StackDef[0] && cwDef
+				reqCW := uint16(0)
+				if op == "FSQRT" {
+					reqCW = x87CWMaskRC | x87CWMaskPC
+				} else if op == "FRNDINT" {
+					reqCW = x87CWMaskRC
+				}
+				st.x87StackDef[0] = init0 && st.x87StackDef[0] && (st.x87CWBitDef&reqCW) == reqCW
+				if reqCW != 0 {
 					if st.x87StackDef[0] {
 						st.x87SWBitDef |= x87SWMaskC1
 					} else {
 						st.x87SWBitDef &^= (x87SWMaskExc | x87SWMaskC1)
 					}
-				case "FRNDINT":
-					rcDef := (st.x87CWBitDef & x87CWMaskRC) == x87CWMaskRC
-					st.x87StackDef[0] = init0 && st.x87StackDef[0] && rcDef
-					if st.x87StackDef[0] {
-						st.x87SWBitDef |= x87SWMaskC1
-					} else {
-						st.x87SWBitDef &^= (x87SWMaskExc | x87SWMaskC1)
-					}
-				default: // FABS, FCHS
-					st.x87StackDef[0] = init0 && st.x87StackDef[0]
-					if init0 {
-						st.x87SWBitDef |= x87SWMaskC1
-					}
+				} else if init0 {
+					st.x87SWBitDef |= x87SWMaskC1
 				}
 				st.syncX87WriteToMMX(0, init0, st.x87StackDef[0], st.x87StackTaint[0])
 			case x87CatTranscendental:
 				spec := x87TranscendentalSpecs[op]
-				init := st.x87StackInit[0]
-				def := st.x87StackDef[0] && (st.x87CWBitDef&x87CWMaskRC) == x87CWMaskRC
-				taint := st.x87StackTaint[0]
+				init, def, taint := st.x87StackInit[0], st.x87StackDef[0] && (st.x87CWBitDef&x87CWMaskRC) == x87CWMaskRC, st.x87StackTaint[0]
 				dst := 0
 				if spec.pop {
 					dst = 1
-					init = init && st.x87StackInit[1]
-					def = def && st.x87StackDef[1]
-					taint = taint || st.x87StackTaint[1]
+					init, def, taint = init && st.x87StackInit[1], def && st.x87StackDef[1], taint || st.x87StackTaint[1]
 				}
 				if !init || spec.conditionalPush && st.x87StackMayOcc[7] {
 					return nil, fmt.Errorf("%w: result initialization: unproven x87 stack for %s", asm.ErrProbeNeedsContext, ins.Raw)
@@ -2594,8 +2203,7 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 				} else {
 					st.x87SWBitDef &^= x87SWMaskExc | x87SWMaskC1
 				}
-				st.x87StackDef[dst] = def
-				st.x87StackTaint[dst] = taint
+				st.x87StackDef[dst], st.x87StackTaint[dst] = def, taint
 				st.syncX87WriteToMMX(dst, true, def, taint)
 				if spec.pop {
 					st.popX87()
@@ -2610,13 +2218,9 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 					}
 				}
 			case x87CatExtract, x87CatScale, x87CatRemainder:
-				init := st.x87StackInit[0]
-				def := st.x87StackDef[0]
-				taint := st.x87StackTaint[0]
+				init, def, taint := st.x87StackInit[0], st.x87StackDef[0], st.x87StackTaint[0]
 				if cat != x87CatExtract {
-					init = init && st.x87StackInit[1]
-					def = def && st.x87StackDef[1]
-					taint = taint || st.x87StackTaint[1]
+					init, def, taint = init && st.x87StackInit[1], def && st.x87StackDef[1], taint || st.x87StackTaint[1]
 				}
 				if cat == x87CatScale {
 					def = def && (st.x87CWBitDef&x87CWMaskRC) == x87CWMaskRC
@@ -2633,15 +2237,12 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 				} else {
 					st.x87SWBitDef &^= x87SWMaskExc | x87SWMaskC1
 				}
-				st.x87StackDef[0] = def
-				st.x87StackTaint[0] = taint
+				st.x87StackDef[0], st.x87StackTaint[0] = def, taint
 				st.syncX87WriteToMMX(0, true, def, taint)
 				if cat == x87CatExtract {
 					st.pushX87(true, def, taint)
 				}
 			case x87CatExamine:
-				// Classification ignores the value in an empty physical
-				// register, but the sign still observes that value.
 				st.x87SWBitDef &^= x87SWMaskCC | x87SWMaskC1
 				defined := st.x87StackDef[0] && !st.x87StackTaint[0] || st.x87PhysicalTopDefined()
 				if !st.x87StackMayOcc[0] || defined {
@@ -2652,13 +2253,12 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 				}
 			case x87CatStatusTest:
 				init0 := st.x87StackInit[0]
-				def0 := init0 && st.x87StackDef[0]
 				if !init0 {
 					st.invalidateX87StackFault()
 				} else {
 					st.x87SWBitDef |= x87SWMaskC1
 				}
-				if def0 {
+				if init0 && st.x87StackDef[0] {
 					st.x87SWBitDef |= x87SWMaskCC
 				} else {
 					st.x87SWBitDef &^= (x87SWMaskCC | x87SWMaskIEDE)
@@ -2666,19 +2266,13 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 			case x87CatFree:
 				if len(ins.Args) == 1 {
 					if idx, ok := x87OperandReg(ins.Args[0]); ok {
-						st.x87StackInit[idx] = false
-						st.x87StackMayOcc[idx] = false
-						st.x87StackDef[idx] = false
-						st.x87StackTaint[idx] = false
+						st.x87StackInit[idx], st.x87StackMayOcc[idx], st.x87StackDef[idx], st.x87StackTaint[idx] = false, false, false, false
 					}
 				}
 			case x87CatRotateUp:
 				i0, m0, d0, t0 := st.x87StackInit[0], st.x87StackMayOcc[0], st.x87StackDef[0], st.x87StackTaint[0]
 				for i := 0; i < 7; i++ {
-					st.x87StackInit[i] = st.x87StackInit[i+1]
-					st.x87StackMayOcc[i] = st.x87StackMayOcc[i+1]
-					st.x87StackDef[i] = st.x87StackDef[i+1]
-					st.x87StackTaint[i] = st.x87StackTaint[i+1]
+					st.x87StackInit[i], st.x87StackMayOcc[i], st.x87StackDef[i], st.x87StackTaint[i] = st.x87StackInit[i+1], st.x87StackMayOcc[i+1], st.x87StackDef[i+1], st.x87StackTaint[i+1]
 				}
 				st.x87StackInit[7], st.x87StackMayOcc[7], st.x87StackDef[7], st.x87StackTaint[7] = i0, m0, d0, t0
 				st.rotateX87Top(1)
@@ -2686,25 +2280,17 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 			case x87CatRotateDown:
 				i7, m7, d7, t7 := st.x87StackInit[7], st.x87StackMayOcc[7], st.x87StackDef[7], st.x87StackTaint[7]
 				for i := 7; i > 0; i-- {
-					st.x87StackInit[i] = st.x87StackInit[i-1]
-					st.x87StackMayOcc[i] = st.x87StackMayOcc[i-1]
-					st.x87StackDef[i] = st.x87StackDef[i-1]
-					st.x87StackTaint[i] = st.x87StackTaint[i-1]
+					st.x87StackInit[i], st.x87StackMayOcc[i], st.x87StackDef[i], st.x87StackTaint[i] = st.x87StackInit[i-1], st.x87StackMayOcc[i-1], st.x87StackDef[i-1], st.x87StackTaint[i-1]
 				}
 				st.x87StackInit[0], st.x87StackMayOcc[0], st.x87StackDef[0], st.x87StackTaint[0] = i7, m7, d7, t7
 				st.rotateX87Top(-1)
 				st.x87SWBitDef |= x87SWMaskC1
 			case x87CatInit:
-				st.x87StackInit = [8]bool{}
-				st.x87StackMayOcc = [8]bool{}
-				st.x87StackDef = [8]bool{}
-				st.x87StackTaint = [8]bool{}
+				st.clearX87Stack()
 				st.x87TopSynced = true
 				st.collapseX87TopToZero()
-				st.x87SWBitDef = 0xffff
-				st.x87CWBitDef = 0xffff
+				st.x87SWBitDef, st.x87CWBitDef = 0xffff, 0xffff
 			case x87CatNop, x87CatUnsupported:
-				// FCLEX clears B|ES|SF|PE..IE (0x80ff) to constant 0 while preserving C3/C2/C1/C0 and TOP.
 				if op == "FCLEX" {
 					st.x87SWBitDef |= x87SWMaskFCLEX
 				}
@@ -2731,11 +2317,7 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 					}
 				}
 			}
-			if pc+1 < len(instrs) {
-				enqueue(pc+1, st, false)
-			} else {
-				finalState = st
-			}
+			advance(pc, st)
 			continue
 		}
 
@@ -2744,47 +2326,24 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 		// PUSH*/POP*/PUSHF*/POPF*/XCHG*.
 		switch op {
 		case "PUSHFQ", "PUSHFL", "PUSHFW":
-			w := int64(8)
-			if op == "PUSHFL" {
-				w = 4
-			} else if op == "PUSHFW" {
-				w = 2
-			}
+			w := opWidthBytes(op)
 			st.spOffset -= w
-			b0 := st.flagsLowByteBitMask()
-			b1 := st.flagsHighByteBitMask()
-			b2 := st.flagsByte2BitMask()
+			flagBytes := [3]uint8{st.flagsLowByteBitMask(), st.flagsHighByteBitMask(), st.flagsByte2BitMask()}
 			for b := int64(0); b < w; b++ {
 				slot := st.spOffset + b
 				st.spBytesInit[slot] = true
 				delete(st.spBytesTaintedSP, slot)
-				switch b {
-				case 0:
-					st.spByteBitDef[slot] = b0
-				case 1:
-					st.spByteBitDef[slot] = b1
-				case 2:
-					st.spByteBitDef[slot] = b2
-				default:
+				if b < 3 {
+					st.spByteBitDef[slot] = flagBytes[b]
+				} else {
 					st.spByteBitDef[slot] = 0xff
 				}
 			}
-			if pc+1 < len(instrs) {
-				enqueue(pc+1, st, false)
-			} else {
-				finalState = st
-			}
+			advance(pc, st)
 			continue
 		case "POPFQ", "POPFL", "POPFW":
-			w := int64(8)
-			if op == "POPFL" {
-				w = 4
-			} else if op == "POPFW" {
-				w = 2
-			}
-			b0 := st.spByteBitDef[st.spOffset]
-			b1 := st.spByteBitDef[st.spOffset+1]
-			b2 := st.spByteBitDef[st.spOffset+2]
+			w := opWidthBytes(op)
+			b0, b1, b2 := st.spByteBitDef[st.spOffset], st.spByteBitDef[st.spOffset+1], st.spByteBitDef[st.spOffset+2]
 			for b := int64(0); b < w; b++ {
 				slot := st.spOffset + b
 				delete(st.spBytesInit, slot)
@@ -2797,21 +2356,11 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 			if w >= 4 {
 				st.idInit = (b2 & 0x20) != 0
 			}
-			if pc+1 < len(instrs) {
-				enqueue(pc+1, st, false)
-			} else {
-				finalState = st
-			}
+			advance(pc, st)
 			continue
 		case "PUSHQ", "PUSHL", "PUSHW":
-			w := int64(8)
-			if op == "PUSHL" {
-				w = 4
-			} else if op == "PUSHW" {
-				w = 2
-			}
-			pushMask := abi0ByteMaskN(w)
-			pushBitDef := abi0BitMaskN(w)
+			w := opWidthBytes(op)
+			pushMask, pushBitDef := abi0ByteMaskN(w), abi0BitMaskN(w)
 			var pushTaintMask uint64
 			if len(ins.Args) == 1 {
 				arg := ins.Args[0]
@@ -2860,26 +2409,15 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 					delete(st.spBytesTaintedSP, slot)
 				}
 			}
-			if pc+1 < len(instrs) {
-				enqueue(pc+1, st, false)
-			} else {
-				finalState = st
-			}
+			advance(pc, st)
 			continue
 		case "POPQ", "POPL", "POPW":
 			if len(ins.Args) == 1 && ins.Args[0].Kind == asm.OpReg && canonicalGP(ins.Args[0].Reg) == asm.SP {
 				return nil, fmt.Errorf("%w: unproven stack-pointer assignment: %s", asm.ErrProbeNeedsContext, ins.Raw)
 			}
-			w := int64(8)
-			if op == "POPL" {
-				w = 4
-			} else if op == "POPW" {
-				w = 2
-			}
-			var valMask uint64
-			var valBitDef uint64
+			w := opWidthBytes(op)
+			var valMask, valBitDef, popTaintMask uint64
 			var fullBD [64]uint8
-			var popTaintMask uint64
 			var popAnyTaint bool
 			for b := int64(0); b < w; b++ {
 				slot := st.spOffset + b
@@ -2902,40 +2440,18 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 			st.invalidateBelowSP()
 			if len(ins.Args) == 1 {
 				dst := ins.Args[0]
-				if dst.Kind == asm.OpMem {
-					if dst.Mem.Base != "" && dst.Mem.Base != asm.SP && dst.Mem.Base != asm.PC {
-						if err := checkGPRead(st, dst.Mem.Base, wordMask, ins.Raw); err != nil {
-							return nil, err
-						}
-					}
-					if dst.Mem.Index != "" {
-						if err := checkGPRead(st, dst.Mem.Index, wordMask, ins.Raw); err != nil {
-							return nil, err
-						}
-					}
+				if err := checkMemAddr(st, dst, ins.Raw); err != nil {
+					return nil, err
 				}
-				specPop := asm.OpSpec{Op: op, Width: uint16(w * 8), Effect: asm.EffectWriteOnly}
-				if err := writeDstMask(st, dst, w, valMask, valBitDef, fullBD, op, specPop, true, false, popTaintMask, popAnyTaint, false); err != nil {
+				if err := writeDstMask(st, dst, w, valMask, valBitDef, fullBD, op, asm.OpSpec{Op: op, Width: uint16(w * 8), Effect: asm.EffectWriteOnly}, true, false, popTaintMask, popAnyTaint, false); err != nil {
 					return nil, err
 				}
 			}
-			if pc+1 < len(instrs) {
-				enqueue(pc+1, st, false)
-			} else {
-				finalState = st
-			}
+			advance(pc, st)
 			continue
 		case "XCHGB", "XCHGW", "XCHGL", "XCHGQ":
 			if len(ins.Args) == 2 {
-				w := int64(8)
-				switch op {
-				case "XCHGB":
-					w = 1
-				case "XCHGW":
-					w = 2
-				case "XCHGL":
-					w = 4
-				}
+				w := opWidthBytes(op)
 				ev0, err := evalOperand(st, ins.Args[0], w, false, op, ins.Raw)
 				if err != nil {
 					return nil, err
@@ -2953,11 +2469,7 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 				if err := writeDstMask(st, ins.Args[1], w, ev0.byteMask, ev0.bitDef, ev0.fullBitDef, op, specXchg, true, false, tm0, any0, ins.Args[0].Kind == asm.OpReg); err != nil {
 					return nil, err
 				}
-				if pc+1 < len(instrs) {
-					enqueue(pc+1, st, false)
-				} else {
-					finalState = st
-				}
+				advance(pc, st)
 				continue
 			}
 		case "LEAVEW", "LEAVEL", "LEAVEQ":
@@ -2966,15 +2478,7 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 			if len(ins.Args) != 2 || ins.Args[0].Kind != asm.OpReg {
 				return nil, fmt.Errorf("%w: malformed %s: %s", asm.ErrProbeNeedsContext, op, ins.Raw)
 			}
-			w := int64(4)
-			switch op {
-			case "XADDB":
-				w = 1
-			case "XADDW":
-				w = 2
-			case "XADDQ":
-				w = 8
-			}
+			w := opWidthBytes(op)
 			evSrc, err := evalOperand(st, ins.Args[0], w, false, op, ins.Raw)
 			if err != nil {
 				return nil, err
@@ -2982,17 +2486,10 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 			_, anySrc := evalOperandTaintSP(st, ins.Args[0], w, false, op)
 			dst := ins.Args[1]
 			specXadd := asm.OpSpec{Op: op, Width: uint16(w * 8), Effect: asm.EffectReadWrite}
-			// Go's 386 atomic Store64 uses `XORL AX, AX; LOCK; XADDL AX, (SP)` as a
-			// Pentium-compatible memory fence on the private stack slot. Keep it sound
-			// by rejecting tainted/uninitialized sources and leaving AX, (SP), and
-			// status flags uninitialized so no uninitialized stack bytes can escape.
 			if curLock && dst.Kind == asm.OpMem && dst.Mem.Base == asm.SP && dst.Mem.Index == "" && !dst.Mem.GoTLSOffset && dst.Mem.Segment == "" {
 				allSPInit := true
-				for b := int64(0); b < w; b++ {
-					if !st.spBytesInit[st.spOffset+dst.Mem.Off+b] {
-						allSPInit = false
-						break
-					}
+				for b := int64(0); b < w && allSPInit; b++ {
+					allSPInit = st.spBytesInit[st.spOffset+dst.Mem.Off+b]
 				}
 				if !allSPInit {
 					if anySrc {
@@ -3011,11 +2508,7 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 						delete(st.spByteBitDef, slot)
 					}
 					updateX86FlagsAfter(st, op, ins.Args, false)
-					if pc+1 < len(instrs) {
-						enqueue(pc+1, st, false)
-					} else {
-						finalState = st
-					}
+					advance(pc, st)
 					continue
 				}
 			}
@@ -3033,8 +2526,7 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 				sumMask = abi0ByteMaskN(w)
 			}
 			if sumBits {
-				sumBitDef = abi0BitMaskN(w)
-				sumFull = fullBitDefUniform(w, 0xff)
+				sumBitDef, sumFull = abi0BitMaskN(w), fullBitDefUniform(w, 0xff)
 			}
 			if sumAnyTaint {
 				sumTaint = abi0ByteMaskN(w)
@@ -3046,47 +2538,32 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 				return nil, err
 			}
 			updateX86FlagsAfter(st, op, ins.Args, sumBits)
-			if pc+1 < len(instrs) {
-				enqueue(pc+1, st, false)
-			} else {
-				finalState = st
-			}
+			advance(pc, st)
 			continue
 		case "CMPXCHGB", "CMPXCHGW", "CMPXCHGL", "CMPXCHGQ":
 			if len(ins.Args) != 2 {
 				return nil, fmt.Errorf("%w: malformed %s: %s", asm.ErrProbeNeedsContext, op, ins.Raw)
 			}
-			w := int64(4)
-			switch op {
-			case "CMPXCHGB":
-				w = 1
-			case "CMPXCHGW":
-				w = 2
-			case "CMPXCHGQ":
-				w = 8
-			}
-			axOp := asm.Operand{Kind: asm.OpReg, Reg: asm.AX}
+			w := opWidthBytes(op)
+			axOp, dst := asm.Operand{Kind: asm.OpReg, Reg: asm.AX}, ins.Args[1]
 			evAX, err := evalOperand(st, axOp, w, false, op, ins.Raw)
 			if err != nil {
 				return nil, err
 			}
-			tmAX, anyAX := evalOperandTaintSP(st, axOp, w, false, op)
 			evNew, err := evalOperand(st, ins.Args[0], w, false, op, ins.Raw)
 			if err != nil {
 				return nil, err
 			}
-			tmNew, anyNew := evalOperandTaintSP(st, ins.Args[0], w, false, op)
-			dst := ins.Args[1]
 			evDst, err := evalOperand(st, dst, w, false, op, ins.Raw)
 			if err != nil {
 				return nil, err
 			}
+			tmAX, anyAX := evalOperandTaintSP(st, axOp, w, false, op)
+			tmNew, anyNew := evalOperandTaintSP(st, ins.Args[0], w, false, op)
 			tmDst, anyDst := evalOperandTaintSP(st, dst, w, false, op)
 			isExternalMem := dst.Kind == asm.OpMem && !(dst.Mem.Base == asm.SP && dst.Mem.Index == "" && !dst.Mem.GoTLSOffset && dst.Mem.Segment == "")
-			if isExternalMem {
-				if anyAX || !evAX.allBytesInit || !evAX.allBitsDef {
-					return nil, fmt.Errorf("%w: %s compares external memory against uninitialized or frame-tainted AX", asm.ErrProbeNeedsContext, ins.Raw)
-				}
+			if isExternalMem && (anyAX || !evAX.allBytesInit || !evAX.allBitsDef) {
+				return nil, fmt.Errorf("%w: %s compares external memory against uninitialized or frame-tainted AX", asm.ErrProbeNeedsContext, ins.Raw)
 			}
 			specCAS := asm.OpSpec{Op: op, Width: uint16(w * 8), Effect: asm.EffectReadWrite}
 			if isExternalMem {
@@ -3094,35 +2571,17 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 					return nil, err
 				}
 			} else {
-				dstMask := evDst.byteMask & evNew.byteMask
-				dstBitDef := evDst.bitDef & evNew.bitDef
-				var dstFull [64]uint8
-				for b := int64(0); b < w && b < 64; b++ {
-					if (dstMask & (uint64(1) << uint(b))) != 0 {
-						dstFull[b] = evDst.fullBitDef[b] & evNew.fullBitDef[b]
-					}
-				}
-				if err := writeDstMask(st, dst, w, dstMask, dstBitDef, dstFull, op, specCAS, true, false, tmDst|tmNew, anyDst || anyNew, false); err != nil {
+				dstMask, dstFull := intersectBytes(evDst.byteMask, evNew.byteMask, evDst.fullBitDef, evNew.fullBitDef, w)
+				if err := writeDstMask(st, dst, w, dstMask, evDst.bitDef&evNew.bitDef, dstFull, op, specCAS, true, false, tmDst|tmNew, anyDst || anyNew, false); err != nil {
 					return nil, err
 				}
 			}
-			axMask := evAX.byteMask & evDst.byteMask
-			axBitDef := evAX.bitDef & evDst.bitDef
-			var axFull [64]uint8
-			for b := int64(0); b < w && b < 64; b++ {
-				if (axMask & (uint64(1) << uint(b))) != 0 {
-					axFull[b] = evAX.fullBitDef[b] & evDst.fullBitDef[b]
-				}
-			}
-			if err := writeDstMask(st, axOp, w, axMask, axBitDef, axFull, op, specCAS, true, false, tmAX|tmDst, anyAX || anyDst, false); err != nil {
+			axMask, axFull := intersectBytes(evAX.byteMask, evDst.byteMask, evAX.fullBitDef, evDst.fullBitDef, w)
+			if err := writeDstMask(st, axOp, w, axMask, evAX.bitDef&evDst.bitDef, axFull, op, specCAS, true, false, tmAX|tmDst, anyAX || anyDst, false); err != nil {
 				return nil, err
 			}
 			updateX86FlagsAfter(st, op, ins.Args, evAX.allBytesInit && evAX.allBitsDef && evDst.allBytesInit && evDst.allBitsDef)
-			if pc+1 < len(instrs) {
-				enqueue(pc+1, st, false)
-			} else {
-				finalState = st
-			}
+			advance(pc, st)
 			continue
 		case "CMPXCHG8B", "CMPXCHG16B":
 			if len(ins.Args) != 1 {
@@ -3133,10 +2592,7 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 				regW = 8
 			}
 			w := regW * 2
-			axOp := asm.Operand{Kind: asm.OpReg, Reg: asm.AX}
-			dxOp := asm.Operand{Kind: asm.OpReg, Reg: asm.DX}
-			bxOp := asm.Operand{Kind: asm.OpReg, Reg: asm.BX}
-			cxOp := asm.Operand{Kind: asm.OpReg, Reg: asm.CX}
+			axOp, dxOp, bxOp, cxOp := asm.Operand{Kind: asm.OpReg, Reg: asm.AX}, asm.Operand{Kind: asm.OpReg, Reg: asm.DX}, asm.Operand{Kind: asm.OpReg, Reg: asm.BX}, asm.Operand{Kind: asm.OpReg, Reg: asm.CX}
 			evAX, err := evalOperand(st, axOp, regW, false, op, ins.Raw)
 			if err != nil {
 				return nil, err
@@ -3153,29 +2609,26 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 			if err != nil {
 				return nil, err
 			}
-			tmAX, anyAX := evalOperandTaintSP(st, axOp, regW, false, op)
-			tmDX, anyDX := evalOperandTaintSP(st, dxOp, regW, false, op)
-			tmBX, anyBX := evalOperandTaintSP(st, bxOp, regW, false, op)
-			tmCX, anyCX := evalOperandTaintSP(st, cxOp, regW, false, op)
 			dst := ins.Args[0]
 			evDst, err := evalOperand(st, dst, w, false, op, ins.Raw)
 			if err != nil {
 				return nil, err
 			}
+			tmAX, anyAX := evalOperandTaintSP(st, axOp, regW, false, op)
+			tmDX, anyDX := evalOperandTaintSP(st, dxOp, regW, false, op)
+			tmBX, anyBX := evalOperandTaintSP(st, bxOp, regW, false, op)
+			tmCX, anyCX := evalOperandTaintSP(st, cxOp, regW, false, op)
 			tmDst, anyDst := evalOperandTaintSP(st, dst, w, false, op)
-			newMask := (evBX.byteMask & abi0ByteMaskN(regW)) | ((evCX.byteMask & abi0ByteMaskN(regW)) << uint(regW))
+			regMask := abi0ByteMaskN(regW)
+			newMask := (evBX.byteMask & regMask) | ((evCX.byteMask & regMask) << uint(regW))
 			var newFull [64]uint8
 			for b := int64(0); b < regW; b++ {
-				newFull[b] = evBX.fullBitDef[b]
-				newFull[regW+b] = evCX.fullBitDef[b]
+				newFull[b], newFull[regW+b] = evBX.fullBitDef[b], evCX.fullBitDef[b]
 			}
-			newTaint := (tmBX & abi0ByteMaskN(regW)) | ((tmCX & abi0ByteMaskN(regW)) << uint(regW))
-			anyNew := anyBX || anyCX
+			newTaint, anyNew := (tmBX&regMask)|((tmCX&regMask)<<uint(regW)), anyBX || anyCX
 			isExternalMem := dst.Kind == asm.OpMem && !(dst.Mem.Base == asm.SP && dst.Mem.Index == "" && !dst.Mem.GoTLSOffset && dst.Mem.Segment == "")
-			if isExternalMem {
-				if anyAX || anyDX || !evAX.allBytesInit || !evAX.allBitsDef || !evDX.allBytesInit || !evDX.allBitsDef {
-					return nil, fmt.Errorf("%w: %s compares external memory against uninitialized or frame-tainted AX:DX", asm.ErrProbeNeedsContext, ins.Raw)
-				}
+			if isExternalMem && (anyAX || anyDX || !evAX.allBytesInit || !evAX.allBitsDef || !evDX.allBytesInit || !evDX.allBitsDef) {
+				return nil, fmt.Errorf("%w: %s compares external memory against uninitialized or frame-tainted AX:DX", asm.ErrProbeNeedsContext, ins.Raw)
 			}
 			specCAS := asm.OpSpec{Op: op, Width: uint16(w * 8), Effect: asm.EffectReadWrite}
 			if isExternalMem {
@@ -3183,21 +2636,13 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 					return nil, err
 				}
 			} else {
-				dstMask := evDst.byteMask & newMask
-				var dstFull [64]uint8
-				for b := int64(0); b < w && b < 64; b++ {
-					if (dstMask & (uint64(1) << uint(b))) != 0 {
-						dstFull[b] = evDst.fullBitDef[b] & newFull[b]
-					}
-				}
+				dstMask, dstFull := intersectBytes(evDst.byteMask, newMask, evDst.fullBitDef, newFull, w)
 				if err := writeDstMask(st, dst, w, dstMask, 0, dstFull, op, specCAS, true, false, tmDst|newTaint, anyDst || anyNew, false); err != nil {
 					return nil, err
 				}
 			}
-			dstLoMask := evDst.byteMask & abi0ByteMaskN(regW)
-			dstHiMask := (evDst.byteMask >> uint(regW)) & abi0ByteMaskN(regW)
+			dstLoMask, dstHiMask := evDst.byteMask&regMask, (evDst.byteMask>>uint(regW))&regMask
 			var dstLoBitDef, dstHiBitDef uint64
-			var axFull, dxFull [64]uint8
 			for b := int64(0); b < regW; b++ {
 				if (dstLoMask & (uint64(1) << uint(b))) != 0 {
 					dstLoBitDef |= uint64(evDst.fullBitDef[b]) << uint(b*8)
@@ -3206,34 +2651,17 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 					dstHiBitDef |= uint64(evDst.fullBitDef[regW+b]) << uint(b*8)
 				}
 			}
-			axMask := evAX.byteMask & dstLoMask
-			axBitDef := evAX.bitDef & dstLoBitDef
-			for b := int64(0); b < regW; b++ {
-				if (axMask & (uint64(1) << uint(b))) != 0 {
-					axFull[b] = uint8(axBitDef >> uint(b*8))
-				}
-			}
-			dxMask := evDX.byteMask & dstHiMask
-			dxBitDef := evDX.bitDef & dstHiBitDef
-			for b := int64(0); b < regW; b++ {
-				if (dxMask & (uint64(1) << uint(b))) != 0 {
-					dxFull[b] = uint8(dxBitDef >> uint(b*8))
-				}
-			}
-			dstLoTaint := tmDst & abi0ByteMaskN(regW)
-			dstHiTaint := (tmDst >> uint(regW)) & abi0ByteMaskN(regW)
-			if err := writeDstMask(st, axOp, regW, axMask, axBitDef, axFull, op, specCAS, true, false, tmAX|dstLoTaint, anyAX || dstLoTaint != 0, false); err != nil {
+			axMask, axBitDef := evAX.byteMask&dstLoMask, evAX.bitDef&dstLoBitDef
+			dxMask, dxBitDef := evDX.byteMask&dstHiMask, evDX.bitDef&dstHiBitDef
+			dstLoTaint, dstHiTaint := tmDst&regMask, (tmDst>>uint(regW))&regMask
+			if err := writeDstMask(st, axOp, regW, axMask, axBitDef, fullBitDefFromLow64(axBitDef, axMask, regW), op, specCAS, true, false, tmAX|dstLoTaint, anyAX || dstLoTaint != 0, false); err != nil {
 				return nil, err
 			}
-			if err := writeDstMask(st, dxOp, regW, dxMask, dxBitDef, dxFull, op, specCAS, true, false, tmDX|dstHiTaint, anyDX || dstHiTaint != 0, false); err != nil {
+			if err := writeDstMask(st, dxOp, regW, dxMask, dxBitDef, fullBitDefFromLow64(dxBitDef, dxMask, regW), op, specCAS, true, false, tmDX|dstHiTaint, anyDX || dstHiTaint != 0, false); err != nil {
 				return nil, err
 			}
 			st.zfInit = evAX.allBytesInit && evAX.allBitsDef && evDX.allBytesInit && evDX.allBitsDef && evDst.allBytesInit && evDst.allBitsDef
-			if pc+1 < len(instrs) {
-				enqueue(pc+1, st, false)
-			} else {
-				finalState = st
-			}
+			advance(pc, st)
 			continue
 		case "ADJSP", "LEAL", "LEAQ", "INT":
 			handled := false
@@ -3261,18 +2689,13 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 						return nil, err
 					}
 					st.invalidateBelowSP()
-					st.gpBytesInit[asm.AX] = wordMask
-					st.gpBitDef[asm.AX] = wordBitMask
+					st.gpBytesInit[asm.AX], st.gpBitDef[asm.AX] = wordMask, wordBitMask
 					delete(st.gpBytesTaintedSP, asm.AX)
 					handled = true
 				}
 			}
 			if handled {
-				if pc+1 < len(instrs) {
-					enqueue(pc+1, st, false)
-				} else {
-					finalState = st
-				}
+				advance(pc, st)
 				continue
 			}
 		case "ADDQ", "SUBQ", "ADDL", "SUBL":
@@ -3286,17 +2709,8 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 				if st.spOffset > prevSP {
 					st.invalidateBelowSP()
 				}
-				st.cfInit = true
-				st.pfInit = true
-				st.afInit = true
-				st.zfInit = true
-				st.sfInit = true
-				st.ofInit = true
-				if pc+1 < len(instrs) {
-					enqueue(pc+1, st, false)
-				} else {
-					finalState = st
-				}
+				st.setAllFlags(true, true, true, true, true, true)
+				advance(pc, st)
 				continue
 			}
 		}
@@ -3449,32 +2863,17 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 			} else {
 				st.clearCallerSaved()
 			}
-			if pc+1 < len(instrs) {
-				enqueue(pc+1, st, false)
-			} else {
-				finalState = st
-			}
+			advance(pc, st)
 			continue
 		}
 
 		if op == "CLC" || op == "STC" {
-			// CLC and STC define CF only; OF/ZF/SF/PF/AF are unaffected.
 			st.cfInit = true
-			if pc+1 < len(instrs) {
-				enqueue(pc+1, st, false)
-			} else {
-				finalState = st
-			}
+			advance(pc, st)
 			continue
 		}
-
 		if op == "CMC" {
-			// CMC complements CF in place; CF remains defined iff it was already defined.
-			if pc+1 < len(instrs) {
-				enqueue(pc+1, st, false)
-			} else {
-				finalState = st
-			}
+			advance(pc, st)
 			continue
 		}
 
@@ -3536,11 +2935,7 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 				// remove private stack provenance from that register.
 				st.zfInit = true
 			}
-			if pc+1 < len(instrs) {
-				enqueue(pc+1, st, false)
-			} else {
-				finalState = st
-			}
+			advance(pc, st)
 			continue
 		}
 
@@ -3554,23 +2949,15 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 				return nil, err
 			}
 			if isX86ClearCFOfOp(op) || isX86GPFlagWriter(op) {
-				st.cfInit = true
-				st.pfInit = true
-				st.zfInit = true
-				st.sfInit = true
-				st.ofInit = true
-				// Intel SDM: SUB defines AF=0; XOR leaves AF undefined.
+				af := st.afInit
 				if strings.HasPrefix(string(op), "SUB") {
-					st.afInit = true
+					af = true
 				} else if strings.HasPrefix(string(op), "XOR") {
-					st.afInit = false
+					af = false
 				}
+				st.setAllFlags(true, true, af, true, true, true)
 			}
-			if pc+1 < len(instrs) {
-				enqueue(pc+1, st, false)
-			} else {
-				finalState = st
-			}
+			advance(pc, st)
 			continue
 		}
 
@@ -3589,11 +2976,7 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 					}
 				}
 			}
-			if pc+1 < len(instrs) {
-				enqueue(pc+1, st, false)
-			} else {
-				finalState = st
-			}
+			advance(pc, st)
 			continue
 		}
 
@@ -3672,17 +3055,9 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 			readEnd = 1
 		}
 		// Check base/index registers of a memory destination (e.g. MOVQ $1, 8(BX) reads BX!).
-		if n > 0 && readEnd < n && ins.Args[n-1].Kind == asm.OpMem {
-			dstMem := ins.Args[n-1].Mem
-			if dstMem.Base != "" && dstMem.Base != asm.SP && dstMem.Base != asm.PC {
-				if err := checkGPRead(st, dstMem.Base, wordMask, ins.Raw); err != nil {
-					return nil, err
-				}
-			}
-			if dstMem.Index != "" {
-				if err := checkGPRead(st, dstMem.Index, wordMask, ins.Raw); err != nil {
-					return nil, err
-				}
+		if n > 0 && readEnd < n {
+			if err := checkMemAddr(st, ins.Args[n-1], ins.Raw); err != nil {
+				return nil, err
 			}
 		}
 
@@ -3894,11 +3269,7 @@ func CheckPreparedABI0ResultInit(fn asm.Func, sig asm.FuncSig, goarch string, re
 		} else {
 			updateX86FlagsAfter(st, op, ins.Args, flagsInputsInit)
 		}
-		if pc+1 < len(instrs) {
-			enqueue(pc+1, st, false)
-		} else {
-			finalState = st
-		}
+		advance(pc, st)
 	}
 
 	if inconsistentSP {
@@ -4768,201 +4139,81 @@ func x86ShiftEffectiveImmCount(op asm.Op, args []asm.Operand) (eff int64, ok boo
 
 func updateX86FlagsAfter(st *abi0State, op asm.Op, args []asm.Operand, allInputsInit bool) {
 	if _, _, ok := x86PackedString(op); ok {
-		st.cfInit, st.ofInit, st.zfInit, st.sfInit = allInputsInit, allInputsInit, allInputsInit, allInputsInit
-		st.afInit, st.pfInit = true, true
+		st.setAllFlags(allInputsInit, allInputsInit, true, allInputsInit, allInputsInit, true)
 		return
 	}
 	if isX86ClearCFOfOp(op) {
 		// Intel SDM: TEST/AND/OR/XOR unconditionally clear CF=0 and OF=0,
 		// set ZF/SF/PF from result, and leave AF undefined.
-		st.cfInit = true
-		st.ofInit = true
-		st.afInit = false
-		st.zfInit = allInputsInit
-		st.sfInit = allInputsInit
-		st.pfInit = allInputsInit
+		st.setAllFlags(true, true, false, allInputsInit, allInputsInit, allInputsInit)
 		return
 	}
 	switch op {
 	case "ADCXL", "ADCXQ":
-		// ADCX updates CF only; OF/AF/ZF/SF/PF are preserved.
 		st.cfInit = allInputsInit
-		return
 	case "ADOXL", "ADOXQ":
-		// ADOX updates OF only; CF/AF/ZF/SF/PF are preserved.
 		st.ofInit = allInputsInit
-		return
 	case "INCB", "INCW", "INCL", "INCQ", "DECB", "DECW", "DECL", "DECQ":
-		// INC/DEC preserve CF and update OF/AF/ZF/SF/PF.
-		st.ofInit = allInputsInit
-		st.afInit = allInputsInit
-		st.zfInit = allInputsInit
-		st.sfInit = allInputsInit
-		st.pfInit = allInputsInit
-		return
+		st.setAllFlags(st.cfInit, allInputsInit, allInputsInit, allInputsInit, allInputsInit, allInputsInit)
 	case "CMPXCHG8B", "CMPXCHG16B":
-		// Intel SDM: CMPXCHG8B/16B modify ZF only.
 		st.zfInit = allInputsInit
-		return
 	case "BTB", "BTW", "BTL", "BTQ",
 		"BTSW", "BTSL", "BTSQ", "BTRW", "BTRL", "BTRQ", "BTCW", "BTCL", "BTCQ":
 		// Intel SDM: BT/BTS/BTR/BTC set CF from bit, preserve ZF, and leave OF/SF/AF/PF undefined.
-		st.cfInit = allInputsInit
-		st.ofInit = false
-		st.afInit = false
-		st.sfInit = false
-		st.pfInit = false
-		return
+		st.setAllFlags(allInputsInit, false, false, st.zfInit, false, false)
 	case "SHLB", "SHLW", "SHLL", "SHLQ", "SALB", "SALW", "SALL", "SALQ",
 		"SHRB", "SHRW", "SHRL", "SHRQ", "SARB", "SARW", "SARL", "SARQ",
 		"SHLDW", "SHLDL", "SHLDQ", "SHRDW", "SHRDL", "SHRDQ":
 		if eff, isImm := x86ShiftEffectiveImmCount(op, args); isImm {
 			if eff == 0 {
-				// Intel SDM: effective shift count 0 leaves all flags unaffected.
 				return
 			}
 			isDouble16 := (op == "SHLDW" || op == "SHRDW") || ((op == "SHLW" || op == "SHRW") && len(args) == 3)
 			if isDouble16 && eff > 16 {
-				// Intel SDM: 16-bit SHLD/SHRD with effective count > 16 leaves result and flags undefined.
-				st.cfInit = false
-				st.ofInit = false
-				st.afInit = false
-				st.zfInit = false
-				st.sfInit = false
-				st.pfInit = false
+				st.setAllFlags(false, false, false, false, false, false)
 				return
 			}
-			st.cfInit = allInputsInit
-			st.ofInit = allInputsInit && eff == 1
-			st.afInit = false
-			st.zfInit = allInputsInit
-			st.sfInit = allInputsInit
-			st.pfInit = allInputsInit
+			st.setAllFlags(allInputsInit, allInputsInit && eff == 1, false, allInputsInit, allInputsInit, allInputsInit)
 			return
 		}
 		// Dynamic CL count may be 0 (preserving flags) or >1 (leaving OF/AF undefined).
-		st.cfInit = st.cfInit && allInputsInit
-		st.ofInit = false
-		st.afInit = false
-		st.zfInit = st.zfInit && allInputsInit
-		st.sfInit = st.sfInit && allInputsInit
-		st.pfInit = st.pfInit && allInputsInit
-		return
+		st.setAllFlags(st.cfInit && allInputsInit, false, false, st.zfInit && allInputsInit, st.sfInit && allInputsInit, st.pfInit && allInputsInit)
 	case "ROLB", "ROLW", "ROLL", "ROLQ", "RORB", "RORW", "RORL", "RORQ",
 		"RCLB", "RCLW", "RCLL", "RCLQ", "RCRB", "RCRW", "RCRL", "RCRQ":
 		if eff, isImm := x86ShiftEffectiveImmCount(op, args); isImm {
-			if eff == 0 {
-				// Intel SDM: effective rotate count 0 leaves all flags unaffected.
-				return
+			if eff != 0 {
+				st.cfInit, st.ofInit = allInputsInit, allInputsInit && eff == 1
 			}
-			// Rotates update CF (and OF only for effective count 1); AF/ZF/SF/PF are preserved.
-			st.cfInit = allInputsInit
-			st.ofInit = allInputsInit && eff == 1
 			return
 		}
-		st.cfInit = st.cfInit && allInputsInit
-		st.ofInit = false
-		return
+		st.cfInit, st.ofInit = st.cfInit && allInputsInit, false
 	case "MULB", "MULW", "MULL", "MULQ", "IMULB", "IMULW", "IMULL", "IMULQ":
-		st.cfInit = allInputsInit
-		st.ofInit = allInputsInit
-		st.afInit = false
-		st.zfInit = false
-		st.sfInit = false
-		st.pfInit = false
-		return
+		st.setAllFlags(allInputsInit, allInputsInit, false, false, false, false)
 	case "BSFW", "BSFL", "BSFQ", "BSRW", "BSRL", "BSRQ":
-		st.cfInit = false
-		st.ofInit = false
-		st.afInit = false
-		st.zfInit = allInputsInit
-		st.sfInit = false
-		st.pfInit = false
-		return
+		st.setAllFlags(false, false, false, allInputsInit, false, false)
 	case "TZCNTW", "TZCNTL", "TZCNTQ", "LZCNTW", "LZCNTL", "LZCNTQ":
-		st.cfInit = allInputsInit
-		st.ofInit = false
-		st.afInit = false
-		st.zfInit = allInputsInit
-		st.sfInit = false
-		st.pfInit = false
-		return
+		st.setAllFlags(allInputsInit, false, false, allInputsInit, false, false)
 	case "POPCNTW", "POPCNTL", "POPCNTQ":
-		// Intel SDM: POPCNT sets ZF from source==0 and clears OF/SF/AF/CF/PF to 0.
-		st.cfInit = true
-		st.ofInit = true
-		st.afInit = true
-		st.zfInit = allInputsInit
-		st.sfInit = true
-		st.pfInit = true
-		return
+		st.setAllFlags(true, true, true, allInputsInit, true, true)
 	case "ANDNL", "ANDNQ", "BLSIL", "BLSIQ", "BLSMSKL", "BLSMSKQ", "BLSRL", "BLSRQ", "BZHIL", "BZHIQ":
-		st.cfInit = allInputsInit
-		st.ofInit = true
-		st.afInit = false
-		st.zfInit = allInputsInit
-		st.sfInit = allInputsInit
-		st.pfInit = false
-		return
+		st.setAllFlags(allInputsInit, true, false, allInputsInit, allInputsInit, false)
 	case "BEXTRL", "BEXTRQ":
-		st.cfInit = true
-		st.ofInit = true
-		st.afInit = false
-		st.zfInit = allInputsInit
-		st.sfInit = false
-		st.pfInit = false
-		return
-	case "RDRAND", "RDRANDW", "RDRANDL", "RDRANDQ",
-		"RDSEED", "RDSEEDW", "RDSEEDL", "RDSEEDQ",
-		"XTEST":
-		st.cfInit = true
-		st.ofInit = true
-		st.afInit = true
-		st.zfInit = true
-		st.sfInit = true
-		st.pfInit = true
-		return
-	case "COMISS", "COMISD", "UCOMISS", "UCOMISD",
-		"VCOMISS", "VCOMISD", "VUCOMISS", "VUCOMISD",
+		st.setAllFlags(true, true, false, allInputsInit, false, false)
+	case "RDRAND", "RDRANDW", "RDRANDL", "RDRANDQ", "RDSEED", "RDSEEDW", "RDSEEDL", "RDSEEDQ", "XTEST":
+		st.setAllFlags(true, true, true, true, true, true)
+	case "COMISS", "COMISD", "UCOMISS", "UCOMISD", "VCOMISS", "VCOMISD", "VUCOMISS", "VUCOMISD",
 		"FCOMI", "FCOMIP", "FUCOMI", "FUCOMIP":
-		// Intel SDM: sets ZF/PF/CF from comparison and clears OF/SF/AF to 0.
-		st.cfInit = allInputsInit
-		st.ofInit = true
-		st.afInit = true
-		st.zfInit = allInputsInit
-		st.sfInit = true
-		st.pfInit = allInputsInit
-		return
+		st.setAllFlags(allInputsInit, true, true, allInputsInit, true, allInputsInit)
 	case "PTEST", "VPTEST", "VTESTPS", "VTESTPD",
-		"KORTESTB", "KORTESTW", "KORTESTD", "KORTESTQ",
-		"KTESTB", "KTESTW", "KTESTD", "KTESTQ":
-		// Intel SDM: sets ZF/CF and clears OF/SF/AF/PF to 0.
-		st.cfInit = allInputsInit
-		st.ofInit = true
-		st.afInit = true
-		st.zfInit = allInputsInit
-		st.sfInit = true
-		st.pfInit = true
-		return
+		"KORTESTB", "KORTESTW", "KORTESTD", "KORTESTQ", "KTESTB", "KTESTW", "KTESTD", "KTESTQ":
+		st.setAllFlags(allInputsInit, true, true, allInputsInit, true, true)
 	case "SAHF":
-		// SAHF loads SF/ZF/AF/PF/CF from AH (byte 1 of AX); OF is preserved.
-		// Always derive exact flag definedness from the per-bit definedness of AH
-		// so partial writes to AL or LAHF; SAHF never forge undefined entry flags.
 		ah := uint8(st.gpBitDef[asm.AX] >> 8)
-		st.cfInit = (ah & 0x01) != 0
-		st.pfInit = (ah & 0x04) != 0
-		st.afInit = (ah & 0x10) != 0
-		st.zfInit = (ah & 0x40) != 0
-		st.sfInit = (ah & 0x80) != 0
-		return
-	}
-	if isX86GPFlagWriter(op) {
-		st.cfInit = allInputsInit
-		st.ofInit = allInputsInit
-		st.afInit = allInputsInit
-		st.zfInit = allInputsInit
-		st.sfInit = allInputsInit
-		st.pfInit = allInputsInit
+		st.setAllFlags((ah&0x01) != 0, st.ofInit, (ah&0x10) != 0, (ah&0x40) != 0, (ah&0x80) != 0, (ah&0x04) != 0)
+	default:
+		if isX86GPFlagWriter(op) {
+			st.setAllFlags(allInputsInit, allInputsInit, allInputsInit, allInputsInit, allInputsInit, allInputsInit)
+		}
 	}
 }
 

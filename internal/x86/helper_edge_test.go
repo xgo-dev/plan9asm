@@ -1021,8 +1021,8 @@ func TestAMD64VectorCoverage(t *testing.T) {
 		"@llvm.x86.pclmulqdq",
 		"shufflevector <64 x i8>",
 		"bitcast <64 x i8>",
-		"select <16 x i1>",
-		"select <32 x i1>",
+		"sext <16 x i1>",
+		"sext <32 x i1>",
 		"store <64 x i8>",
 		"store <32 x i8>",
 		"store <16 x i8>",
@@ -1932,8 +1932,8 @@ func TestAMD64VectorAliasAndErrorCoverage(t *testing.T) {
 	if _, _, err := c.lowerVec("MOVQ", asm.Instr{Raw: "MOVQ X0, label", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpIdent, Ident: "label"}}}); err == nil {
 		t.Fatalf("MOVQ bad dst unexpectedly succeeded")
 	}
-	if ok, term, err := c.lowerVec("KXORQ", asm.Instr{Raw: "KXORQ AX, K1, K2", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("K1")}, {Kind: asm.OpReg, Reg: asm.Reg("K2")}}}); ok || term || err != nil {
-		t.Fatalf("KXORQ non-k src = (%v, %v, %v)", ok, term, err)
+	if ok, _, err := c.lowerVec("KXORQ", asm.Instr{Raw: "KXORQ AX, K1, K2", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("K1")}, {Kind: asm.OpReg, Reg: asm.Reg("K2")}}}); !ok || err == nil {
+		t.Fatalf("KXORQ non-k src = (%v, %v), want error", ok, err)
 	}
 	if _, _, err := c.lowerVec("KMOVB", asm.Instr{Raw: "KMOVB AX", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.AX}}}); err == nil {
 		t.Fatalf("KMOVB short form unexpectedly succeeded")
@@ -1950,20 +1950,20 @@ func TestAMD64VectorAliasAndErrorCoverage(t *testing.T) {
 	if _, _, err := c.lowerVec("VPERMB", asm.Instr{Raw: "VPERMB Z0, Z1, 7", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpImm, Imm: 7}}}); err == nil {
 		t.Fatalf("VPERMB non-reg dst unexpectedly succeeded")
 	}
-	if ok, term, err := c.lowerVec("VPERMB", asm.Instr{Raw: "VPERMB Z0, Z1, Y0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}); ok || term || err != nil {
-		t.Fatalf("VPERMB wrong dst reg = (%v, %v, %v)", ok, term, err)
+	if ok, _, err := c.lowerVec("VPERMB", asm.Instr{Raw: "VPERMB Z0, Z1, Y0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}); !ok || err == nil {
+		t.Fatalf("VPERMB wrong dst reg = (%v, %v), want error", ok, err)
 	}
 	if _, _, err := c.lowerVec("VPERMB", asm.Instr{Raw: "VPERMB Z0, Z1, 7, Z2", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpImm, Imm: 7}, {Kind: asm.OpReg, Reg: asm.Reg("Z2")}}}); err == nil {
 		t.Fatalf("VPERMB non-reg mask unexpectedly succeeded")
 	}
-	if ok, term, err := c.lowerVec("VPERMB", asm.Instr{Raw: "VPERMB Z0, Z1, AX, Z2", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("Z2")}}}); ok || term || err != nil {
-		t.Fatalf("VPERMB wrong mask reg = (%v, %v, %v)", ok, term, err)
+	if ok, _, err := c.lowerVec("VPERMB", asm.Instr{Raw: "VPERMB Z0, Z1, AX, Z2", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("Z2")}}}); !ok || err == nil {
+		t.Fatalf("VPERMB wrong mask reg = (%v, %v), want error", ok, err)
 	}
 	if _, _, err := c.lowerVec("VGF2P8AFFINEQB", asm.Instr{Raw: "VGF2P8AFFINEQB Z0, Z1, Z2", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpReg, Reg: asm.Reg("Z2")}}}); err == nil {
 		t.Fatalf("VGF2P8AFFINEQB short form unexpectedly succeeded")
 	}
-	if ok, term, err := c.lowerVec("VGF2P8AFFINEQB", asm.Instr{Raw: "VGF2P8AFFINEQB $1, Z0, Z1, Y0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}); ok || term || err != nil {
-		t.Fatalf("VGF2P8AFFINEQB wrong dst reg = (%v, %v, %v)", ok, term, err)
+	if ok, _, err := c.lowerVec("VGF2P8AFFINEQB", asm.Instr{Raw: "VGF2P8AFFINEQB $1, Z0, Z1, Y0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}); !ok || err == nil {
+		t.Fatalf("VGF2P8AFFINEQB wrong dst reg = (%v, %v), want error", ok, err)
 	}
 	if _, _, err := c.lowerVec("VPERMI2B", asm.Instr{Raw: "VPERMI2B Z0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Z0")}}}); err == nil {
 		t.Fatalf("VPERMI2B short form unexpectedly succeeded")
@@ -1971,71 +1971,78 @@ func TestAMD64VectorAliasAndErrorCoverage(t *testing.T) {
 	if _, _, err := c.lowerVec("VPERMI2B", asm.Instr{Raw: "VPERMI2B Z0, Z1, 7", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpImm, Imm: 7}}}); err == nil {
 		t.Fatalf("VPERMI2B non-reg dst unexpectedly succeeded")
 	}
-	if ok, term, err := c.lowerVec("VPERMI2B", asm.Instr{Raw: "VPERMI2B Z0, Z1, Y0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}); ok || term || err != nil {
-		t.Fatalf("VPERMI2B wrong dst reg = (%v, %v, %v)", ok, term, err)
+	if ok, _, err := c.lowerVec("VPERMI2B", asm.Instr{Raw: "VPERMI2B Z0, Z1, Y0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}); !ok || err == nil {
+		t.Fatalf("VPERMI2B wrong dst reg = (%v, %v), want error", ok, err)
 	}
 	if _, _, err := c.lowerVec("VPERMI2B", asm.Instr{Raw: "VPERMI2B Z0, Z1, 7, Z2", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpImm, Imm: 7}, {Kind: asm.OpReg, Reg: asm.Reg("Z2")}}}); err == nil {
 		t.Fatalf("VPERMI2B non-reg mask unexpectedly succeeded")
 	}
-	if ok, term, err := c.lowerVec("VPERMI2B", asm.Instr{Raw: "VPERMI2B Z0, Z1, AX, Z2", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("Z2")}}}); ok || term || err != nil {
-		t.Fatalf("VPERMI2B wrong mask reg = (%v, %v, %v)", ok, term, err)
+	if ok, _, err := c.lowerVec("VPERMI2B", asm.Instr{Raw: "VPERMI2B Z0, Z1, AX, Z2", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("Z2")}}}); !ok || err == nil {
+		t.Fatalf("VPERMI2B wrong mask reg = (%v, %v), want error", ok, err)
 	}
 	for _, tc := range []struct {
 		op          asm.Op
 		ins         asm.Instr
 		want        string
 		wantHandled bool
+		wantOK      bool
 	}{
-		{"VPOPCNTB", asm.Instr{Raw: "VPOPCNTB Z0, Y0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}, "wrong dst", false},
-		{"VPCMPUQ", asm.Instr{Raw: "VPCMPUQ $3, Z0, Z1, K1", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 3}, {Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpReg, Reg: asm.Reg("K1")}}}, "delegate imm 3", false},
-		{"VPCMPUQ", asm.Instr{Raw: "VPCMPUQ $1, Z0, Z1, AX", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpReg, Reg: asm.AX}}}, "wrong dst reg", false},
-		{"VPCOMPRESSQ", asm.Instr{Raw: "VPCOMPRESSQ Z0, AX, Z1", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}}}, "wrong mask", false},
-		{"VPCOMPRESSQ", asm.Instr{Raw: "VPCOMPRESSQ Z0, K1, Y0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("K1")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}, "wrong dst", false},
-		{"VPXORQ", asm.Instr{Raw: "VPXORQ Z0, Z1, Y0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}, "wrong z dst", true},
-		{"VPSHUFB", asm.Instr{Raw: "VPSHUFB Y0, Y1, AX", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y1")}, {Kind: asm.OpReg, Reg: asm.AX}}}, "wrong dst", false},
-		{"VPSHUFD", asm.Instr{Raw: "VPSHUFD $1, X0, Y0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}, "wrong src class", false},
-		{"VPSLLD", asm.Instr{Raw: "VPSLLD Y0, Y1", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y1")}}}, "short form", true},
-		{"VPERM2I128", asm.Instr{Raw: "VPERM2I128 $1, Y0, Y1, X0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y1")}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "wrong dst", false},
-		{"VINSERTI128", asm.Instr{Raw: "VINSERTI128 $1, X0, Y0, X1", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.Reg("X1")}}}, "wrong dst", false},
-		{"VMOVNTDQ", asm.Instr{Raw: "VMOVNTDQ Y0, AX", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.AX}}}, "bad dst", true},
-		{"AESKEYGENASSIST", asm.Instr{Raw: "AESKEYGENASSIST X0, X1", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.Reg("X1")}}}, "missing imm", true},
-		{"VPTEST", asm.Instr{Raw: "VPTEST X0, Y0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}, "wrong src class", false},
-		{"PCMPESTRI", asm.Instr{Raw: "PCMPESTRI $256, 8(BX), X0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 256}, {Kind: asm.OpMem, Mem: asm.MemRef{Base: asm.BX, Off: 8}}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "invalid imm8", true},
-		{"PCMPESTRI", asm.Instr{Raw: "PCMPESTRI $0x0c, AX, X0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 0x0c}, {Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "bad mem operand", true},
-		{"VPBLENDD", asm.Instr{Raw: "VPBLENDD $1, Y0, Y1, X0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y1")}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "wrong dst", false},
-		{"VPBROADCASTB", asm.Instr{Raw: "VPBROADCASTB Y0, Y1", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y1")}}}, "wrong src", false},
-		{"VPSRLDQ", asm.Instr{Raw: "VPSRLDQ $2, X0, Y0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 2}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}, "wrong src class", false},
-		{"PUNPCKLBW", asm.Instr{Raw: "PUNPCKLBW Y0, X0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "wrong src class", false},
-		{"PSHUFHW", asm.Instr{Raw: "PSHUFHW $1, X0, Y0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}, "wrong dst", false},
-		{"SHUFPS", asm.Instr{Raw: "SHUFPS $1, X0, Y0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}, "wrong dst", false},
-		{"MOVOU", asm.Instr{Raw: "MOVOU AX, X0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "wrong src class", true},
-		{"MOVOU", asm.Instr{Raw: "MOVOU X0, AX", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.AX}}}, "wrong dst class", false},
-		{"PXOR", asm.Instr{Raw: "PXOR X0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "short form", true},
-		{"PADDL", asm.Instr{Raw: "PADDL X0, AX", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.AX}}}, "wrong dst class", false},
-		{"PSLLL", asm.Instr{Raw: "PSLLL AX, X0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "non-imm shift", true},
-		{"PCMPEQL", asm.Instr{Raw: "PCMPEQL Y0, X0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "wrong src class", false},
-		{"VPCLMULQDQ", asm.Instr{Raw: "VPCLMULQDQ $1, Z0, Z1, X0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "wrong dst class", false},
-		{"VPTERNLOGD", asm.Instr{Raw: "VPTERNLOGD $0x95, Z0, Z1, Z2", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 0x95}, {Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpReg, Reg: asm.Reg("Z2")}}}, "delegate non-0x96 imm", false},
-		{"VEXTRACTF32X4", asm.Instr{Raw: "VEXTRACTF32X4 $1, X0, X1", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.Reg("X1")}}}, "wrong src class", false},
-		{"PCLMULQDQ", asm.Instr{Raw: "PCLMULQDQ AX, X0, X1", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.Reg("X1")}}}, "missing imm", true},
-		{"PCMPEQB", asm.Instr{Raw: "PCMPEQB Y0, X0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "wrong src class", false},
-		{"PMOVMSKB", asm.Instr{Raw: "PMOVMSKB Y0, AX", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.AX}}}, "wrong src class", false},
-		{"PSHUFB", asm.Instr{Raw: "PSHUFB Y0, X0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "wrong mask class", true},
-		{"PINSRQ", asm.Instr{Raw: "PINSRQ AX, X0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "short form", true},
-		{"PINSRD", asm.Instr{Raw: "PINSRD $1, AX, Y0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}, "wrong dst class", false},
-		{"PINSRW", asm.Instr{Raw: "PINSRW $1, AX, Y0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}, "wrong dst class", false},
-		{"PINSRB", asm.Instr{Raw: "PINSRB $1, AX, Y0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}, "wrong dst class", false},
-		{"PEXTRB", asm.Instr{Raw: "PEXTRB AX, X0, BX", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.BX}}}, "missing imm", true},
-		{"PALIGNR", asm.Instr{Raw: "PALIGNR $1, Y0, X0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "wrong src class", false},
-		{"PSRLDQ", asm.Instr{Raw: "PSRLDQ $256, X0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 256}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "invalid imm", true},
-		{"PSLLDQ", asm.Instr{Raw: "PSLLDQ $256, X0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 256}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "invalid imm", true},
-		{"PSRLQ", asm.Instr{Raw: "PSRLQ AX, X0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "non-imm shift", true},
-		{"PEXTRD", asm.Instr{Raw: "PEXTRD $1, X0, label", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpIdent, Ident: "label"}}}, "bad dst kind", true},
+		{"VPOPCNTB", asm.Instr{Raw: "VPOPCNTB Z0, Y0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}, "wrong dst", true, false},
+		{"VPCMPUQ", asm.Instr{Raw: "VPCMPUQ $3, Z0, Z1, K1", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 3}, {Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpReg, Reg: asm.Reg("K1")}}}, "general imm 3", false, true},
+		{"VPCMPUQ", asm.Instr{Raw: "VPCMPUQ $1, Z0, Z1, AX", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpReg, Reg: asm.AX}}}, "wrong dst reg", true, false},
+		{"VPCOMPRESSQ", asm.Instr{Raw: "VPCOMPRESSQ Z0, AX, Z1", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}}}, "wrong mask", true, false},
+		{"VPCOMPRESSQ", asm.Instr{Raw: "VPCOMPRESSQ Z0, K1, Y0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("K1")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}, "wrong dst", true, false},
+		{"VPXORQ", asm.Instr{Raw: "VPXORQ Z0, Z1, Y0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}, "wrong z dst", true, false},
+		{"VPSHUFB", asm.Instr{Raw: "VPSHUFB Y0, Y1, AX", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y1")}, {Kind: asm.OpReg, Reg: asm.AX}}}, "wrong dst", true, false},
+		{"VPSHUFD", asm.Instr{Raw: "VPSHUFD $1, X0, Y0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}, "wrong src class", true, false},
+		{"VPSLLD", asm.Instr{Raw: "VPSLLD Y0, Y1", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y1")}}}, "short form", true, false},
+		{"VPERM2I128", asm.Instr{Raw: "VPERM2I128 $1, Y0, Y1, X0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y1")}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "wrong dst", false, false},
+		{"VINSERTI128", asm.Instr{Raw: "VINSERTI128 $1, X0, Y0, X1", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.Reg("X1")}}}, "wrong dst", true, false},
+		{"VMOVNTDQ", asm.Instr{Raw: "VMOVNTDQ Y0, AX", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.AX}}}, "bad dst", true, false},
+		{"AESKEYGENASSIST", asm.Instr{Raw: "AESKEYGENASSIST X0, X1", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.Reg("X1")}}}, "missing imm", true, false},
+		{"VPTEST", asm.Instr{Raw: "VPTEST X0, Y0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}, "wrong src class", true, false},
+		{"PCMPESTRI", asm.Instr{Raw: "PCMPESTRI $256, 8(BX), X0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 256}, {Kind: asm.OpMem, Mem: asm.MemRef{Base: asm.BX, Off: 8}}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "invalid imm8", true, false},
+		{"PCMPESTRI", asm.Instr{Raw: "PCMPESTRI $0x0c, AX, X0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 0x0c}, {Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "bad mem operand", true, false},
+		{"VPBLENDD", asm.Instr{Raw: "VPBLENDD $1, Y0, Y1, X0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y1")}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "wrong dst", true, false},
+		{"VPBROADCASTB", asm.Instr{Raw: "VPBROADCASTB Y0, Y1", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y1")}}}, "wrong src", true, false},
+		{"VPSRLDQ", asm.Instr{Raw: "VPSRLDQ $2, X0, Y0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 2}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}, "wrong src class", true, false},
+		{"PUNPCKLBW", asm.Instr{Raw: "PUNPCKLBW Y0, X0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "wrong src class", true, false},
+		{"PSHUFHW", asm.Instr{Raw: "PSHUFHW $1, X0, Y0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}, "wrong dst", true, false},
+		{"SHUFPS", asm.Instr{Raw: "SHUFPS $1, X0, Y0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}, "wrong dst", true, false},
+		{"MOVOU", asm.Instr{Raw: "MOVOU AX, X0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "wrong src class", true, false},
+		{"MOVOU", asm.Instr{Raw: "MOVOU X0, AX", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.AX}}}, "wrong dst class", true, false},
+		{"PXOR", asm.Instr{Raw: "PXOR X0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "short form", true, false},
+		{"PADDL", asm.Instr{Raw: "PADDL X0, AX", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.AX}}}, "wrong dst class", true, false},
+		{"PSLLL", asm.Instr{Raw: "PSLLL AX, X0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "non-imm shift", true, false},
+		{"PCMPEQL", asm.Instr{Raw: "PCMPEQL Y0, X0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "wrong src class", true, false},
+		{"VPCLMULQDQ", asm.Instr{Raw: "VPCLMULQDQ $1, Z0, Z1, X0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "wrong dst class", true, false},
+		{"VPTERNLOGD", asm.Instr{Raw: "VPTERNLOGD $0x95, Z0, Z1, Z2", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 0x95}, {Kind: asm.OpReg, Reg: asm.Reg("Z0")}, {Kind: asm.OpReg, Reg: asm.Reg("Z1")}, {Kind: asm.OpReg, Reg: asm.Reg("Z2")}}}, "general imm 0x95", false, true},
+		{"VEXTRACTF32X4", asm.Instr{Raw: "VEXTRACTF32X4 $1, X0, X1", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.Reg("X1")}}}, "wrong src class", true, false},
+		{"PCLMULQDQ", asm.Instr{Raw: "PCLMULQDQ AX, X0, X1", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.Reg("X1")}}}, "missing imm", true, false},
+		{"PCMPEQB", asm.Instr{Raw: "PCMPEQB Y0, X0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "wrong src class", true, false},
+		{"PMOVMSKB", asm.Instr{Raw: "PMOVMSKB Y0, AX", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.AX}}}, "wrong src class", false, true},
+		{"PSHUFB", asm.Instr{Raw: "PSHUFB Y0, X0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "wrong mask class", true, false},
+		{"PINSRQ", asm.Instr{Raw: "PINSRQ AX, X0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "short form", true, false},
+		{"PINSRD", asm.Instr{Raw: "PINSRD $1, AX, Y0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}, "wrong dst class", true, false},
+		{"PINSRW", asm.Instr{Raw: "PINSRW $1, AX, Y0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}, "wrong dst class", true, false},
+		{"PINSRB", asm.Instr{Raw: "PINSRB $1, AX, Y0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}}}, "wrong dst class", true, false},
+		{"PEXTRB", asm.Instr{Raw: "PEXTRB AX, X0, BX", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpReg, Reg: asm.BX}}}, "missing imm", true, false},
+		{"PALIGNR", asm.Instr{Raw: "PALIGNR $1, Y0, X0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("Y0")}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "wrong src class", true, false},
+		{"PSRLDQ", asm.Instr{Raw: "PSRLDQ $256, X0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 256}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "invalid imm", true, false},
+		{"PSLLDQ", asm.Instr{Raw: "PSLLDQ $256, X0", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 256}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "invalid imm", true, false},
+		{"PSRLQ", asm.Instr{Raw: "PSRLQ AX, X0", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}}}, "non-imm shift", true, false},
+		{"PEXTRD", asm.Instr{Raw: "PEXTRD $1, X0, label", Args: []asm.Operand{{Kind: asm.OpImm, Imm: 1}, {Kind: asm.OpReg, Reg: asm.Reg("X0")}, {Kind: asm.OpIdent, Ident: "label"}}}, "bad dst kind", true, false},
 	} {
 		ok, term, err := c.lowerVec(tc.op, tc.ins)
 		if tc.wantHandled {
 			if !ok || err == nil {
 				t.Fatalf("%s %s = (%v, %v, %v), want handled error", tc.op, tc.want, ok, term, err)
+			}
+			continue
+		}
+		if tc.wantOK {
+			if !ok || err != nil {
+				t.Fatalf("%s %s = (%v, %v, %v), want handled success", tc.op, tc.want, ok, term, err)
 			}
 			continue
 		}
@@ -2048,7 +2055,7 @@ func TestAMD64VectorAliasAndErrorCoverage(t *testing.T) {
 	for _, want := range []string{
 		"load i64, ptr @\"example.global\"",
 		"load i8, ptr",
-		"and i64",
+		"trunc i64",
 		"store i64",
 		"zext i8",
 		"shufflevector <4 x i64>",
@@ -2267,34 +2274,34 @@ func TestAMD64VectorLoweringBranchCoverage(t *testing.T) {
 		}
 	}
 
-	check("gf2-z-source-class", "VGF2P8AFFINEQB", asm.Instr{Args: []asm.Operand{imm(0), reg("Z0"), reg("X1"), reg("Z2")}}, false, false)
+	check("gf2-z-source-class", "VGF2P8AFFINEQB", asm.Instr{Args: []asm.Operand{imm(0), reg("Z0"), reg("X1"), reg("Z2")}}, true, true)
 	check("gf2-z-source-error", "VGF2P8AFFINEQB", asm.Instr{Args: []asm.Operand{imm(0), reg("Z0"), ident("bad"), reg("Z2")}}, true, true)
-	check("gf2-y-source-class", "VGF2P8AFFINEQB", asm.Instr{Args: []asm.Operand{imm(0), reg("Y0"), reg("X1"), reg("Y2")}}, false, false)
+	check("gf2-y-source-class", "VGF2P8AFFINEQB", asm.Instr{Args: []asm.Operand{imm(0), reg("Y0"), reg("X1"), reg("Y2")}}, true, true)
 	check("gf2-y-source-error", "VGF2P8AFFINEQB", asm.Instr{Args: []asm.Operand{imm(0), reg("Y0"), ident("bad"), reg("Y2")}}, true, true)
-	check("gf2-unsupported-dst", "VGF2P8AFFINEQB", asm.Instr{Args: []asm.Operand{imm(0), reg("Y0"), reg("Y1"), reg("X2")}}, false, false)
+	check("gf2-unsupported-dst", "VGF2P8AFFINEQB", asm.Instr{Args: []asm.Operand{imm(0), reg("Y0"), reg("Y1"), reg("X2")}}, true, true)
 
 	check("broadcast-i128-args", "VBROADCASTI128", asm.Instr{Args: []asm.Operand{reg("X0")}}, true, true)
-	check("broadcast-i128-dst", "VBROADCASTI128", asm.Instr{Args: []asm.Operand{reg("X0"), reg("X1")}}, false, false)
+	check("broadcast-i128-dst", "VBROADCASTI128", asm.Instr{Args: []asm.Operand{reg("X0"), reg("X1")}}, false, true)
 	check("broadcast-i128-source", "VBROADCASTI128", asm.Instr{Args: []asm.Operand{ident("bad"), reg("Y1")}}, true, true)
 	check("broadcast-scalar-args", "VBROADCASTSD", asm.Instr{Args: []asm.Operand{imm(1)}}, true, true)
 	check("broadcast-scalar-source", "VBROADCASTSD", asm.Instr{Args: []asm.Operand{ident("bad"), reg("Y1")}}, true, true)
-	check("broadcast-scalar-immediate", "VBROADCASTSD", asm.Instr{Args: []asm.Operand{imm(1), reg("Y1")}}, false, false)
-	check("broadcast-scalar-gpr", "VBROADCASTSD", asm.Instr{Args: []asm.Operand{reg("AX"), reg("Y1")}}, false, false)
+	check("broadcast-scalar-immediate", "VBROADCASTSD", asm.Instr{Args: []asm.Operand{imm(1), reg("Y1")}}, true, true)
+	check("broadcast-scalar-gpr", "VBROADCASTSD", asm.Instr{Args: []asm.Operand{reg("AX"), reg("Y1")}}, false, true)
 	check("broadcast-scalar-x-source", "VBROADCASTSD", asm.Instr{Args: []asm.Operand{reg("X0"), reg("Y1")}}, false, true)
-	check("broadcast-scalar-x-dst", "VBROADCASTSD", asm.Instr{Args: []asm.Operand{reg("X0"), reg("X1")}}, false, false)
-	check("broadcast-scalar-dst", "VBROADCASTSD", asm.Instr{Args: []asm.Operand{mem("AX"), reg("AX")}}, false, false)
+	check("broadcast-scalar-x-dst", "VBROADCASTSD", asm.Instr{Args: []asm.Operand{reg("X0"), reg("X1")}}, false, true)
+	check("broadcast-scalar-dst", "VBROADCASTSD", asm.Instr{Args: []asm.Operand{mem("AX"), reg("AX")}}, true, true)
 	check("broadcast-q-x", "VPBROADCASTQ", asm.Instr{Args: []asm.Operand{reg("X0"), reg("X1")}}, false, true)
 	check("broadcast-q-gpr", "VPBROADCASTQ", asm.Instr{Args: []asm.Operand{reg("AX"), reg("X1")}}, false, true)
-	check("broadcast-q-immediate", "VPBROADCASTQ", asm.Instr{Args: []asm.Operand{imm(1), reg("X1")}}, false, false)
-	check("broadcast-q-address", "VPBROADCASTQ", asm.Instr{Args: []asm.Operand{sym("$value(SB)"), reg("X1")}}, false, false)
+	check("broadcast-q-immediate", "VPBROADCASTQ", asm.Instr{Args: []asm.Operand{imm(1), reg("X1")}}, true, true)
+	check("broadcast-q-address", "VPBROADCASTQ", asm.Instr{Args: []asm.Operand{sym("$value(SB)"), reg("X1")}}, true, true)
 	check("pmululq-args", "PMULULQ", asm.Instr{Args: []asm.Operand{reg("X0")}}, true, true)
-	check("pmululq-dst", "PMULULQ", asm.Instr{Args: []asm.Operand{reg("X0"), reg("Y1")}}, false, false)
-	check("pmululq-src", "PMULULQ", asm.Instr{Args: []asm.Operand{reg("Y0"), reg("X1")}}, false, false)
+	check("pmululq-dst", "PMULULQ", asm.Instr{Args: []asm.Operand{reg("X0"), reg("Y1")}}, true, true)
+	check("pmululq-src", "PMULULQ", asm.Instr{Args: []asm.Operand{reg("Y0"), reg("X1")}}, true, true)
 	check("pmululq-source-error", "PMULULQ", asm.Instr{Args: []asm.Operand{ident("bad"), reg("X1")}}, true, true)
 	check("pmululq-memory", "PMULULQ", asm.Instr{Args: []asm.Operand{mem("AX"), reg("X1")}}, false, true)
 	check("punpckllq-args", "PUNPCKLLQ", asm.Instr{Args: []asm.Operand{reg("X0")}}, true, true)
-	check("punpckhlq-dst", "PUNPCKHLQ", asm.Instr{Args: []asm.Operand{reg("X0"), reg("Y1")}}, false, false)
-	check("punpckllq-src", "PUNPCKLLQ", asm.Instr{Args: []asm.Operand{reg("Y0"), reg("X1")}}, false, false)
+	check("punpckhlq-dst", "PUNPCKHLQ", asm.Instr{Args: []asm.Operand{reg("X0"), reg("Y1")}}, true, true)
+	check("punpckllq-src", "PUNPCKLLQ", asm.Instr{Args: []asm.Operand{reg("Y0"), reg("X1")}}, true, true)
 	check("punpckhlq-source-error", "PUNPCKHLQ", asm.Instr{Args: []asm.Operand{ident("bad"), reg("X1")}}, true, true)
 	check("punpckllq-memory", "PUNPCKLLQ", asm.Instr{Args: []asm.Operand{mem("AX"), reg("X1")}}, false, true)
 
@@ -2308,16 +2315,16 @@ func TestAMD64VectorLoweringBranchCoverage(t *testing.T) {
 	check("xorpd-x", "VXORPD", asm.Instr{Args: []asm.Operand{reg("X0"), reg("X1"), reg("X2")}}, false, true)
 	check("xorpd-x-source1", "VXORPD", asm.Instr{Args: []asm.Operand{ident("bad"), reg("X1"), reg("X2")}}, true, true)
 	check("xorpd-x-source2", "VXORPD", asm.Instr{Args: []asm.Operand{reg("X0"), ident("bad"), reg("X2")}}, true, true)
-	check("xorpd-unsupported-dst", "VXORPD", asm.Instr{Args: []asm.Operand{reg("X0"), reg("X1"), reg("AX")}}, false, false)
+	check("xorpd-unsupported-dst", "VXORPD", asm.Instr{Args: []asm.Operand{reg("X0"), reg("X1"), reg("AX")}}, true, true)
 
-	check("ternlog-y-source1-class", "VPTERNLOGD", asm.Instr{Args: []asm.Operand{imm(0x96), reg("X0"), reg("Y1"), reg("Y2")}}, false, false)
-	check("ternlog-y-source2-class", "VPTERNLOGD", asm.Instr{Args: []asm.Operand{imm(0x96), reg("Y0"), reg("X1"), reg("Y2")}}, false, false)
-	check("ternlog-y-imm", "VPTERNLOGD", asm.Instr{Args: []asm.Operand{imm(0x95), reg("Y0"), reg("Y1"), reg("Y2")}}, false, false)
+	check("ternlog-y-source1-class", "VPTERNLOGD", asm.Instr{Args: []asm.Operand{imm(0x96), reg("X0"), reg("Y1"), reg("Y2")}}, true, true)
+	check("ternlog-y-source2-class", "VPTERNLOGD", asm.Instr{Args: []asm.Operand{imm(0x96), reg("Y0"), reg("X1"), reg("Y2")}}, true, true)
+	check("ternlog-y-imm", "VPTERNLOGD", asm.Instr{Args: []asm.Operand{imm(0x95), reg("Y0"), reg("Y1"), reg("Y2")}}, false, true)
 	check("ternlog-y-source1", "VPTERNLOGD", asm.Instr{Args: []asm.Operand{imm(0x96), ident("bad"), reg("Y1"), reg("Y2")}}, true, true)
 	check("ternlog-y-source2", "VPTERNLOGD", asm.Instr{Args: []asm.Operand{imm(0x96), reg("Y0"), ident("bad"), reg("Y2")}}, true, true)
 
 	check("pextrq-args", "PEXTRQ", asm.Instr{Args: []asm.Operand{imm(0)}}, true, true)
-	check("pextrq-source", "PEXTRQ", asm.Instr{Args: []asm.Operand{imm(0), reg("AX"), reg("BX")}}, false, false)
+	check("pextrq-source", "PEXTRQ", asm.Instr{Args: []asm.Operand{imm(0), reg("AX"), reg("BX")}}, true, true)
 	check("pextrq-reg", "PEXTRQ", asm.Instr{Args: []asm.Operand{imm(0), reg("X0"), reg("AX")}}, false, true)
 	check("pextrq-mem", "PEXTRQ", asm.Instr{Args: []asm.Operand{imm(0), reg("X0"), mem("BAD")}}, false, true)
 	check("pextrq-dst", "PEXTRQ", asm.Instr{Args: []asm.Operand{imm(0), reg("X0"), ident("bad")}}, true, true)

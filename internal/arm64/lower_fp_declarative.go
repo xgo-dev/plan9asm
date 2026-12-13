@@ -9,102 +9,92 @@ import (
 	"github.com/xgo-dev/plan9asm/internal/asm"
 )
 
-var arm64DeclarativeFPSpecs = []asm.OpSpec{
-	// Binary FP (single + double missing ops)
-	{Op: "FADDS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fadd"},
-	{Op: "FSUBS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fsub"},
-	{Op: "FMULS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fmul"},
-	{Op: "FDIVS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fdiv"},
-	{Op: "FNMULS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fnmul"},
-	{Op: "FMAXS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "maximum"},
-	{Op: "FMINS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "minimum"},
-	{Op: "FMAXNMS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "maxnum"},
-	{Op: "FMAXNMD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "maxnum"},
-	{Op: "FMINNMS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "minnum"},
-	{Op: "FMINNMD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "minnum"},
-
-	// Unary FP & rounding
-	{Op: "FABSS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fabs"},
-	{Op: "FNEGS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fneg"},
-	{Op: "FNEGD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fneg"},
-	{Op: "FSQRTS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "sqrt"},
-	{Op: "FSQRTD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "sqrt"},
-	{Op: "FRINTAS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "round"},
-	{Op: "FRINTAD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "round"},
-	{Op: "FRINTIS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "nearbyint"},
-	{Op: "FRINTID", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "nearbyint"},
-	{Op: "FRINTMS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "floor"},
-	{Op: "FRINTNS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "roundeven"},
-	{Op: "FRINTND", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "roundeven"},
-	{Op: "FRINTPS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "ceil"},
-	{Op: "FRINTXS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "rint"},
-	{Op: "FRINTXD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "rint"},
-	{Op: "FRINTZS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "trunc"},
-
-	// 4-operand FMA
-	{Op: "FMADDS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fmadd"},
-	{Op: "FMSUBS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fmsub"},
-	{Op: "FNMADDS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fnmadd"},
-	{Op: "FNMADDD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fnmadd"},
-	{Op: "FNMSUBS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fnmsub"},
-
-	// Compares & conditional compares / selects
-	{Op: "FCMPS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectReadOnly, Flags: asm.FlagsWrite, LLVMOp: "fcmp"},
-	{Op: "FCMPES", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectReadOnly, Flags: asm.FlagsWrite, LLVMOp: "fcmp"},
-	{Op: "FCMPED", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectReadOnly, Flags: asm.FlagsWrite, LLVMOp: "fcmp"},
-	{Op: "FCCMPS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectReadOnly, Flags: asm.FlagsReadWrite, LLVMOp: "fccmp"},
-	{Op: "FCCMPD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectReadOnly, Flags: asm.FlagsReadWrite, LLVMOp: "fccmp"},
-	{Op: "FCCMPES", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectReadOnly, Flags: asm.FlagsReadWrite, LLVMOp: "fccmp"},
-	{Op: "FCCMPED", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectReadOnly, Flags: asm.FlagsReadWrite, LLVMOp: "fccmp"},
-	{Op: "FCSELS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, Flags: asm.FlagsRead, LLVMOp: "fcsel"},
-
-	// Float <-> Int conversions
-	{Op: "FCVTZSS", Family: asm.FamilyFP, Width: 64, SrcWidth: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "f2i"},
-	{Op: "FCVTZSSW", Family: asm.FamilyFP, Width: 32, SrcWidth: 32, Signed: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "f2i"},
-	{Op: "FCVTZSDW", Family: asm.FamilyFP, Width: 32, SrcWidth: 64, Signed: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "f2i"},
-	{Op: "FCVTZUS", Family: asm.FamilyFP, Width: 64, SrcWidth: 32, Effect: asm.EffectWriteOnly, LLVMOp: "f2i"},
-	{Op: "FCVTZUSW", Family: asm.FamilyFP, Width: 32, SrcWidth: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "f2i"},
-	{Op: "FCVTZUD", Family: asm.FamilyFP, Width: 64, SrcWidth: 64, Effect: asm.EffectWriteOnly, LLVMOp: "f2i"},
-	{Op: "FCVTZUDW", Family: asm.FamilyFP, Width: 32, SrcWidth: 64, Effect: asm.EffectWriteZeroUpper, LLVMOp: "f2i"},
-	{Op: "SCVTFS", Family: asm.FamilyFP, Width: 32, SrcWidth: 64, Float: true, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "i2f"},
-	{Op: "SCVTFWS", Family: asm.FamilyFP, Width: 32, SrcWidth: 32, Float: true, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "i2f"},
-	{Op: "SCVTFWD", Family: asm.FamilyFP, Width: 64, SrcWidth: 32, Float: true, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "i2f"},
-	{Op: "UCVTFS", Family: asm.FamilyFP, Width: 32, SrcWidth: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "i2f"},
-	{Op: "UCVTFD", Family: asm.FamilyFP, Width: 64, SrcWidth: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "i2f"},
-	{Op: "UCVTFWS", Family: asm.FamilyFP, Width: 32, SrcWidth: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "i2f"},
-	{Op: "UCVTFWD", Family: asm.FamilyFP, Width: 64, SrcWidth: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "i2f"},
-
-	// Moves & pairs
-	{Op: "FMOVS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fmov"},
-	{Op: "FLDPS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fldp"},
-	{Op: "FLDPD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "fldp"},
-	{Op: "FSTPS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectReadOnly, LLVMOp: "fstp"},
-	{Op: "FSTPD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectReadOnly, LLVMOp: "fstp"},
+func arm64SD(prefix string, base asm.OpSpec) []asm.OpSpec {
+	sSpec, dSpec := base, base
+	sSpec.Op, sSpec.Width, sSpec.Float = asm.Op(prefix+"S"), 32, true
+	dSpec.Op, dSpec.Width, dSpec.Float = asm.Op(prefix+"D"), 64, true
+	if sSpec.Effect == asm.EffectNone {
+		sSpec.Effect, dSpec.Effect = asm.EffectWriteOnly, asm.EffectWriteOnly
+	}
+	return []asm.OpSpec{sSpec, dSpec}
 }
+
+var arm64DeclarativeFPSpecs = asm.MergeOpSpecs(
+	// Binary FP (S + D)
+	arm64SD("FADD", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "fadd"}),
+	arm64SD("FSUB", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "fsub"}),
+	arm64SD("FMUL", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "fmul"}),
+	arm64SD("FDIV", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "fdiv"}),
+	arm64SD("FNMUL", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "fnmul"}),
+	arm64SD("FMAXNM", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "maxnum"}),
+	arm64SD("FMINNM", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "minnum"}),
+	// Unary FP & rounding (S + D)
+	arm64SD("FABS", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "fabs"}),
+	arm64SD("FNEG", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "fneg"}),
+	arm64SD("FSQRT", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "sqrt"}),
+	arm64SD("FRINTA", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "round"}),
+	arm64SD("FRINTI", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "nearbyint"}),
+	arm64SD("FRINTM", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "floor"}),
+	arm64SD("FRINTN", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "roundeven"}),
+	arm64SD("FRINTP", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "ceil"}),
+	arm64SD("FRINTX", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "rint"}),
+	arm64SD("FRINTZ", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "trunc"}),
+	// 4-operand FMA (S + D)
+	arm64SD("FMADD", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "fmadd"}),
+	arm64SD("FMSUB", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "fmsub"}),
+	arm64SD("FNMADD", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "fnmadd"}),
+	arm64SD("FNMSUB", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "fnmsub"}),
+	// Compares, conditional compares, selects, moves & pairs (S + D)
+	arm64SD("FCMP", asm.OpSpec{Family: asm.FamilyFP, Effect: asm.EffectReadOnly, Flags: asm.FlagsWrite, LLVMOp: "fcmp"}),
+	arm64SD("FCMPE", asm.OpSpec{Family: asm.FamilyFP, Effect: asm.EffectReadOnly, Flags: asm.FlagsWrite, LLVMOp: "fcmp"}),
+	arm64SD("FCCMP", asm.OpSpec{Family: asm.FamilyFP, Effect: asm.EffectReadOnly, Flags: asm.FlagsReadWrite, LLVMOp: "fccmp"}),
+	arm64SD("FCCMPE", asm.OpSpec{Family: asm.FamilyFP, Effect: asm.EffectReadOnly, Flags: asm.FlagsReadWrite, LLVMOp: "fccmp"}),
+	arm64SD("FCSEL", asm.OpSpec{Family: asm.FamilyFP, Flags: asm.FlagsRead, LLVMOp: "fcsel"}),
+	arm64SD("FMOV", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "fmov"}),
+	arm64SD("FLDP", asm.OpSpec{Family: asm.FamilyFP, LLVMOp: "fldp"}),
+	arm64SD("FSTP", asm.OpSpec{Family: asm.FamilyFP, Effect: asm.EffectReadOnly, LLVMOp: "fstp"}),
+	// Float <-> Int conversions
+	[]asm.OpSpec{
+		{Op: "FMAXS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "maximum"},
+		{Op: "FMINS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "minimum"},
+		{Op: "FMAXD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "maxnum"},
+		{Op: "FMIND", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "minnum"},
+		{Op: "FCVTZSS", Family: asm.FamilyFP, Width: 64, SrcWidth: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "f2i"},
+		{Op: "FCVTZSSW", Family: asm.FamilyFP, Width: 32, SrcWidth: 32, Signed: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "f2i"},
+		{Op: "FCVTZSD", Family: asm.FamilyFP, Width: 64, SrcWidth: 64, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "f2i"},
+		{Op: "FCVTZSDW", Family: asm.FamilyFP, Width: 32, SrcWidth: 64, Signed: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "f2i"},
+		{Op: "FCVTZUS", Family: asm.FamilyFP, Width: 64, SrcWidth: 32, Effect: asm.EffectWriteOnly, LLVMOp: "f2i"},
+		{Op: "FCVTZUSW", Family: asm.FamilyFP, Width: 32, SrcWidth: 32, Effect: asm.EffectWriteZeroUpper, LLVMOp: "f2i"},
+		{Op: "FCVTZUD", Family: asm.FamilyFP, Width: 64, SrcWidth: 64, Effect: asm.EffectWriteOnly, LLVMOp: "f2i"},
+		{Op: "FCVTZUDW", Family: asm.FamilyFP, Width: 32, SrcWidth: 64, Effect: asm.EffectWriteZeroUpper, LLVMOp: "f2i"},
+		{Op: "SCVTFS", Family: asm.FamilyFP, Width: 32, SrcWidth: 64, Float: true, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "i2f"},
+		{Op: "SCVTFD", Family: asm.FamilyFP, Width: 64, SrcWidth: 64, Float: true, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "i2f"},
+		{Op: "SCVTFWS", Family: asm.FamilyFP, Width: 32, SrcWidth: 32, Float: true, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "i2f"},
+		{Op: "SCVTFWD", Family: asm.FamilyFP, Width: 64, SrcWidth: 32, Float: true, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "i2f"},
+		{Op: "UCVTFS", Family: asm.FamilyFP, Width: 32, SrcWidth: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "i2f"},
+		{Op: "UCVTFD", Family: asm.FamilyFP, Width: 64, SrcWidth: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "i2f"},
+		{Op: "UCVTFWS", Family: asm.FamilyFP, Width: 32, SrcWidth: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "i2f"},
+		{Op: "UCVTFWD", Family: asm.FamilyFP, Width: 64, SrcWidth: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "i2f"},
+	},
+)
 
 var arm64FPTable = asm.NewOpTable(arm64DeclarativeFPSpecs)
 
 func (c *arm64Ctx) evalF32(op asm.Operand) (string, error) {
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	switch op.Kind {
 	case asm.OpReg:
+		var bits string
+		var err error
 		if strings.Contains(string(op.Reg), "[") {
-			bits, err := c.arm64ExtractVecLaneI64(op.Reg, 32)
-			if err != nil {
-				return "", err
-			}
-			tr, bc := c.newTmp(), c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i32\n", tr, bits)
-			fmt.Fprintf(c.b, "  %%%s = bitcast i32 %%%s to float\n", bc, tr)
-			return "%" + bc, nil
+			bits, err = c.arm64ExtractVecLaneI64(op.Reg, 32)
+		} else {
+			bits, err = c.loadReg(op.Reg)
 		}
-		v64, err := c.loadReg(op.Reg)
 		if err != nil {
 			return "", err
 		}
-		tr, bc := c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i32\n", tr, v64)
-		fmt.Fprintf(c.b, "  %%%s = bitcast i32 %%%s to float\n", bc, tr)
-		return "%" + bc, nil
+		return em.Bitcast("i32", em.Trunc("i64", bits, "i32"), "float"), nil
 	case asm.OpImm:
 		return asm.FormatLLVMFloat64Literal(float64(float32(op.Imm))), nil
 	case asm.OpSym:
@@ -120,24 +110,20 @@ func (c *arm64Ctx) evalF32(op asm.Operand) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		tr := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = fptrunc double %s to float\n", tr, v64)
-		return "%" + tr, nil
+		return em.Cast("fptrunc", "double", v64, "float"), nil
 	default:
 		return "", fmt.Errorf("arm64: unsupported f32 operand %s", op.String())
 	}
 }
 
 func (c *arm64Ctx) storeF32(dst asm.Operand, v string) error {
-	bc := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = bitcast float %s to i32\n", bc, v)
-	ext := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = zext i32 %%%s to i64\n", ext, bc)
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	ext := em.ZExt("i32", em.Bitcast("float", v, "i32"), "i64")
 	switch dst.Kind {
 	case asm.OpReg:
-		return c.storeReg(dst.Reg, "%"+ext)
+		return c.storeReg(dst.Reg, ext)
 	case asm.OpFP:
-		return c.storeFPNarrow(dst.FPOffset, 32, "%"+ext)
+		return c.storeFPNarrow(dst.FPOffset, 32, ext)
 	default:
 		return fmt.Errorf("arm64: unsupported f32 dst operand %s", dst.String())
 	}
@@ -151,17 +137,11 @@ func arm64ParseDollarFloatFlex(sym string) (float64, bool) {
 	for strings.HasPrefix(s, "(") && strings.HasSuffix(s, ")") && len(s) >= 2 {
 		s = strings.TrimSpace(s[1 : len(s)-1])
 	}
-	if s == "" || strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
-		return 0, false
-	}
-	if !strings.ContainsAny(s, ".eE") {
+	if s == "" || strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") || !strings.ContainsAny(s, ".eE") {
 		return 0, false
 	}
 	v, err := strconv.ParseFloat(s, 64)
-	if err != nil {
-		return 0, false
-	}
-	return v, true
+	return v, err == nil
 }
 
 func (c *arm64Ctx) evalFP(op asm.Operand, width uint16) (string, error) {
@@ -183,12 +163,17 @@ func (c *arm64Ctx) storeFP(dst asm.Operand, v string, width uint16) error {
 	return c.storeF64(dst, v)
 }
 
+func (c *arm64Ctx) emitARM64FCmpNZCV(em asm.IREmitter, ty, dst, src string) (n, z, cf, v string) {
+	eq, lt, gt, uno := em.FCmp("oeq", ty, dst, src), em.FCmp("olt", ty, dst, src), em.FCmp("ogt", ty, dst, src), em.FCmp("uno", ty, dst, src)
+	return lt, eq, em.Bin("or", "i1", em.Bin("or", "i1", gt, eq), uno), uno
+}
+
 func (c *arm64Ctx) lowerFPDeclarative(op asm.Op, postInc bool, ins asm.Instr) (ok bool, terminated bool, err error) {
 	spec, found := arm64FPTable.Lookup(op)
 	if !found {
 		return false, false, nil
 	}
-	ty, suf := "double", "f64"
+	em, ty, suf := asm.NewIREmitter(c.b, c.newTmp), "double", "f64"
 	if spec.Width == 32 {
 		ty, suf = "float", "f32"
 	}
@@ -201,30 +186,24 @@ func (c *arm64Ctx) lowerFPDeclarative(op asm.Op, postInc bool, ins asm.Instr) (o
 		if err != nil {
 			return true, false, err
 		}
-		var lhs string
-		var dstOp asm.Operand
-		if len(ins.Args) == 2 {
-			dstOp = ins.Args[1]
-			lhs, err = c.evalFP(dstOp, spec.Width)
-		} else {
-			dstOp = ins.Args[2]
-			lhs, err = c.evalFP(ins.Args[1], spec.Width)
-		}
+		dstOp := ins.Args[len(ins.Args)-1]
+		lhs, err := c.evalFP(ins.Args[1], spec.Width)
 		if err != nil {
 			return true, false, err
 		}
-		out := c.newTmp()
+		var out string
 		switch spec.LLVMOp {
 		case "fnmul":
-			m := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = fmul %s %s, %s\n", m, ty, lhs, src)
-			fmt.Fprintf(c.b, "  %%%s = fneg %s %%%s\n", out, ty, m)
+			m := em.Bin("fmul", ty, lhs, src)
+			t := c.newTmp()
+			fmt.Fprintf(c.b, "  %%%s = fneg %s %s\n", t, ty, m)
+			out = "%" + t
 		case "maximum", "minimum", "maxnum", "minnum":
-			fmt.Fprintf(c.b, "  %%%s = call %s @llvm.%s.%s(%s %s, %s %s)\n", out, ty, spec.LLVMOp, suf, ty, lhs, ty, src)
+			out = em.Call(ty, fmt.Sprintf("@llvm.%s.%s", spec.LLVMOp, suf), fmt.Sprintf("%s %s, %s %s", ty, lhs, ty, src))
 		default:
-			fmt.Fprintf(c.b, "  %%%s = %s %s %s, %s\n", out, spec.LLVMOp, ty, lhs, src)
+			out = em.Bin(spec.LLVMOp, ty, lhs, src)
 		}
-		return true, false, c.storeFP(dstOp, "%"+out, spec.Width)
+		return true, false, c.storeFP(dstOp, out, spec.Width)
 
 	case "fabs", "fneg", "sqrt", "round", "nearbyint", "floor", "roundeven", "ceil", "rint", "trunc":
 		if len(ins.Args) != 2 {
@@ -234,13 +213,15 @@ func (c *arm64Ctx) lowerFPDeclarative(op asm.Op, postInc bool, ins asm.Instr) (o
 		if err != nil {
 			return true, false, err
 		}
-		out := c.newTmp()
+		var out string
 		if spec.LLVMOp == "fneg" {
-			fmt.Fprintf(c.b, "  %%%s = fneg %s %s\n", out, ty, src)
+			t := c.newTmp()
+			fmt.Fprintf(c.b, "  %%%s = fneg %s %s\n", t, ty, src)
+			out = "%" + t
 		} else {
-			fmt.Fprintf(c.b, "  %%%s = call %s @llvm.%s.%s(%s %s)\n", out, ty, spec.LLVMOp, suf, ty, src)
+			out = em.Call(ty, fmt.Sprintf("@llvm.%s.%s", spec.LLVMOp, suf), fmt.Sprintf("%s %s", ty, src))
 		}
-		return true, false, c.storeFP(ins.Args[1], "%"+out, spec.Width)
+		return true, false, c.storeFP(ins.Args[1], out, spec.Width)
 
 	case "fmadd", "fmsub", "fnmadd", "fnmsub":
 		if len(ins.Args) != 4 {
@@ -258,20 +239,19 @@ func (c *arm64Ctx) lowerFPDeclarative(op asm.Op, postInc bool, ins asm.Instr) (o
 		if err != nil {
 			return true, false, err
 		}
-		// Plan 9 order: a, b, c, dst => b +/- a*c (or negated for fn*)
+		fneg := func(v string) string {
+			t := c.newTmp()
+			fmt.Fprintf(c.b, "  %%%s = fneg %s %s\n", t, ty, v)
+			return "%" + t
+		}
 		if spec.LLVMOp == "fmsub" || spec.LLVMOp == "fnmadd" {
-			na := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = fneg %s %s\n", na, ty, a)
-			a = "%" + na
+			a = fneg(a)
 		}
 		if spec.LLVMOp == "fnmadd" || spec.LLVMOp == "fnmsub" {
-			nb := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = fneg %s %s\n", nb, ty, b)
-			b = "%" + nb
+			b = fneg(b)
 		}
-		out := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = call %s @llvm.fma.%s(%s %s, %s %s, %s %s)\n", out, ty, suf, ty, a, ty, cv, ty, b)
-		return true, false, c.storeFP(ins.Args[3], "%"+out, spec.Width)
+		out := em.Call(ty, "@llvm.fma."+suf, fmt.Sprintf("%s %s, %s %s, %s %s", ty, a, ty, cv, ty, b))
+		return true, false, c.storeFP(ins.Args[3], out, spec.Width)
 
 	case "fcmp":
 		if len(ins.Args) != 2 {
@@ -285,18 +265,11 @@ func (c *arm64Ctx) lowerFPDeclarative(op asm.Op, postInc bool, ins asm.Instr) (o
 		if err != nil {
 			return true, false, err
 		}
-		eq, lt, gt, uno := c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = fcmp oeq %s %s, %s\n", eq, ty, dst, src)
-		fmt.Fprintf(c.b, "  %%%s = fcmp olt %s %s, %s\n", lt, ty, dst, src)
-		fmt.Fprintf(c.b, "  %%%s = fcmp ogt %s %s, %s\n", gt, ty, dst, src)
-		fmt.Fprintf(c.b, "  %%%s = fcmp uno %s %s, %s\n", uno, ty, dst, src)
-		c01, cf := c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = or i1 %%%s, %%%s\n", c01, gt, eq)
-		fmt.Fprintf(c.b, "  %%%s = or i1 %%%s, %%%s\n", cf, c01, uno)
-		c.storeFlag(c.flagsNSlot, "%"+lt)
-		c.storeFlag(c.flagsZSlot, "%"+eq)
-		c.storeFlag(c.flagsCSlot, "%"+cf)
-		c.storeFlag(c.flagsVSlot, "%"+uno)
+		n, z, cf, v := c.emitARM64FCmpNZCV(em, ty, dst, src)
+		c.storeFlag(c.flagsNSlot, n)
+		c.storeFlag(c.flagsZSlot, z)
+		c.storeFlag(c.flagsCSlot, cf)
+		c.storeFlag(c.flagsVSlot, v)
 		c.flagsDefined = flagAll
 		return true, false, nil
 
@@ -308,12 +281,9 @@ func (c *arm64Ctx) lowerFPDeclarative(op asm.Op, postInc bool, ins asm.Instr) (o
 		if !ok {
 			return true, false, fmt.Errorf("arm64 %s invalid cond: %q", op, ins.Raw)
 		}
-		var pred string
-		if cond == "AL" {
-			pred = "true"
-		} else {
-			pred, err = c.condValue(cond)
-			if err != nil {
+		pred := "true"
+		if cond != "AL" {
+			if pred, err = c.condValue(cond); err != nil {
 				return true, false, err
 			}
 		}
@@ -325,24 +295,15 @@ func (c *arm64Ctx) lowerFPDeclarative(op asm.Op, postInc bool, ins asm.Instr) (o
 		if err != nil {
 			return true, false, err
 		}
+		n, z, cf, v := c.emitARM64FCmpNZCV(em, ty, dst, src)
 		nzcv := ins.Args[3].Imm
-		eq, lt, gt, uno := c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = fcmp oeq %s %s, %s\n", eq, ty, dst, src)
-		fmt.Fprintf(c.b, "  %%%s = fcmp olt %s %s, %s\n", lt, ty, dst, src)
-		fmt.Fprintf(c.b, "  %%%s = fcmp ogt %s %s, %s\n", gt, ty, dst, src)
-		fmt.Fprintf(c.b, "  %%%s = fcmp uno %s %s, %s\n", uno, ty, dst, src)
-		c01, cf := c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = or i1 %%%s, %%%s\n", c01, gt, eq)
-		fmt.Fprintf(c.b, "  %%%s = or i1 %%%s, %%%s\n", cf, c01, uno)
 		selFlag := func(computed string, fb bool) string {
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = select i1 %s, i1 %s, i1 %t\n", t, pred, computed, fb)
-			return "%" + t
+			return em.Select(pred, "i1", computed, fmt.Sprintf("%t", fb))
 		}
-		c.storeFlag(c.flagsNSlot, selFlag("%"+lt, nzcv&8 != 0))
-		c.storeFlag(c.flagsZSlot, selFlag("%"+eq, nzcv&4 != 0))
-		c.storeFlag(c.flagsCSlot, selFlag("%"+cf, nzcv&2 != 0))
-		c.storeFlag(c.flagsVSlot, selFlag("%"+uno, nzcv&1 != 0))
+		c.storeFlag(c.flagsNSlot, selFlag(n, nzcv&8 != 0))
+		c.storeFlag(c.flagsZSlot, selFlag(z, nzcv&4 != 0))
+		c.storeFlag(c.flagsCSlot, selFlag(cf, nzcv&2 != 0))
+		c.storeFlag(c.flagsVSlot, selFlag(v, nzcv&1 != 0))
 		c.flagsDefined = flagAll
 		return true, false, nil
 
@@ -362,18 +323,13 @@ func (c *arm64Ctx) lowerFPDeclarative(op asm.Op, postInc bool, ins asm.Instr) (o
 		if err != nil {
 			return true, false, err
 		}
-		var cv string
-		if cond == "AL" {
-			cv = "true"
-		} else {
-			cv, err = c.condValue(cond)
-			if err != nil {
+		cv := "true"
+		if cond != "AL" {
+			if cv, err = c.condValue(cond); err != nil {
 				return true, false, err
 			}
 		}
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = select i1 %s, %s %s, %s %s\n", t, cv, ty, a, ty, bv)
-		return true, false, c.storeFP(ins.Args[3], "%"+t, spec.Width)
+		return true, false, c.storeFP(ins.Args[3], em.Select(cv, ty, a, bv), spec.Width)
 
 	case "f2i":
 		if len(ins.Args) != 2 || ins.Args[1].Kind != asm.OpReg {
@@ -389,84 +345,83 @@ func (c *arm64Ctx) lowerFPDeclarative(op asm.Op, postInc bool, ins asm.Instr) (o
 		}
 		dstTy := fmt.Sprintf("i%d", spec.Width)
 		out := c.floatToInt(spec.Signed, dstTy, dstTy, srcTy, fmt.Sprintf("f%d", spec.SrcWidth), src)
-		if spec.Width == 32 {
-			z := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = zext i32 %s to i64\n", z, out)
-			out = "%" + z
-		}
-		return true, false, c.storeReg(ins.Args[1].Reg, out)
+		return true, false, c.storeWidth(ins.Args[1].Reg, out, spec.Width)
 
 	case "i2f":
-		if len(ins.Args) != 2 {
+		if len(ins.Args) != 2 || (op == "SCVTFD" && ins.Args[0].Kind != asm.OpReg) {
 			return true, false, fmt.Errorf("arm64 %s expects srcReg, Fdst: %q", op, ins.Raw)
 		}
-		var iv string
-		if spec.SrcWidth == 32 {
-			iv, err = c.eval32(ins.Args[0])
-		} else {
-			iv, err = c.eval64(ins.Args[0], false)
-		}
+		iv, err := c.evalWidth(ins.Args[0], spec.SrcWidth)
 		if err != nil {
 			return true, false, err
 		}
-		srcTy := fmt.Sprintf("i%d", spec.SrcWidth)
 		conv := "uitofp"
 		if spec.Signed {
 			conv = "sitofp"
 		}
-		out := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = %s %s %s to %s\n", out, conv, srcTy, iv, ty)
-		return true, false, c.storeFP(ins.Args[1], "%"+out, spec.Width)
+		return true, false, c.storeFP(ins.Args[1], em.Cast(conv, fmt.Sprintf("i%d", spec.SrcWidth), iv, ty), spec.Width)
 
 	case "fmov":
 		if len(ins.Args) != 2 {
-			return true, false, fmt.Errorf("arm64 FMOVS expects 2 operands: %q", ins.Raw)
+			return true, false, fmt.Errorf("arm64 %s expects 2 operands: %q", op, ins.Raw)
 		}
 		src, dst := ins.Args[0], ins.Args[1]
 		var bits string
-		switch src.Kind {
-		case asm.OpMem:
-			bits, err = c.loadMem(src.Mem, 32, postInc)
-		case asm.OpSym:
-			if fv, ok := arm64ParseDollarFloatFlex(src.Sym); ok {
-				bits = strconv.FormatUint(uint64(math.Float32bits(float32(fv))), 10)
-			} else {
-				p, perr := c.ptrFromSB(src.Sym)
-				if perr != nil {
-					return true, false, perr
+		if spec.Width == 64 {
+			bits, err = c.evalFMOVDBits(src)
+		} else {
+			switch src.Kind {
+			case asm.OpMem:
+				bits, err = c.loadMem(src.Mem, 32, postInc)
+			case asm.OpSym:
+				if fv, ok := arm64ParseDollarFloatFlex(src.Sym); ok {
+					bits = strconv.FormatUint(uint64(math.Float32bits(float32(fv))), 10)
+				} else {
+					p, perr := c.ptrFromSB(src.Sym)
+					if perr != nil {
+						return true, false, perr
+					}
+					bits = em.ZExt("i32", em.Load("i32", p), "i64")
 				}
-				ld, z := c.newTmp(), c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = load i32, ptr %s\n", ld, p)
-				fmt.Fprintf(c.b, "  %%%s = zext i32 %%%s to i64\n", z, ld)
-				bits = "%" + z
+			default:
+				bits, err = c.eval64(src, false)
 			}
-		default:
-			bits, err = c.eval64(src, false)
 		}
 		if err != nil {
 			return true, false, err
 		}
 		switch dst.Kind {
 		case asm.OpReg:
-			tr, z := c.newTmp(), c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i32\n", tr, bits)
-			fmt.Fprintf(c.b, "  %%%s = zext i32 %%%s to i64\n", z, tr)
-			return true, false, c.storeReg(dst.Reg, "%"+z)
+			if spec.Width == 32 {
+				bits = em.ZExt("i32", em.Trunc("i64", bits, "i32"), "i64")
+			}
+			return true, false, c.storeReg(dst.Reg, bits)
 		case asm.OpMem:
-			return true, false, c.storeMem(dst.Mem, 32, postInc, bits)
+			if spec.Width == 64 && src.Kind != asm.OpReg {
+				return true, false, fmt.Errorf("arm64 FMOVD memory dst requires register src: %q", ins.Raw)
+			}
+			return true, false, c.storeMem(dst.Mem, int(spec.Width), postInc, bits)
 		case asm.OpSym:
+			if spec.Width == 64 && src.Kind != asm.OpReg {
+				return true, false, fmt.Errorf("arm64 FMOVD symbol dst requires register src: %q", ins.Raw)
+			}
 			p, perr := c.ptrFromSB(dst.Sym)
 			if perr != nil {
 				return true, false, perr
 			}
-			tr := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i32\n", tr, bits)
-			fmt.Fprintf(c.b, "  store i32 %%%s, ptr %s\n", tr, p)
+			if spec.Width == 32 {
+				em.Store("i32", em.Trunc("i64", bits, "i32"), p)
+			} else {
+				em.Store("i64", bits, p)
+			}
 			return true, false, nil
 		case asm.OpFP:
-			return true, false, c.storeFPNarrow(dst.FPOffset, 32, bits)
+			if spec.Width == 32 {
+				return true, false, c.storeFPNarrow(dst.FPOffset, 32, bits)
+			}
+			return true, false, c.storeFPResult64(dst.FPOffset, bits)
 		default:
-			return true, false, fmt.Errorf("arm64 FMOVS unsupported dst: %q", ins.Raw)
+			return true, false, fmt.Errorf("arm64 %s unsupported dst: %q", op, ins.Raw)
 		}
 
 	case "fldp", "fstp":
@@ -486,20 +441,17 @@ func (c *arm64Ctx) lowerFPDeclarative(op asm.Op, postInc bool, ins asm.Instr) (o
 		if err != nil {
 			return true, false, err
 		}
+		iTy := fmt.Sprintf("i%d", spec.Width)
 		for i, r := range pair.RegList {
 			if _, ok := arm64ParseFReg(r); !ok {
 				return true, false, fmt.Errorf("arm64 %s invalid FP register %q", op, r)
 			}
 			p := ptr
 			if i != 0 {
-				g := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = getelementptr i8, ptr %s, i64 %d\n", g, ptr, spec.Width/8)
-				p = "%" + g
+				p = em.GEP("i8", ptr, "i64", fmt.Sprintf("%d", spec.Width/8))
 			}
 			if load {
-				ld := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = load i%d, ptr %s, align 1\n", ld, spec.Width, p)
-				if err := c.storeWidth(r, "%"+ld, spec.Width); err != nil {
+				if err := c.storeWidth(r, em.LoadAlign(iTy, p, 1), spec.Width); err != nil {
 					return true, false, err
 				}
 			} else {
@@ -507,7 +459,7 @@ func (c *arm64Ctx) lowerFPDeclarative(op asm.Op, postInc bool, ins asm.Instr) (o
 				if err != nil {
 					return true, false, err
 				}
-				fmt.Fprintf(c.b, "  store i%d %s, ptr %s, align 1\n", spec.Width, v, p)
+				fmt.Fprintf(c.b, "  store %s %s, ptr %s, align 1\n", iTy, v, p)
 			}
 		}
 		if update {
@@ -535,9 +487,7 @@ func (c *arm64Ctx) arm64PairPtr(op asm.Operand, preInc, postInc bool) (ptr strin
 			return "", "", 0, false, err
 		}
 	}
-	pt := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = inttoptr i64 %s to ptr\n", pt, addr)
-	return "%" + pt, base, inc, postInc, nil
+	return asm.NewIREmitter(c.b, c.newTmp).IntToPtr("i64", addr), base, inc, postInc, nil
 }
 
 // ARM float-to-integer conversions saturate on overflow and return zero for NaN.
@@ -546,7 +496,5 @@ func (c *arm64Ctx) floatToInt(signed bool, dstTy, dstSuffix, srcTy, srcSuffix, s
 	if signed {
 		op = "fptosi"
 	}
-	t := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = call %s @llvm.%s.sat.%s.%s(%s %s)\n", t, dstTy, op, dstSuffix, srcSuffix, srcTy, src)
-	return "%" + t
+	return asm.NewIREmitter(c.b, c.newTmp).Call(dstTy, fmt.Sprintf("@llvm.%s.sat.%s.%s", op, dstSuffix, srcSuffix), fmt.Sprintf("%s %s", srcTy, src))
 }

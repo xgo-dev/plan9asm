@@ -37,7 +37,7 @@ type wasmControlFrame struct {
 	entryResults, exitResults resultPaths
 }
 
-// translateFuncWASM lowers WebAssembly Plan 9 stack instructions into ordinary
+// TranslateFunc lowers WebAssembly Plan 9 stack instructions into ordinary
 // LLVM SSA. The direct ABI maps FP operands through FuncSig.Frame. The Go ABI
 // instead recreates the official compiler's linear-memory stack, register
 // globals, resumable calls, and unwind return protocol.
@@ -88,6 +88,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		tmp++
 		return fmt.Sprintf("wasm%d", tmp)
 	}
+	em := asm.NewIREmitter(b, newTmp)
 	push := func(v wasmValue) { stack = append(stack, v) }
 	pop := func(op string) (wasmValue, error) {
 		if len(stack) == 0 {
@@ -97,6 +98,21 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		stack = stack[:len(stack)-1]
 		return v, nil
 	}
+	intBits := func(t asm.LLVMType) int {
+		switch t {
+		case asm.I1:
+			return 1
+		case asm.I8:
+			return 8
+		case asm.I16:
+			return 16
+		case asm.I32:
+			return 32
+		case asm.I64:
+			return 64
+		}
+		return 0
+	}
 	cast := func(v wasmValue, to asm.LLVMType, signed bool) (wasmValue, error) {
 		if v.stackAddr {
 			return wasmValue{}, fmt.Errorf("cannot cast stack-address marker to %s", to)
@@ -104,38 +120,34 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		if v.typ == to {
 			return v, nil
 		}
-		name := newTmp()
+		var out string
+		fb, tb := intBits(v.typ), intBits(to)
 		switch {
 		case isWasmV128(v.typ) && isWasmV128(to):
-			fmt.Fprintf(b, "  %%%s = bitcast %s %s to %s\n", name, v.typ, v.val, to)
+			out = em.Bitcast(string(v.typ), v.val, string(to))
 		case v.typ == asm.Ptr && (to == asm.I32 || to == asm.I64):
-			fmt.Fprintf(b, "  %%%s = ptrtoint ptr %s to %s\n", name, v.val, to)
+			out = em.PtrToInt(v.val, string(to))
 		case (v.typ == asm.I32 || v.typ == asm.I64) && to == asm.Ptr:
-			fmt.Fprintf(b, "  %%%s = inttoptr %s %s to ptr\n", name, v.typ, v.val)
-		case (v.typ == asm.I1 || v.typ == asm.I8 || v.typ == asm.I16 || v.typ == asm.I32) && to == asm.I64:
+			out = em.IntToPtr(string(v.typ), v.val)
+		case fb > 0 && tb > 0 && fb < tb && (tb == 32 || tb == 64):
 			op := "zext"
 			if signed {
 				op = "sext"
 			}
-			fmt.Fprintf(b, "  %%%s = %s %s %s to i64\n", name, op, v.typ, v.val)
-		case (v.typ == asm.I1 || v.typ == asm.I8 || v.typ == asm.I16) && to == asm.I32:
-			op := "zext"
-			if signed {
-				op = "sext"
-			}
-			fmt.Fprintf(b, "  %%%s = %s %s %s to i32\n", name, op, v.typ, v.val)
-		case v.typ == asm.I64 && (to == asm.I32 || to == asm.I16 || to == asm.I8 || to == asm.I1):
-			fmt.Fprintf(b, "  %%%s = trunc i64 %s to %s\n", name, v.val, to)
-		case v.typ == asm.I32 && (to == asm.I16 || to == asm.I8 || to == asm.I1):
-			fmt.Fprintf(b, "  %%%s = trunc i32 %s to %s\n", name, v.val, to)
-		case v.typ == asm.I16 && (to == asm.I8 || to == asm.I1):
-			fmt.Fprintf(b, "  %%%s = trunc i16 %s to %s\n", name, v.val, to)
-		case v.typ == asm.I8 && to == asm.I1:
-			fmt.Fprintf(b, "  %%%s = trunc i8 %s to i1\n", name, v.val)
+			out = em.Cast(op, string(v.typ), v.val, string(to))
+		case fb > 0 && tb > 0 && fb > tb:
+			out = em.Trunc(string(v.typ), v.val, string(to))
 		default:
 			return wasmValue{}, fmt.Errorf("unsupported wasm cast %s to %s", v.typ, to)
 		}
-		return wasmValue{typ: to, val: "%" + name}, nil
+		return wasmValue{typ: to, val: out}, nil
+	}
+	popCast := func(op string, to asm.LLVMType) (wasmValue, error) {
+		v, err := pop(op)
+		if err != nil {
+			return wasmValue{}, err
+		}
+		return cast(v, to, false)
 	}
 	wasmRType := asm.I64
 	argRegTypes := make(map[asm.Reg]asm.LLVMType, len(sig.ArgRegs))
@@ -143,10 +155,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		if i < len(sig.Args) {
 			argRegTypes[reg] = sig.Args[i]
 		}
-		if i >= len(sig.Args) || !strings.HasPrefix(strings.ToUpper(string(reg)), "R") {
-			continue
-		}
-		if sig.Args[i] == asm.I32 || sig.Args[i] == asm.I64 {
+		if i < len(sig.Args) && strings.HasPrefix(strings.ToUpper(string(reg)), "R") && (sig.Args[i] == asm.I32 || sig.Args[i] == asm.I64) {
 			wasmRType = sig.Args[i]
 			break
 		}
@@ -156,16 +165,13 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		switch {
 		case argRegTypes[reg] != "":
 			return argRegTypes[reg], nil
-		case useGoStack && name == "SP":
+		case useGoStack && (name == "SP" || name == "PAUSE"):
 			return asm.I32, nil
 		case useGoStack && (name == "CTXT" || name == "G" || strings.HasPrefix(name, "RET")):
 			return asm.I64, nil
-		case useGoStack && name == "PAUSE":
-			return asm.I32, nil
 		case name == "CTXT" && sig.WASMContext != "":
 			return sig.WASMContext, nil
-		case strings.HasPrefix(name, "R"), name == "CTXT", name == "G",
-			strings.HasPrefix(name, "RET"), name == "PAUSE":
+		case strings.HasPrefix(name, "R"), name == "CTXT", name == "G", strings.HasPrefix(name, "RET"), name == "PAUSE":
 			return wasmRType, nil
 		case name == "PC_B":
 			return asm.I32, nil
@@ -175,11 +181,11 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 				return "", fmt.Errorf("invalid wasm register %s", reg)
 			}
 			if n < 16 {
-				return asm.LLVMType("float"), nil
+				return "float", nil
 			}
-			return asm.LLVMType("double"), nil
+			return "double", nil
 		case strings.HasPrefix(name, "V"):
-			return asm.LLVMType("<4 x i32>"), nil
+			return "<4 x i32>", nil
 		default:
 			return "", fmt.Errorf("unsupported wasm register %s", reg)
 		}
@@ -197,12 +203,11 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 	for _, ins := range fn.Instrs {
 		for _, arg := range ins.Args {
 			var reg asm.Reg
-			switch arg.Kind {
-			case asm.OpReg:
+			if arg.Kind == asm.OpReg {
 				reg = arg.Reg
-			case asm.OpMem:
+			} else if arg.Kind == asm.OpMem {
 				reg = arg.Mem.Base
-			default:
+			} else {
 				continue
 			}
 			if reg == "" || reg == asm.SP || useGoStack && wasmGoGlobalRegister(reg) {
@@ -218,14 +223,11 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			slot := "wasm_reg_" + strings.ReplaceAll(string(reg), ".", "_")
 			regSlots[reg] = slot
 			fmt.Fprintf(b, "  %%%s = alloca %s\n", slot, typ)
-			fmt.Fprintf(b, "  store %s %s, ptr %%%s\n", typ, asm.LLVMZeroValue(typ), slot)
+			em.Store(string(typ), asm.LLVMZeroValue(typ), "%"+slot)
 		}
 	}
 	for i, reg := range sig.ArgRegs {
-		if goABI {
-			break
-		}
-		if i >= len(sig.Args) || reg == asm.SP {
+		if goABI || i >= len(sig.Args) || reg == asm.SP {
 			continue
 		}
 		slot, ok := regSlots[reg]
@@ -240,27 +242,27 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		if err != nil {
 			return fmt.Errorf("initialize %s from argument %d: %w", reg, i, err)
 		}
-		fmt.Fprintf(b, "  store %s %s, ptr %%%s\n", typ, v.val, slot)
+		em.Store(string(typ), v.val, "%"+slot)
 		regInitialized[reg] = true
 	}
 	if goABI {
-		if slot, ok := regSlots[asm.Reg("PC_B")]; ok {
-			fmt.Fprintf(b, "  store i32 %%pc_b, ptr %%%s\n", slot)
-			regInitialized[asm.Reg("PC_B")] = true
+		if slot, ok := regSlots["PC_B"]; ok {
+			em.Store("i32", "%pc_b", "%"+slot)
+			regInitialized["PC_B"] = true
 		}
 	}
 	if !useGoStack && sig.WASMContext != "" {
-		if slot, ok := regSlots[asm.Reg("CTXT")]; ok {
-			fmt.Fprintf(b, "  store %s %%wasm_context, ptr %%%s\n", sig.WASMContext, slot)
-			regInitialized[asm.Reg("CTXT")] = true
+		if slot, ok := regSlots["CTXT"]; ok {
+			em.Store(string(sig.WASMContext), "%wasm_context", "%"+slot)
+			regInitialized["CTXT"] = true
 		}
 	}
 	loadRegister := func(reg asm.Reg) (wasmValue, error) {
+		typ, err := registerType(reg)
+		if err != nil {
+			return wasmValue{}, err
+		}
 		if useGoStack && wasmGoGlobalRegister(reg) {
-			typ, err := registerType(reg)
-			if err != nil {
-				return wasmValue{}, err
-			}
 			name := newTmp()
 			fmt.Fprintf(b, "  %%%s = load %s, ptr addrspace(1) %s\n", name, typ, asm.LLVMGlobal(GoGlobalName(reg)))
 			return wasmValue{typ: typ, val: "%" + name}, nil
@@ -269,27 +271,20 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		if !ok {
 			return wasmValue{}, fmt.Errorf("register %s is not available", reg)
 		}
-		if reg == asm.Reg("CTXT") && !regInitialized[reg] {
+		if reg == "CTXT" && !regInitialized[reg] {
 			return wasmValue{}, fmt.Errorf("CTXT requires an explicit closure-environment ABI input")
 		}
+		return wasmValue{typ: typ, val: em.Load(string(typ), "%"+slot)}, nil
+	}
+	storeRegister := func(reg asm.Reg, value wasmValue) (wasmValue, error) {
 		typ, err := registerType(reg)
 		if err != nil {
 			return wasmValue{}, err
 		}
-		name := newTmp()
-		fmt.Fprintf(b, "  %%%s = load %s, ptr %%%s\n", name, typ, slot)
-		return wasmValue{typ: typ, val: "%" + name}, nil
-	}
-	storeRegister := func(reg asm.Reg, value wasmValue) (wasmValue, error) {
+		if value, err = cast(value, typ, false); err != nil {
+			return wasmValue{}, err
+		}
 		if useGoStack && wasmGoGlobalRegister(reg) {
-			typ, err := registerType(reg)
-			if err != nil {
-				return wasmValue{}, err
-			}
-			value, err = cast(value, typ, false)
-			if err != nil {
-				return wasmValue{}, err
-			}
 			fmt.Fprintf(b, "  store %s %s, ptr addrspace(1) %s\n", typ, value.val, asm.LLVMGlobal(GoGlobalName(reg)))
 			return value, nil
 		}
@@ -297,33 +292,18 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		if !ok {
 			return wasmValue{}, fmt.Errorf("register %s is not available", reg)
 		}
-		typ, err := registerType(reg)
-		if err != nil {
-			return wasmValue{}, err
-		}
-		value, err = cast(value, typ, false)
-		if err != nil {
-			return wasmValue{}, err
-		}
-		fmt.Fprintf(b, "  store %s %s, ptr %%%s\n", typ, value.val, slot)
+		em.Store(string(typ), value.val, "%"+slot)
 		regInitialized[reg] = true
 		return value, nil
 	}
 	addressPtr := func(v wasmValue, offset int64) (wasmValue, error) {
-		var err error
-		v, err = cast(v, asm.Ptr, false)
-		if err != nil {
-			return wasmValue{}, err
+		v, err := cast(v, asm.Ptr, false)
+		if err != nil || offset == 0 {
+			return v, err
 		}
-		if offset == 0 {
-			return v, nil
-		}
-		name := newTmp()
-		fmt.Fprintf(b, "  %%%s = getelementptr i8, ptr %s, i32 %d\n", name, v.val, offset)
-		return wasmValue{typ: asm.Ptr, val: "%" + name}, nil
+		return wasmValue{typ: asm.Ptr, val: em.GEP("i8", v.val, "i32", strconv.FormatInt(offset, 10))}, nil
 	}
 	// A Wasm memarg adds its unsigned offset without wrapping at 32 bits.
-	// Keep frame-address arithmetic separate; Go frame offsets may be signed.
 	memargPtr := func(base wasmValue, offset int64) (wasmValue, error) {
 		if offset < 0 || offset > 0xffffffff {
 			return wasmValue{}, fmt.Errorf("invalid wasm32 memory offset %d", offset)
@@ -333,9 +313,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			if err != nil {
 				return wasmValue{}, err
 			}
-			wrap := newTmp()
-			fmt.Fprintf(b, "  %%%s = icmp ugt i32 %s, %d\n", wrap, integer.val, 0xffffffff-offset)
-			emitTrapIf(b, newTmp, wrap)
+			emitTrapIf(b, newTmp, em.ICmp("ugt", "i32", integer.val, strconv.FormatInt(0xffffffff-offset, 10)))
 		}
 		return addressPtr(base, offset)
 	}
@@ -345,6 +323,14 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			return wasmValue{}, err
 		}
 		return addressPtr(sp, fn.FrameSize+8+offset)
+	}
+	loadVol := func(ty asm.LLVMType, ptr string) wasmValue {
+		t := newTmp()
+		fmt.Fprintf(b, "  %%%s = load volatile %s, ptr %s, align 1\n", t, ty, ptr)
+		return wasmValue{typ: ty, val: "%" + t}
+	}
+	storeVol := func(ty asm.LLVMType, val, ptr string) {
+		fmt.Fprintf(b, "  store volatile %s %s, ptr %s, align 1\n", ty, val, ptr)
 	}
 	frameParam := func(arg asm.Operand, width asm.LLVMType) (wasmValue, error) {
 		for _, slot := range sig.Frame.Params {
@@ -356,18 +342,14 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 				if err != nil {
 					return wasmValue{}, err
 				}
-				name := newTmp()
-				fmt.Fprintf(b, "  %%%s = load volatile %s, ptr %s, align 1\n", name, width, address.val)
-				return wasmValue{typ: width, val: "%" + name}, nil
+				return loadVol(width, address.val), nil
 			}
 			if slot.Index < 0 || slot.Index >= len(sig.Args) {
 				return wasmValue{}, fmt.Errorf("FP parameter %s has invalid argument index %d", arg, slot.Index)
 			}
 			value := fmt.Sprintf("%%arg%d", slot.Index)
 			if slot.Field >= 0 {
-				name := newTmp()
-				fmt.Fprintf(b, "  %%%s = extractvalue %s %s, %d\n", name, sig.Args[slot.Index], value, slot.Field)
-				value = "%" + name
+				value = em.ExtractValue(string(sig.Args[slot.Index]), value, slot.Field)
 			}
 			return wasmValue{typ: slot.Type, val: value}, nil
 		}
@@ -389,28 +371,25 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 				if err != nil {
 					return err
 				}
-				fmt.Fprintf(b, "  store volatile %s %s, ptr %s, align 1\n", value.typ, value.val, address.val)
+				storeVol(value.typ, value.val, address.val)
 				return nil
 			}
 			if value.typ != slot.Type {
 				fromType := value.typ
 				var err error
-				value, err = cast(value, slot.Type, false)
-				if err != nil {
+				if value, err = cast(value, slot.Type, false); err != nil {
 					return fmt.Errorf("FP result %s has type %s, want %s: %w", arg, fromType, slot.Type, err)
 				}
 			}
 			if len(sig.Frame.Results) > 1 {
 				return errors.New("multiple FP result slots are unsupported by the direct WebAssembly ABI")
 			}
-			fmt.Fprintf(b, "  store %s %s, ptr %%wasm_fp_result\n", value.typ, value.val)
+			em.Store(string(value.typ), value.val, "%wasm_fp_result")
 			resultState = resultStored
 			return nil
 		}
 		return fmt.Errorf("unknown FP result %s", arg)
 	}
-	// Go wasm store instructions consume an explicit address below the value.
-	// MOV pseudo-instructions synthesize their frame address separately.
 	storeStackResult := func(op string, arg asm.Operand, v wasmValue) error {
 		if useGoStack {
 			base, err := pop(op)
@@ -438,7 +417,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		case asm.OpReg:
 			v, err = loadRegister(arg.Reg)
 		case asm.OpImm:
-			v = wasmValue{typ: width, val: fmt.Sprintf("%d", arg.Imm)}
+			v = wasmValue{typ: width, val: strconv.FormatInt(arg.Imm, 10)}
 		case asm.OpSym:
 			isAddress := strings.HasPrefix(strings.TrimSpace(arg.Sym), "$")
 			if isAddress {
@@ -453,8 +432,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 					if loadErr != nil {
 						return wasmValue{}, loadErr
 					}
-					v, err = addressPtr(base, mem.Off)
-					if err != nil {
+					if v, err = addressPtr(base, mem.Off); err != nil {
 						return wasmValue{}, err
 					}
 					break
@@ -470,7 +448,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			base = strings.TrimPrefix(base, "$")
 			resolved := resolve(base)
 			if name := asm.SBDataSymbol(base); name != base {
-				if _, fn := sigs[resolved]; !fn {
+				if _, foundFn := sigs[resolved]; !foundFn {
 					resolved = resolve(name)
 				}
 			}
@@ -479,22 +457,17 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 				if offset != 0 {
 					return wasmValue{}, fmt.Errorf("unsupported Go function PC addend %d", offset)
 				}
-				fnPC := newTmp()
 				v.val = asm.LLVMGlobal(asm.FuncSigSymbol(resolved, fsig))
-				fmt.Fprintf(b, "  %%%s = shl i64 ptrtoint (ptr %s to i64), 16\n", fnPC, v.val)
-				v = wasmValue{typ: asm.I64, val: "%" + fnPC}
+				v = wasmValue{typ: asm.I64, val: em.Bin("shl", "i64", fmt.Sprintf("ptrtoint (ptr %s to i64)", v.val), "16")}
 				break
 			}
 			if offset != 0 {
-				v, err = addressPtr(v, offset)
-				if err != nil {
+				if v, err = addressPtr(v, offset); err != nil {
 					return wasmValue{}, err
 				}
 			}
 			if !isAddress {
-				name := newTmp()
-				fmt.Fprintf(b, "  %%%s = load volatile %s, ptr %s, align 1\n", name, width, v.val)
-				v = wasmValue{typ: width, val: "%" + name}
+				v = loadVol(width, v.val)
 			}
 		case asm.OpMem:
 			if arg.Mem.Base == asm.SP && !useGoStack {
@@ -508,9 +481,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			if addressErr != nil {
 				return wasmValue{}, addressErr
 			}
-			name := newTmp()
-			fmt.Fprintf(b, "  %%%s = load volatile %s, ptr %s, align 1\n", name, width, address.val)
-			v = wasmValue{typ: width, val: "%" + name}
+			v = loadVol(width, address.val)
 		default:
 			return wasmValue{}, fmt.Errorf("unsupported wasm source operand %s", arg)
 		}
@@ -541,42 +512,61 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(b, "  store volatile %s %s, ptr %s, align 1\n", value.typ, value.val, address.val)
+			storeVol(value.typ, value.val, address.val)
 			return nil
 		case asm.OpSym:
 			base, offset, ok := asm.ParseSBRef(arg.Sym)
 			if !ok {
 				return fmt.Errorf("unsupported wasm symbol destination %s", arg)
 			}
-			base = strings.TrimPrefix(base, "$")
-			address := wasmValue{typ: asm.Ptr, val: asm.LLVMGlobal(resolve(asm.SBDataSymbol(base)))}
+			address := wasmValue{typ: asm.Ptr, val: asm.LLVMGlobal(resolve(asm.SBDataSymbol(strings.TrimPrefix(base, "$"))))}
 			if offset != 0 {
 				var err error
-				address, err = addressPtr(address, offset)
-				if err != nil {
+				if address, err = addressPtr(address, offset); err != nil {
 					return err
 				}
 			}
-			fmt.Fprintf(b, "  store volatile %s %s, ptr %s, align 1\n", value.typ, value.val, address.val)
+			storeVol(value.typ, value.val, address.val)
 			return nil
 		default:
 			return fmt.Errorf("unsupported wasm destination operand %s", arg)
 		}
 	}
+	adjustGoSP := func(delta int64) error {
+		sp, err := loadRegister(asm.SP)
+		if err != nil {
+			return err
+		}
+		op, mag := "add", delta
+		if delta < 0 {
+			op, mag = "sub", -delta
+		}
+		_, err = storeRegister(asm.SP, wasmValue{typ: asm.I32, val: em.Bin(op, "i32", sp.val, strconv.FormatInt(mag, 10))})
+		return err
+	}
+	popGoIndirectTarget := func(op string) (string, error) {
+		target, err := popCast(op, asm.I64)
+		if err != nil {
+			return "", err
+		}
+		target32, err := cast(wasmValue{typ: asm.I64, val: em.Bin("lshr", "i64", target.val, "16")}, asm.I32, false)
+		if err != nil {
+			return "", err
+		}
+		targetPtr, err := cast(target32, asm.Ptr, false)
+		return targetPtr.val, err
+	}
+	emitGoFrameReturn := func(retVal int) error {
+		if err := adjustGoSP(fn.FrameSize + 8); err != nil {
+			return err
+		}
+		fmt.Fprintf(b, "  ret i32 %d\n", retVal)
+		blockTerminated = true
+		return nil
+	}
 	emitReturn := func() error {
 		if goABI {
-			sp, err := loadRegister(asm.SP)
-			if err != nil {
-				return err
-			}
-			name := newTmp()
-			fmt.Fprintf(b, "  %%%s = add i32 %s, %d\n", name, sp.val, fn.FrameSize+8)
-			if _, err := storeRegister(asm.SP, wasmValue{typ: asm.I32, val: "%" + name}); err != nil {
-				return err
-			}
-			b.WriteString("  ret i32 0\n")
-			blockTerminated = true
-			return nil
+			return emitGoFrameReturn(0)
 		}
 		if len(sig.Frame.Results) > 1 {
 			return errors.New("multiple FP result slots are unsupported by the direct WebAssembly ABI")
@@ -595,16 +585,13 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			if typ != sig.Ret && !(isWasmV128(typ) && isWasmV128(sig.Ret)) {
 				return fmt.Errorf("return type %s does not match stored result %s", sig.Ret, typ)
 			}
-			ret := newTmp()
-			fmt.Fprintf(b, "  %%%s = load %s, ptr %%wasm_fp_result\n", ret, typ)
-			value = wasmValue{typ: typ, val: "%" + ret}
+			value = wasmValue{typ: typ, val: em.Load(string(typ), "%wasm_fp_result")}
 		} else if len(stack) > 0 {
 			value = stack[len(stack)-1]
 		}
 		if isWasmV128(value.typ) && isWasmV128(sig.Ret) {
 			var err error
-			value, err = cast(value, sig.Ret, false)
-			if err != nil {
+			if value, err = cast(value, sig.Ret, false); err != nil {
 				return err
 			}
 		}
@@ -621,11 +608,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			blockTerminated = true
 			return nil
 		}
-		v, err := pop("Return")
-		if err != nil {
-			return err
-		}
-		v, err = cast(v, physicalRet, false)
+		v, err := popCast("Return", physicalRet)
 		if err != nil {
 			return err
 		}
@@ -633,46 +616,14 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		blockTerminated = true
 		return nil
 	}
-	emitUnwindReturn := func() error {
-		if !goABI {
-			return fmt.Errorf("RETUNWIND requires the Go WebAssembly ABI")
-		}
-		sp, err := loadRegister(asm.SP)
-		if err != nil {
-			return err
-		}
-		name := newTmp()
-		fmt.Fprintf(b, "  %%%s = add i32 %s, %d\n", name, sp.val, fn.FrameSize+8)
-		if _, err := storeRegister(asm.SP, wasmValue{typ: asm.I32, val: "%" + name}); err != nil {
-			return err
-		}
-		b.WriteString("  ret i32 1\n")
-		blockTerminated = true
-		return nil
-	}
 	emitTailCall := func(arg asm.Operand) error {
 		if goABI && arg.Kind == asm.OpInvalid {
-			target, err := pop("JMP")
-			if err != nil {
-				return err
-			}
-			target, err = cast(target, asm.I64, false)
-			if err != nil {
-				return err
-			}
-			pcFunc := newTmp()
-			fmt.Fprintf(b, "  %%%s = lshr i64 %s, 16\n", pcFunc, target.val)
-			target32, err := cast(wasmValue{typ: asm.I64, val: "%" + pcFunc}, asm.I32, false)
-			if err != nil {
-				return err
-			}
-			targetPtr, err := cast(target32, asm.Ptr, false)
+			targetPtr, err := popGoIndirectTarget("JMP")
 			if err != nil {
 				return err
 			}
 			name := newTmp()
-			fmt.Fprintf(b, "  %%%s = tail call i32 %s(i32 0)\n", name, targetPtr.val)
-			fmt.Fprintf(b, "  ret i32 %%%s\n", name)
+			fmt.Fprintf(b, "  %%%s = tail call i32 %s(i32 0)\n  ret i32 %%%s\n", name, targetPtr, name)
 			blockTerminated = true
 			return nil
 		}
@@ -689,8 +640,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 				return fmt.Errorf("Go ABI tail target %q uses a native WebAssembly signature", callee)
 			}
 			name := newTmp()
-			fmt.Fprintf(b, "  %%%s = tail call i32 %s(i32 0)\n", name, asm.LLVMGlobal(asm.FuncSigSymbol(callee, calleeSig)))
-			fmt.Fprintf(b, "  ret i32 %%%s\n", name)
+			fmt.Fprintf(b, "  %%%s = tail call i32 %s(i32 0)\n  ret i32 %%%s\n", name, asm.LLVMGlobal(asm.FuncSigSymbol(callee, calleeSig)), name)
 			blockTerminated = true
 			return nil
 		}
@@ -707,12 +657,11 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		}
 		var args strings.Builder
 		if calleeSig.WASMContext != "" {
-			context, err := loadRegister(asm.Reg("CTXT"))
+			context, err := loadRegister("CTXT")
 			if err != nil {
 				return fmt.Errorf("tail target %q context: %w", callee, err)
 			}
-			context, err = cast(context, calleeSig.WASMContext, false)
-			if err != nil {
+			if context, err = cast(context, calleeSig.WASMContext, false); err != nil {
 				return fmt.Errorf("tail target %q context: %w", callee, err)
 			}
 			fmt.Fprintf(&args, "%s %s", context.typ, context.val)
@@ -723,12 +672,12 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			}
 			fmt.Fprintf(&args, "%s %%arg%d", typ, i)
 		}
+		sym := asm.LLVMGlobal(asm.FuncSigSymbol(callee, calleeSig))
 		if calleeSig.Ret == asm.Void {
-			fmt.Fprintf(b, "  tail call void %s(%s)\n  ret void\n", asm.LLVMGlobal(asm.FuncSigSymbol(callee, calleeSig)), args.String())
+			fmt.Fprintf(b, "  tail call void %s(%s)\n  ret void\n", sym, args.String())
 		} else {
 			name := newTmp()
-			fmt.Fprintf(b, "  %%%s = tail call %s %s(%s)\n", name, calleeSig.Ret, asm.LLVMGlobal(asm.FuncSigSymbol(callee, calleeSig)), args.String())
-			fmt.Fprintf(b, "  ret %s %%%s\n", calleeSig.Ret, name)
+			fmt.Fprintf(b, "  %%%s = tail call %s %s(%s)\n  ret %s %%%s\n", name, calleeSig.Ret, sym, args.String(), calleeSig.Ret, name)
 		}
 		blockTerminated = true
 		return nil
@@ -745,33 +694,29 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		if !ok {
 			return fmt.Errorf("missing signature for local call target %q", callee)
 		}
-		argTypes := calleeSig.Args
-		retType := calleeSig.Ret
+		argTypes, retType := calleeSig.Args, calleeSig.Ret
 		if useGoStack && !calleeSig.WASMNative {
-			argTypes = []asm.LLVMType{asm.I32}
-			retType = asm.I32
+			argTypes, retType = []asm.LLVMType{asm.I32}, asm.I32
 		}
 		if len(stack) < len(argTypes) {
 			return fmt.Errorf("local call %q needs %d stack arguments, have %d", callee, len(argTypes), len(stack))
 		}
 		args := make([]wasmValue, len(argTypes))
 		for i := len(args) - 1; i >= 0; i-- {
-			v, _ := pop("Call") // len(stack) was checked above.
+			v, _ := pop("Call")
 			var err error
-			v, err = cast(v, argTypes[i], false)
-			if err != nil {
+			if v, err = cast(v, argTypes[i], false); err != nil {
 				return fmt.Errorf("local call %q argument %d: %w", callee, i, err)
 			}
 			args[i] = v
 		}
 		var argText strings.Builder
 		if !useGoStack && calleeSig.WASMContext != "" {
-			context, err := loadRegister(asm.Reg("CTXT"))
+			context, err := loadRegister("CTXT")
 			if err != nil {
 				return fmt.Errorf("local call %q context: %w", callee, err)
 			}
-			context, err = cast(context, calleeSig.WASMContext, false)
-			if err != nil {
+			if context, err = cast(context, calleeSig.WASMContext, false); err != nil {
 				return fmt.Errorf("local call %q context: %w", callee, err)
 			}
 			fmt.Fprintf(&argText, "%s %s", context.typ, context.val)
@@ -782,13 +727,12 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			}
 			fmt.Fprintf(&argText, "%s %s", v.typ, v.val)
 		}
+		sym := asm.LLVMGlobal(asm.FuncSigSymbol(callee, calleeSig))
 		if retType == asm.Void {
-			fmt.Fprintf(b, "  call void %s(%s)\n", asm.LLVMGlobal(asm.FuncSigSymbol(callee, calleeSig)), argText.String())
+			em.CallVoid(sym, argText.String())
 			return nil
 		}
-		name := newTmp()
-		fmt.Fprintf(b, "  %%%s = call %s %s(%s)\n", name, retType, asm.LLVMGlobal(asm.FuncSigSymbol(callee, calleeSig)), argText.String())
-		push(wasmValue{typ: retType, val: "%" + name})
+		push(wasmValue{typ: retType, val: em.Call(string(retType), sym, argText.String())})
 		return nil
 	}
 	isSigpanic := func(arg asm.Operand) bool {
@@ -805,36 +749,18 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		if canResume && resumeLabel == "" {
 			return errors.New("resumable Go ABI CALL is missing its resume label")
 		}
-		callee := ""
-		calleeSig := asm.FuncSig{}
-		callTarget := ""
+		var callTarget string
 		if arg.Kind == asm.OpInvalid {
-			target, err := pop("CALL")
-			if err != nil {
+			var err error
+			if callTarget, err = popGoIndirectTarget("CALL"); err != nil {
 				return err
 			}
-			target, err = cast(target, asm.I64, false)
-			if err != nil {
-				return err
-			}
-			pcFunc := newTmp()
-			fmt.Fprintf(b, "  %%%s = lshr i64 %s, 16\n", pcFunc, target.val)
-			target32, err := cast(wasmValue{typ: asm.I64, val: "%" + pcFunc}, asm.I32, false)
-			if err != nil {
-				return err
-			}
-			targetPtr, err := cast(target32, asm.Ptr, false)
-			if err != nil {
-				return err
-			}
-			callTarget = targetPtr.val
 		} else {
 			if arg.Kind != asm.OpSym || !strings.HasSuffix(arg.Sym, "(SB)") {
 				return fmt.Errorf("Go ABI CALL expects a direct (SB) symbol or an operand-stack target")
 			}
-			callee = resolve(strings.TrimSuffix(arg.Sym, "(SB)"))
-			var ok bool
-			calleeSig, ok = sigs[callee]
+			callee := resolve(strings.TrimSuffix(arg.Sym, "(SB)"))
+			calleeSig, ok := sigs[callee]
 			if !ok {
 				return fmt.Errorf("missing signature for Go ABI call target %q", callee)
 			}
@@ -846,69 +772,46 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		if len(stack) != 0 {
 			return fmt.Errorf("Go ABI CALL requires an otherwise empty WebAssembly operand stack")
 		}
-
 		sp, err := loadRegister(asm.SP)
 		if err != nil {
 			return err
 		}
-		callerSP := newTmp()
-		fmt.Fprintf(b, "  %%%s = sub i32 %s, 8\n", callerSP, sp.val)
-		if _, err := storeRegister(asm.SP, wasmValue{typ: asm.I32, val: "%" + callerSP}); err != nil {
+		callerSP := em.Bin("sub", "i32", sp.val, "8")
+		if _, err := storeRegister(asm.SP, wasmValue{typ: asm.I32, val: callerSP}); err != nil {
 			return err
 		}
-		callerAddr, err := cast(wasmValue{typ: asm.I32, val: "%" + callerSP}, asm.Ptr, false)
+		callerAddr, err := cast(wasmValue{typ: asm.I32, val: callerSP}, asm.Ptr, false)
 		if err != nil {
 			return err
 		}
-		pcFunc := newTmp()
-		fmt.Fprintf(b, "  %%%s = ptrtoint ptr %s to i64\n", pcFunc, asm.LLVMGlobal(sig.Name))
-		pcBase := newTmp()
-		fmt.Fprintf(b, "  %%%s = shl i64 %%%s, 16\n", pcBase, pcFunc)
-		pc := "%" + pcBase
+		pc := em.Bin("shl", "i64", em.PtrToInt(asm.LLVMGlobal(sig.Name), "i64"), "16")
 		if pcID != 0 {
-			pcValue := newTmp()
-			fmt.Fprintf(b, "  %%%s = or i64 %%%s, %d\n", pcValue, pcBase, pcID)
-			pc = "%" + pcValue
+			pc = em.Bin("or", "i64", pc, strconv.Itoa(pcID))
 		}
-		fmt.Fprintf(b, "  store i64 %s, ptr %s, align 1\n", pc, callerAddr.val)
-		unwind := newTmp()
-		fmt.Fprintf(b, "  %%%s = call i32 %s(i32 0)\n", unwind, callTarget)
-		isUnwind := newTmp()
-		fmt.Fprintf(b, "  %%%s = icmp ne i32 %%%s, 0\n", isUnwind, unwind)
+		em.StoreAlign("i64", pc, callerAddr.val, 1)
+		isUnwind := em.ICmp("ne", "i32", em.Call("i32", callTarget, "i32 0"), "0")
 		unwindLabel := "wasm_call_unwind_" + newTmp()
 		if canResume {
-			fmt.Fprintf(b, "  br i1 %%%s, label %%%s, label %%%s\n", isUnwind, unwindLabel, resumeLabel)
+			fmt.Fprintf(b, "  br i1 %s, label %%%s, label %%%s\n%s:\n  ret i32 1\n%s:\n", isUnwind, unwindLabel, resumeLabel, unwindLabel, resumeLabel)
 		} else {
 			continueLabel := "wasm_call_continue_" + newTmp()
-			fmt.Fprintf(b, "  br i1 %%%s, label %%%s, label %%%s\n", isUnwind, unwindLabel, continueLabel)
-			fmt.Fprintf(b, "%s:\n", unwindLabel)
+			fmt.Fprintf(b, "  br i1 %s, label %%%s, label %%%s\n%s:\n", isUnwind, unwindLabel, continueLabel, unwindLabel)
 			if isSigpanic(arg) && goABI {
 				b.WriteString("  ret i32 1\n")
 			} else {
 				b.WriteString("  call void @llvm.trap()\n  unreachable\n")
 			}
 			fmt.Fprintf(b, "%s:\n", continueLabel)
-			blockTerminated = false
-			return nil
 		}
-		fmt.Fprintf(b, "%s:\n  ret i32 1\n%s:\n", unwindLabel, resumeLabel)
 		blockTerminated = false
 		return nil
 	}
 	emitIntBinary := func(op string, typ asm.LLVMType, llvmOp string) error {
-		rhs, err := pop(op)
+		rhs, err := popCast(op, typ)
 		if err != nil {
 			return err
 		}
-		lhs, err := pop(op)
-		if err != nil {
-			return err
-		}
-		lhs, err = cast(lhs, typ, false)
-		if err != nil {
-			return err
-		}
-		rhs, err = cast(rhs, typ, false)
+		lhs, err := popCast(op, typ)
 		if err != nil {
 			return err
 		}
@@ -918,61 +821,34 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		}
 		switch llvmOp {
 		case "shl", "ashr", "lshr":
-			count := newTmp()
-			fmt.Fprintf(b, "  %%%s = and %s %s, %d\n", count, typ, rhs.val, width-1)
-			rhs.val = "%" + count
+			rhs.val = em.Bin("and", string(typ), rhs.val, strconv.Itoa(width-1))
 		case "sdiv", "udiv", "srem", "urem":
-			invalid := newTmp()
-			fmt.Fprintf(b, "  %%%s = icmp eq %s %s, 0\n", invalid, typ, rhs.val)
+			invalid := em.ICmp("eq", string(typ), rhs.val, "0")
 			if llvmOp == "sdiv" {
-				min, negOne, overflow, either := newTmp(), newTmp(), newTmp(), newTmp()
-				fmt.Fprintf(b, "  %%%s = icmp eq %s %s, %d\n", min, typ, lhs.val, int64(-1)<<(width-1))
-				fmt.Fprintf(b, "  %%%s = icmp eq %s %s, -1\n", negOne, typ, rhs.val)
-				fmt.Fprintf(b, "  %%%s = and i1 %%%s, %%%s\n", overflow, min, negOne)
-				fmt.Fprintf(b, "  %%%s = or i1 %%%s, %%%s\n", either, invalid, overflow)
-				invalid = either
+				overflow := em.Bin("and", "i1", em.ICmp("eq", string(typ), lhs.val, strconv.FormatInt(int64(-1)<<(width-1), 10)), em.ICmp("eq", string(typ), rhs.val, "-1"))
+				invalid = em.Bin("or", "i1", invalid, overflow)
 			}
 			emitTrapIf(b, newTmp, invalid)
 			if llvmOp == "srem" {
-				// MIN % -1 is zero in Wasm. A divisor of +1 gives the
-				// same remainder for every dividend without LLVM overflow.
-				negOne, safe := newTmp(), newTmp()
-				fmt.Fprintf(b, "  %%%s = icmp eq %s %s, -1\n", negOne, typ, rhs.val)
-				fmt.Fprintf(b, "  %%%s = select i1 %%%s, %s 1, %s %s\n", safe, negOne, typ, typ, rhs.val)
-				rhs.val = "%" + safe
+				rhs.val = em.Select(em.ICmp("eq", string(typ), rhs.val, "-1"), string(typ), "1", rhs.val)
 			}
 		}
-		name := newTmp()
-		fmt.Fprintf(b, "  %%%s = %s %s %s, %s\n", name, llvmOp, typ, lhs.val, rhs.val)
-		push(wasmValue{typ: typ, val: "%" + name})
+		push(wasmValue{typ: typ, val: em.Bin(llvmOp, string(typ), lhs.val, rhs.val)})
 		return nil
 	}
 	emitIntCompare := func(op string, typ asm.LLVMType, pred string, unary bool) error {
 		rhs := wasmValue{typ: typ, val: "0"}
 		var err error
 		if !unary {
-			rhs, err = pop(op)
-			if err != nil {
+			if rhs, err = popCast(op, typ); err != nil {
 				return err
 			}
 		}
-		lhs, err := pop(op)
+		lhs, err := popCast(op, typ)
 		if err != nil {
 			return err
 		}
-		lhs, err = cast(lhs, typ, false)
-		if err != nil {
-			return err
-		}
-		rhs, err = cast(rhs, typ, false)
-		if err != nil {
-			return err
-		}
-		cmp := newTmp()
-		fmt.Fprintf(b, "  %%%s = icmp %s %s %s, %s\n", cmp, pred, typ, lhs.val, rhs.val)
-		out := newTmp()
-		fmt.Fprintf(b, "  %%%s = zext i1 %%%s to i32\n", out, cmp)
-		push(wasmValue{typ: asm.I32, val: "%" + out})
+		push(wasmValue{typ: asm.I32, val: em.ZExt("i1", em.ICmp(pred, string(typ), lhs.val, rhs.val), "i32")})
 		return nil
 	}
 	emitMemoryLoad := func(op string, offset int64, spec wasmMemoryLoadOp) error {
@@ -980,16 +856,12 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		if err != nil {
 			return err
 		}
-		address, err = memargPtr(address, offset)
-		if err != nil {
+		if address, err = memargPtr(address, offset); err != nil {
 			return err
 		}
-		name := newTmp()
-		fmt.Fprintf(b, "  %%%s = load volatile %s, ptr %s, align 1\n", name, spec.loadType, address.val)
-		v := wasmValue{typ: spec.loadType, val: "%" + name}
+		v := loadVol(spec.loadType, address.val)
 		if spec.loadType != spec.resultType {
-			v, err = cast(v, spec.resultType, spec.signed)
-			if err != nil {
+			if v, err = cast(v, spec.resultType, spec.signed); err != nil {
 				return err
 			}
 		}
@@ -997,7 +869,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		return nil
 	}
 	emitMemoryStore := func(op string, offset int64, spec wasmMemoryStoreOp) error {
-		value, err := pop(op)
+		value, err := popCast(op, spec.storeType)
 		if err != nil {
 			return err
 		}
@@ -1005,21 +877,15 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		if err != nil {
 			return err
 		}
-		address, err = memargPtr(address, offset)
-		if err != nil {
+		if address, err = memargPtr(address, offset); err != nil {
 			return err
 		}
-		value, err = cast(value, spec.storeType, false)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(b, "  store volatile %s %s, ptr %s, align 1\n", spec.storeType, value.val, address.val)
+		storeVol(spec.storeType, value.val, address.val)
 		return nil
 	}
 	root := &wasmControlFrame{kind: "function", endLabel: "wasm_function_return"}
 	if physicalRet != asm.Void {
-		root.resultType = physicalRet
-		root.resultSlot = "wasm_function_result"
+		root.resultType, root.resultSlot = physicalRet, "wasm_function_result"
 		fmt.Fprintf(b, "  %%%s = alloca %s\n", root.resultSlot, root.resultType)
 	}
 	var (
@@ -1027,28 +893,15 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		pendingName    string
 		rootBranchUsed bool
 	)
-	copyStack := func(values []wasmValue) []wasmValue {
-		return append([]wasmValue(nil), values...)
-	}
-	newLabel := func(prefix string) string {
-		return prefix + "_" + newTmp()
-	}
-	emitLabel := func(label string) {
-		fmt.Fprintf(b, "%s:\n", label)
-		blockTerminated = false
-	}
+	copyStack := func(values []wasmValue) []wasmValue { return append([]wasmValue(nil), values...) }
+	newLabel := func(prefix string) string { return prefix + "_" + newTmp() }
+	emitLabel := func(label string) { fmt.Fprintf(b, "%s:\n", label); blockTerminated = false }
 	conditionValue := func(op string) (string, error) {
-		condition, err := pop(op)
+		condition, err := popCast(op, asm.I32)
 		if err != nil {
 			return "", err
 		}
-		condition, err = cast(condition, asm.I32, false)
-		if err != nil {
-			return "", err
-		}
-		name := newTmp()
-		fmt.Fprintf(b, "  %%%s = icmp ne i32 %s, 0\n", name, condition.val)
-		return "%" + name, nil
+		return em.ICmp("ne", "i32", condition.val, "0"), nil
 	}
 	storeBlockResult := func(frame *wasmControlFrame, popValue bool) error {
 		if frame.resultType == "" {
@@ -1062,11 +915,10 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			stack = stack[:len(stack)-1]
 		}
 		var err error
-		v, err = cast(v, frame.resultType, false)
-		if err != nil {
+		if v, err = cast(v, frame.resultType, false); err != nil {
 			return err
 		}
-		fmt.Fprintf(b, "  store %s %s, ptr %%%s\n", frame.resultType, v.val, frame.resultSlot)
+		em.Store(string(frame.resultType), v.val, "%"+frame.resultSlot)
 		return nil
 	}
 	finishControlPath := func(frame *wasmControlFrame) error {
@@ -1112,8 +964,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		}
 		var condition string
 		if conditional {
-			condition, err = conditionValue(op)
-			if err != nil {
+			if condition, err = conditionValue(op); err != nil {
 				return err
 			}
 		}
@@ -1152,7 +1003,6 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 	if useGoStack {
 		pcID, depth := 0, 0
 		if fn.FrameSize != 0 {
-			// Go's generated SP adjustment starts a new pcsp range.
 			pcID++
 		}
 		addResumePoint := func(i int) {
@@ -1183,8 +1033,6 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 				pcID++
 				callPCs[i] = pcID
 				if len(ins.Args) == 1 && isSigpanic(ins.Args[0]) {
-					// Go reserves an extra PC for CALLNORESUME sigpanic so both
-					// PC and PC-1 identify the panicking call.
 					if op == "CALLNORESUME" {
 						pcID++
 					} else {
@@ -1197,7 +1045,6 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 						next++
 					}
 					if next < len(fn.Instrs) && asm.NormalizeInstructionOpcode(fn.Instrs[next].Op) == "RESUMEPOINT" {
-						// The assembler records the following instruction's PC.
 						callPCs[i]++
 					}
 				}
@@ -1213,18 +1060,13 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 	if goABI {
 		b.WriteString("  br label %wasm_dispatch\nwasm_entry_body:\n")
 		if fn.FrameSize != 0 {
-			sp, err := loadRegister(asm.SP)
-			if err != nil {
-				return err
-			}
-			name := newTmp()
-			fmt.Fprintf(b, "  %%%s = sub i32 %s, %d\n", name, sp.val, fn.FrameSize)
-			if _, err := storeRegister(asm.SP, wasmValue{typ: asm.I32, val: "%" + name}); err != nil {
+			if err := adjustGoSP(-fn.FrameSize); err != nil {
 				return err
 			}
 		}
 	}
 
+	ext := wasmExtState{b: b, newTmp: newTmp, push: push, pop: pop, cast: cast, addressPtr: memargPtr, module: module}
 	deadDepth := 0
 	for insIndex, ins := range fn.Instrs {
 		op := asm.NormalizeInstructionOpcode(ins.Op)
@@ -1251,8 +1093,6 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		}
 		if blockTerminated {
 			if point, ok := resumePoints[insIndex]; ok {
-				// A dead CALL has no normal predecessor. Its continuation is
-				// still a top-level entry in Go's resume table.
 				stack = stack[:0]
 				emitLabel(point.label)
 				continue
@@ -1301,8 +1141,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 					return err
 				}
 				if spec.loadType != spec.resultType {
-					v, err = cast(v, spec.resultType, spec.signed)
-					if err != nil {
+					if v, err = cast(v, spec.resultType, spec.signed); err != nil {
 						return err
 					}
 				}
@@ -1330,11 +1169,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 				}
 				continue
 			}
-			v, err := pop(op)
-			if err != nil {
-				return err
-			}
-			v, err = cast(v, spec.storeType, false)
+			v, err := popCast(op, spec.storeType)
 			if err != nil {
 				return err
 			}
@@ -1357,31 +1192,25 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 				if ins.Args[0].Kind != asm.OpImm {
 					return fmt.Errorf("%s block type must be an immediate", ins.Op)
 				}
-				resultType = wasmBlockResultType(ins.Args[0].Imm)
-				if resultType == "" {
+				if resultType = wasmBlockResultType(ins.Args[0].Imm); resultType == "" {
 					return fmt.Errorf("%s has unsupported block type $%d", ins.Op, ins.Args[0].Imm)
 				}
 			} else if len(ins.Args) != 0 {
 				return fmt.Errorf("%s expects at most one block type", ins.Op)
 			}
 			frame := &wasmControlFrame{
-				kind:         strings.ToLower(op),
-				entryResults: resultState,
-				name:         pendingName,
-				endLabel:     newLabel("wasm_control_end"),
-				baseStack:    copyStack(stack),
-				resultType:   resultType,
+				kind: strings.ToLower(op), entryResults: resultState, name: pendingName,
+				endLabel: newLabel("wasm_control_end"), baseStack: copyStack(stack), resultType: resultType,
 			}
 			pendingName = ""
 			if resultType != "" {
 				frame.resultSlot = fmt.Sprintf("wasm_control_result_%d", insIndex)
 			}
-			switch op {
-			case "LOOP":
+			if op == "LOOP" {
 				frame.startLabel = newLabel("wasm_loop")
 				fmt.Fprintf(b, "  br label %%%s\n", frame.startLabel)
 				emitLabel(frame.startLabel)
-			case "IF":
+			} else if op == "IF" {
 				condition, err := conditionValue(op)
 				if err != nil {
 					return err
@@ -1406,8 +1235,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			}
 			stack = copyStack(frame.baseStack)
 			emitLabel(frame.elseLabel)
-			resultState = frame.entryResults
-			frame.inElse = true
+			resultState, frame.inElse = frame.entryResults, true
 		case "END":
 			if len(controls) <= 1 {
 				return fmt.Errorf("End without active control")
@@ -1437,9 +1265,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 				continue
 			}
 			if frame.resultType != "" {
-				name := newTmp()
-				fmt.Fprintf(b, "  %%%s = load %s, ptr %%%s\n", name, frame.resultType, frame.resultSlot)
-				push(wasmValue{typ: frame.resultType, val: "%" + name})
+				push(wasmValue{typ: frame.resultType, val: em.Load(string(frame.resultType), "%"+frame.resultSlot)})
 			}
 		case "BR", "BRIF":
 			if len(ins.Args) != 1 {
@@ -1452,16 +1278,8 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			if len(ins.Args) != 1 || ins.Args[0].Kind != asm.OpReg {
 				return fmt.Errorf("Get expects one register")
 			}
-			if ins.Args[0].Reg == asm.SP {
-				if useGoStack {
-					v, err := loadRegister(asm.SP)
-					if err != nil {
-						return err
-					}
-					push(v)
-				} else {
-					push(wasmValue{typ: asm.I32, val: "0", stackAddr: true})
-				}
+			if ins.Args[0].Reg == asm.SP && !useGoStack {
+				push(wasmValue{typ: asm.I32, val: "0", stackAddr: true})
 				continue
 			}
 			v, err := loadRegister(ins.Args[0].Reg)
@@ -1477,39 +1295,33 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			if err != nil {
 				return err
 			}
-			v, err = storeRegister(ins.Args[0].Reg, v)
-			if err != nil {
+			if v, err = storeRegister(ins.Args[0].Reg, v); err != nil {
 				return err
 			}
 			if op == "TEE" || op == "LOCALTEE" {
 				push(v)
 			}
-		case "GLOBALGET":
+		case "GLOBALGET", "GLOBALSET":
 			if len(ins.Args) != 1 || ins.Args[0].Kind != asm.OpReg {
 				return fmt.Errorf("wasm: %s expects one modeled global register operand: %q", ins.Op, ins.Raw)
 			}
-			v, err := loadRegister(ins.Args[0].Reg)
-			if err != nil {
-				return err
-			}
-			push(v)
-		case "GLOBALSET":
-			if len(ins.Args) != 1 || ins.Args[0].Kind != asm.OpReg {
-				return fmt.Errorf("wasm: %s expects one modeled global register operand: %q", ins.Op, ins.Raw)
-			}
-			v, err := pop(op)
-			if err != nil {
-				return err
-			}
-			if _, err := storeRegister(ins.Args[0].Reg, v); err != nil {
-				return err
+			if op == "GLOBALGET" {
+				v, err := loadRegister(ins.Args[0].Reg)
+				if err != nil {
+					return err
+				}
+				push(v)
+			} else {
+				v, err := pop(op)
+				if err != nil {
+					return err
+				}
+				if _, err := storeRegister(ins.Args[0].Reg, v); err != nil {
+					return err
+				}
 			}
 		case "BRTABLE":
-			idx, err := pop(op)
-			if err != nil {
-				return err
-			}
-			idx, err = cast(idx, asm.I32, false)
+			idx, err := popCast(op, asm.I32)
 			if err != nil {
 				return err
 			}
@@ -1526,8 +1338,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 				typ := target.resultType
 				labels[i] = target.endLabel
 				if target.kind == "loop" {
-					typ = ""
-					labels[i] = target.startLabel
+					typ, labels[i] = "", target.startLabel
 				}
 				if i != 0 && typ != labelType {
 					return fmt.Errorf("BrTable target result types disagree: %s and %s", labelType, typ)
@@ -1572,32 +1383,29 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 				typ = asm.I64
 			}
 			if useGoStack && ins.Args[0].Kind == asm.OpFPAddr {
-				push(wasmValue{typ: typ, val: fmt.Sprintf("%d", fn.FrameSize+8+ins.Args[0].FPOffset)})
-				continue
+				push(wasmValue{typ: typ, val: strconv.FormatInt(fn.FrameSize+8+ins.Args[0].FPOffset, 10)})
+			} else if ins.Args[0].Kind == asm.OpImm {
+				push(wasmValue{typ: typ, val: strconv.FormatInt(ins.Args[0].Imm, 10)})
+			} else {
+				v, err := loadOperand(ins.Args[0], typ)
+				if err != nil {
+					return fmt.Errorf("%s expects one integer immediate or symbol address: %w", ins.Op, err)
+				}
+				push(v)
 			}
-			if ins.Args[0].Kind == asm.OpImm {
-				push(wasmValue{typ: typ, val: fmt.Sprintf("%d", ins.Args[0].Imm)})
-				continue
-			}
-			v, err := loadOperand(ins.Args[0], typ)
-			if err != nil {
-				return fmt.Errorf("%s expects one integer immediate or symbol address: %w", ins.Op, err)
-			}
-			push(v)
 		case "F64CONST":
 			if len(ins.Args) != 1 {
 				return fmt.Errorf("F64Const expects one floating immediate")
 			}
 			switch ins.Args[0].Kind {
 			case asm.OpImm:
-				push(wasmValue{typ: asm.LLVMType("double"), val: fmt.Sprintf("0x%016X", uint64(ins.Args[0].Imm))})
+				push(wasmValue{typ: "double", val: fmt.Sprintf("0x%016X", uint64(ins.Args[0].Imm))})
 			case asm.OpSym:
-				raw := strings.TrimPrefix(strings.TrimSpace(ins.Args[0].Sym), "$")
-				fv, err := strconv.ParseFloat(raw, 64)
+				fv, err := strconv.ParseFloat(strings.TrimPrefix(strings.TrimSpace(ins.Args[0].Sym), "$"), 64)
 				if err != nil {
 					return fmt.Errorf("F64Const expects one floating immediate: %w", err)
 				}
-				push(wasmValue{typ: asm.LLVMType("double"), val: asm.FormatLLVMFloat64Literal(fv)})
+				push(wasmValue{typ: "double", val: asm.FormatLLVMFloat64Literal(fv)})
 			default:
 				return fmt.Errorf("F64Const expects one floating immediate")
 			}
@@ -1610,28 +1418,21 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			if err != nil {
 				return err
 			}
-			if lhs.typ != asm.LLVMType("double") || rhs.typ != asm.LLVMType("double") {
+			if lhs.typ != "double" || rhs.typ != "double" {
 				return fmt.Errorf("%s expects two f64 values", ins.Op)
 			}
-			pred := map[string]string{"F64NE": "une", "F64GT": "ogt", "F64LT": "olt"}[op]
-			cmp := newTmp()
-			fmt.Fprintf(b, "  %%%s = fcmp %s double %s, %s\n", cmp, pred, lhs.val, rhs.val)
-			out := newTmp()
-			fmt.Fprintf(b, "  %%%s = zext i1 %%%s to i32\n", out, cmp)
-			push(wasmValue{typ: asm.I32, val: "%" + out})
+			push(wasmValue{typ: asm.I32, val: em.ZExt("i1", em.FCmp(wasmFPCmpPred[op[3:]], "double", lhs.val, rhs.val), "i32")})
 		case "I64TRUNCF64S", "I64TRUNCF64U":
 			v, err := pop(op)
 			if err != nil {
 				return err
 			}
-			if v.typ != asm.LLVMType("double") {
+			if v.typ != "double" {
 				return fmt.Errorf("%s expects an f64 value", ins.Op)
 			}
-			res := emitWasmCheckedFloatTrunc(b, newTmp, asm.LLVMType("double"), asm.I64, op == "I64TRUNCF64S", v.val)
-			push(wasmValue{typ: asm.I64, val: res})
+			push(wasmValue{typ: asm.I64, val: emitWasmCheckedFloatTrunc(b, newTmp, "double", asm.I64, op == "I64TRUNCF64S", v.val)})
 		case "F32LOAD", "F64LOAD":
 			if len(ins.Args) == 1 && ins.Args[0].Kind == asm.OpImm {
-				ext := wasmExtState{b: b, newTmp: newTmp, push: push, pop: pop, cast: cast, addressPtr: memargPtr}
 				if _, err := ext.lowerExtOp(op, ins); err != nil {
 					return err
 				}
@@ -1642,7 +1443,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			}
 			loadTy := asm.LLVMType("double")
 			if op == "F32LOAD" {
-				loadTy = asm.LLVMType("float")
+				loadTy = "float"
 			}
 			v, err := loadOperand(ins.Args[0], loadTy)
 			if err != nil {
@@ -1650,11 +1451,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			}
 			push(v)
 		case "I32WRAPI64":
-			v, err := pop(op)
-			if err != nil {
-				return err
-			}
-			v, err = cast(v, asm.I32, false)
+			v, err := popCast(op, asm.I32)
 			if err != nil {
 				return err
 			}
@@ -1664,8 +1461,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			if err != nil {
 				return err
 			}
-			v, err = cast(v, asm.I64, op == "I64EXTENDI32S")
-			if err != nil {
+			if v, err = cast(v, asm.I64, op == "I64EXTENDI32S"); err != nil {
 				return err
 			}
 			push(v)
@@ -1678,7 +1474,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 				return err
 			}
 		case "SELECT":
-			condition, err := pop(op)
+			condition, err := popCast(op, asm.I32)
 			if err != nil {
 				return err
 			}
@@ -1691,23 +1487,14 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 				return err
 			}
 			if ifTrue.typ != ifFalse.typ && isWasmV128(ifTrue.typ) && isWasmV128(ifFalse.typ) {
-				ifFalse, err = cast(ifFalse, ifTrue.typ, false)
-				if err != nil {
+				if ifFalse, err = cast(ifFalse, ifTrue.typ, false); err != nil {
 					return err
 				}
 			}
 			if ifTrue.typ != ifFalse.typ {
 				return fmt.Errorf("Select value type mismatch: %s and %s", ifTrue.typ, ifFalse.typ)
 			}
-			condition, err = cast(condition, asm.I32, false)
-			if err != nil {
-				return err
-			}
-			cmp := newTmp()
-			fmt.Fprintf(b, "  %%%s = icmp ne i32 %s, 0\n", cmp, condition.val)
-			name := newTmp()
-			fmt.Fprintf(b, "  %%%s = select i1 %%%s, %s %s, %s %s\n", name, cmp, ifTrue.typ, ifTrue.val, ifFalse.typ, ifFalse.val)
-			push(wasmValue{typ: ifTrue.typ, val: "%" + name})
+			push(wasmValue{typ: ifTrue.typ, val: em.Select(em.ICmp("ne", "i32", condition.val, "0"), string(ifTrue.typ), ifTrue.val, ifFalse.val)})
 		case "DROP":
 			if _, err := pop(op); err != nil {
 				return err
@@ -1717,16 +1504,12 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			if err != nil {
 				return err
 			}
-			if v.typ != asm.LLVMType("double") || v.stackAddr {
+			if v.typ != "double" || v.stackAddr {
 				return fmt.Errorf("%s expects f64, got %s", op, v.typ)
 			}
-			intrinsic := strings.ToLower(strings.TrimPrefix(op, "F64"))
-			name := newTmp()
-			fmt.Fprintf(b, "  %%%s = call double @llvm.%s.f64(double %s)\n", name, intrinsic, v.val)
-			push(wasmValue{typ: asm.LLVMType("double"), val: "%" + name})
+			push(wasmValue{typ: "double", val: em.Call("double", "@llvm."+strings.ToLower(strings.TrimPrefix(op, "F64"))+".f64", "double "+v.val)})
 		case "F32STORE", "F64STORE":
 			if len(ins.Args) == 1 && ins.Args[0].Kind == asm.OpImm {
-				ext := wasmExtState{b: b, newTmp: newTmp, push: push, pop: pop, cast: cast, addressPtr: memargPtr}
 				if _, err := ext.lowerExtOp(op, ins); err != nil {
 					return err
 				}
@@ -1750,85 +1533,47 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 				return err
 			}
 		case "CURRENTMEMORY", "MEMORYSIZE":
-			name := newTmp()
-			fmt.Fprintf(b, "  %%%s = call i32 @llvm.wasm.memory.size.i32(i32 0)\n", name)
-			push(wasmValue{typ: asm.I32, val: "%" + name})
+			push(wasmValue{typ: asm.I32, val: em.Call("i32", "@llvm.wasm.memory.size.i32", "i32 0")})
 		case "GROWMEMORY", "MEMORYGROW":
-			pages, err := pop(op)
+			pages, err := popCast(op, asm.I32)
 			if err != nil {
 				return err
 			}
-			pages, err = cast(pages, asm.I32, false)
-			if err != nil {
-				return err
-			}
-			name := newTmp()
-			fmt.Fprintf(b, "  %%%s = call i32 @llvm.wasm.memory.grow.i32(i32 0, i32 %s)\n", name, pages.val)
-			push(wasmValue{typ: asm.I32, val: "%" + name})
+			push(wasmValue{typ: asm.I32, val: em.Call("i32", "@llvm.wasm.memory.grow.i32", "i32 0, i32 "+pages.val)})
 		case "MEMORYCOPY":
-			length, err := pop(op)
+			length, err := popCast(op, asm.I32)
 			if err != nil {
 				return err
 			}
-			src, err := pop(op)
+			src, err := popCast(op, asm.Ptr)
 			if err != nil {
 				return err
 			}
-			dst, err := pop(op)
-			if err != nil {
-				return err
-			}
-			length, err = cast(length, asm.I32, false)
-			if err != nil {
-				return err
-			}
-			src, err = cast(src, asm.Ptr, false)
-			if err != nil {
-				return err
-			}
-			dst, err = cast(dst, asm.Ptr, false)
+			dst, err := popCast(op, asm.Ptr)
 			if err != nil {
 				return err
 			}
 			emitBulkBoundsCheck(b, newTmp, length.val, dst.val, src.val)
-			fmt.Fprintf(b, "  call void @llvm.memmove.p0.p0.i32(ptr %s, ptr %s, i32 %s, i1 false)\n", dst.val, src.val, length.val)
+			em.CallVoid("@llvm.memmove.p0.p0.i32", fmt.Sprintf("ptr %s, ptr %s, i32 %s, i1 false", dst.val, src.val, length.val))
 		case "MEMORYFILL":
-			length, err := pop(op)
+			length, err := popCast(op, asm.I32)
 			if err != nil {
 				return err
 			}
-			fill, err := pop(op)
+			fill, err := popCast(op, asm.I8)
 			if err != nil {
 				return err
 			}
-			dst, err := pop(op)
-			if err != nil {
-				return err
-			}
-			length, err = cast(length, asm.I32, false)
-			if err != nil {
-				return err
-			}
-			fill, err = cast(fill, asm.I8, false)
-			if err != nil {
-				return err
-			}
-			dst, err = cast(dst, asm.Ptr, false)
+			dst, err := popCast(op, asm.Ptr)
 			if err != nil {
 				return err
 			}
 			emitBulkBoundsCheck(b, newTmp, length.val, dst.val)
-			fmt.Fprintf(b, "  call void @llvm.memset.p0.i32(ptr %s, i8 %s, i32 %s, i1 false)\n", dst.val, fill.val, length.val)
+			em.CallVoid("@llvm.memset.p0.i32", fmt.Sprintf("ptr %s, i8 %s, i32 %s, i1 false", dst.val, fill.val, length.val))
 		case "RET":
 			if len(ins.Args) == 1 {
 				if goABI && fn.FrameSize != 0 {
-					sp, err := loadRegister(asm.SP)
-					if err != nil {
-						return err
-					}
-					name := newTmp()
-					fmt.Fprintf(b, "  %%%s = add i32 %s, %d\n", name, sp.val, fn.FrameSize)
-					if _, err := storeRegister(asm.SP, wasmValue{typ: asm.I32, val: "%" + name}); err != nil {
+					if err := adjustGoSP(fn.FrameSize); err != nil {
 						return err
 					}
 				}
@@ -1841,7 +1586,10 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 				return err
 			}
 		case "RETUNWIND":
-			if err := emitUnwindReturn(); err != nil {
+			if !goABI {
+				return fmt.Errorf("RETUNWIND requires the Go WebAssembly ABI")
+			}
+			if err := emitGoFrameReturn(1); err != nil {
 				return err
 			}
 		case "WASMRETURN", "RETURN":
@@ -1856,7 +1604,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			if len(ins.Args) > 1 || len(ins.Args) == 0 && !goABI {
 				return fmt.Errorf("JMP expects one target")
 			}
-			target := asm.Operand{}
+			var target asm.Operand
 			if len(ins.Args) == 1 {
 				target = ins.Args[0]
 			}
@@ -1867,13 +1615,10 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			if len(ins.Args) > 1 {
 				return fmt.Errorf("%s expects at most one target", ins.Op)
 			}
-			target := asm.Operand{}
+			var target asm.Operand
 			if len(ins.Args) == 1 {
 				target = ins.Args[0]
 			}
-			// Only the Go ABI entry has a PC_B resume switch. Native helpers
-			// still use the linear Go stack for calls, but continue directly
-			// after a normally returning callee.
 			if err := emitGoCall(target, callPCs[insIndex], resumePoints[insIndex].label, op == "CALL" && goABI); err != nil {
 				return err
 			}
@@ -1884,19 +1629,11 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			if len(ins.Args) != 1 || ins.Args[0].Kind != asm.OpImm || ins.Args[0].Imm != 0 {
 				return fmt.Errorf("CallIndirect expects the Go function-table type $0")
 			}
-			target, err := pop(op)
+			target, err := popCast(op, asm.I32)
 			if err != nil {
 				return err
 			}
-			pcB, err := pop(op)
-			if err != nil {
-				return err
-			}
-			target, err = cast(target, asm.I32, false)
-			if err != nil {
-				return err
-			}
-			pcB, err = cast(pcB, asm.I32, false)
+			pcB, err := popCast(op, asm.I32)
 			if err != nil {
 				return err
 			}
@@ -1904,9 +1641,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			if err != nil {
 				return err
 			}
-			name := newTmp()
-			fmt.Fprintf(b, "  %%%s = call i32 %s(i32 %s)\n", name, targetPtr.val, pcB.val)
-			push(wasmValue{typ: asm.I32, val: "%" + name})
+			push(wasmValue{typ: asm.I32, val: em.Call("i32", targetPtr.val, "i32 "+pcB.val)})
 		case "CALLIMPORT":
 			if !useGoStack {
 				return fmt.Errorf("CallImport requires the Go WebAssembly ABI")
@@ -1915,7 +1650,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(b, "  call void %s(i32 %s)\n", asm.LLVMGlobal(resolve(fn.Sym)+"$wasmimport"), sp.val)
+			em.CallVoid(asm.LLVMGlobal(resolve(fn.Sym)+"$wasmimport"), "i32 "+sp.val)
 		case "WASMCALL":
 			if len(ins.Args) != 1 {
 				return fmt.Errorf("Call expects one target")
@@ -1927,7 +1662,6 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 			b.WriteString("  call void @llvm.trap()\n  unreachable\n")
 			blockTerminated = true
 		default:
-			ext := wasmExtState{b: b, newTmp: newTmp, push: push, pop: pop, cast: cast, addressPtr: memargPtr, module: module}
 			handled, err := ext.lowerExtOp(op, ins)
 			if err != nil {
 				return err
@@ -1942,9 +1676,6 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 	}
 	if !blockTerminated {
 		if useGoStack && sig.WASMNative && physicalRet != asm.Void {
-			// Native helpers such as gcWriteBarrier end in an infinite Loop.
-			// Structured lowering still materializes the unreachable loop-exit
-			// label; terminate that synthetic path without inventing a value.
 			b.WriteString("  unreachable\n")
 			blockTerminated = true
 		} else if err := emitReturn(); err != nil {
@@ -1956,16 +1687,11 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 		if root.resultType == "" {
 			b.WriteString("  ret void\n")
 		} else {
-			name := newTmp()
-			fmt.Fprintf(b, "  %%%s = load %s, ptr %%%s\n", name, root.resultType, root.resultSlot)
-			fmt.Fprintf(b, "  ret %s %%%s\n", root.resultType, name)
+			fmt.Fprintf(b, "  ret %s %s\n", root.resultType, em.Load(string(root.resultType), "%"+root.resultSlot))
 		}
 	}
 	if goABI {
-		// Go's br_table maps every PC range to the preceding resume point
-		// and uses the last resume point as its default.
-		section := "wasm_entry_body"
-		begin := 0
+		section, begin := "wasm_entry_body", 0
 		var cases strings.Builder
 		for i := range fn.Instrs {
 			if point, ok := resumePoints[i]; ok {
@@ -1981,10 +1707,7 @@ func TranslateFunc(b *strings.Builder, fn asm.Func, sig asm.FuncSig, resolve fun
 	return nil
 }
 
-// wasmNeedsIncomingContext reports whether fn reads CTXT before establishing a
-// new value itself. LLGo transports this compiler-owned closure environment as
-// an explicit physical parameter on WebAssembly; it is intentionally separate
-// from the Go signature represented by FuncSig.Args.
+// NeedsIncomingContext reports whether fn reads CTXT before establishing a new value itself.
 func NeedsIncomingContext(fn asm.Func) bool {
 	initialized := false
 	for _, ins := range fn.Instrs {
@@ -1992,12 +1715,11 @@ func NeedsIncomingContext(fn asm.Func) bool {
 		for i, arg := range ins.Args {
 			writes := (op == "SET" || op == "TEE") && i == 0 && arg.Kind == asm.OpReg ||
 				(op == "MOVB" || op == "MOVW" || op == "MOVD") && i == 1 && arg.Kind == asm.OpReg
-			if writes && arg.Reg == asm.Reg("CTXT") {
+			if writes && arg.Reg == "CTXT" {
 				initialized = true
 				continue
 			}
-			if (arg.Kind == asm.OpReg && arg.Reg == asm.Reg("CTXT")) ||
-				(arg.Kind == asm.OpMem && arg.Mem.Base == asm.Reg("CTXT")) {
+			if (arg.Kind == asm.OpReg && arg.Reg == "CTXT") || (arg.Kind == asm.OpMem && arg.Mem.Base == "CTXT") {
 				if !initialized {
 					return true
 				}
@@ -2009,8 +1731,7 @@ func NeedsIncomingContext(fn asm.Func) bool {
 
 func wasmGoGlobalRegister(reg asm.Reg) bool {
 	name := strings.ToUpper(string(reg))
-	return name == "SP" || name == "CTXT" || name == "G" || name == "PAUSE" ||
-		strings.HasPrefix(name, "RET")
+	return name == "SP" || name == "CTXT" || name == "G" || name == "PAUSE" || strings.HasPrefix(name, "RET")
 }
 
 func GoGlobalName(reg asm.Reg) string {

@@ -2,11 +2,13 @@ package x86
 
 import (
 	"fmt"
-	"github.com/xgo-dev/plan9asm/internal/asm"
 	"strings"
+
+	"github.com/xgo-dev/plan9asm/internal/asm"
 )
 
 func (c *amd64Ctx) lowerBranch(bi int, ii int, op asm.Op, ins asm.Instr, emitBr amd64EmitBr, emitCondBr amd64EmitCondBr) (ok bool, terminated bool, err error) {
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	switch op {
 	case "CALL":
 		if len(ins.Args) != 1 {
@@ -19,22 +21,13 @@ func (c *amd64Ctx) lowerBranch(bi int, ii int, op asm.Op, ins asm.Instr, emitBr 
 			if err != nil {
 				return true, false, err
 			}
-			if err := c.callIndirectAddr(addr); err != nil {
-				return true, false, err
-			}
-			return true, false, nil
+			return true, false, c.callIndirectAddr(addr)
 		case asm.OpMem:
 			addr, err := c.addrFromMem(ins.Args[0].Mem)
 			if err != nil {
 				return true, false, err
 			}
-			p := c.ptrFromAddrI64(addr)
-			fnptr := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = load i64, ptr %s, align 1\n", fnptr, p)
-			if err := c.callIndirectAddr("%" + fnptr); err != nil {
-				return true, false, err
-			}
-			return true, false, nil
+			return true, false, c.callIndirectAddr(em.LoadAlign("i64", c.ptrFromAddrI64(addr), 1))
 		case asm.OpSym:
 			s := strings.TrimSpace(ins.Args[0].Sym)
 			if strings.HasPrefix(s, "*") {
@@ -43,15 +36,9 @@ func (c *amd64Ctx) lowerBranch(bi int, ii int, op asm.Op, ins asm.Instr, emitBr 
 				if err != nil {
 					return true, false, err
 				}
-				if err := c.callIndirectAddr(addr); err != nil {
-					return true, false, err
-				}
-				return true, false, nil
+				return true, false, c.callIndirectAddr(addr)
 			}
-			if err := c.callSym(ins.Args[0]); err != nil {
-				return true, false, err
-			}
-			return true, false, nil
+			return true, false, c.callSym(ins.Args[0])
 		default:
 			return true, false, fmt.Errorf("amd64 CALL expects reg or symbol(SB) target: %q", ins.Raw)
 		}
@@ -66,9 +53,7 @@ func (c *amd64Ctx) lowerBranch(bi int, ii int, op asm.Op, ins asm.Instr, emitBr 
 	if len(ins.Args) != 1 {
 		return true, false, fmt.Errorf("amd64 %s expects 1 operand: %q", op, ins.Raw)
 	}
-	target := ""
-	pcRel := false
-	pcOff := int64(0)
+	target, pcRel, pcOff := "", false, int64(0)
 	knownBlock := func(name string) bool {
 		for _, blk := range c.blocks {
 			if blk.name == name {
@@ -93,10 +78,7 @@ func (c *amd64Ctx) lowerBranch(bi int, ii int, op asm.Op, ins asm.Instr, emitBr 
 			if err != nil {
 				return true, false, err
 			}
-			if err := c.tailCallIndirectAddrAndRet(addr); err != nil {
-				return true, false, err
-			}
-			return true, true, nil
+			return true, true, c.tailCallIndirectAddrAndRet(addr)
 		}
 		return true, false, fmt.Errorf("amd64 %s invalid register target: %q", op, ins.Raw)
 	case asm.OpSym:
@@ -107,28 +89,20 @@ func (c *amd64Ctx) lowerBranch(bi int, ii int, op asm.Op, ins asm.Instr, emitBr 
 			if err != nil {
 				return true, false, err
 			}
-			if err := c.tailCallIndirectAddrAndRet(addr); err != nil {
-				return true, false, err
-			}
-			return true, true, nil
+			return true, true, c.tailCallIndirectAddrAndRet(addr)
 		}
 		// Treat JMP foo(SB) as a tailcall to another TEXT (common in stdlib asm).
 		if op == "JMP" && strings.HasSuffix(s, "(SB)") {
-			if err := c.tailCallAndRet(ins.Args[0]); err != nil {
-				return true, false, err
-			}
-			return true, true, nil
+			return true, true, c.tailCallAndRet(ins.Args[0])
 		}
 		// Local labels sometimes appear with "<>" or (SB) suffix.
-		s = strings.TrimSuffix(strings.TrimSuffix(s, "(SB)"), "<>")
-		target = s
+		target = strings.TrimSuffix(strings.TrimSuffix(s, "(SB)"), "<>")
 	case asm.OpMem:
 		// PC-relative branches like "JEQ 2(PC)" are used as a compact way to skip
 		// the next instruction. Handle them by mapping the offset to our block
 		// sequence (blocks are split at terminators, so the pattern works well).
 		if strings.EqualFold(string(ins.Args[0].Mem.Base), "PC") {
-			pcRel = true
-			pcOff = ins.Args[0].Mem.Off
+			pcRel, pcOff = true, ins.Args[0].Mem.Off
 			break
 		}
 		if op == "JMP" {
@@ -136,21 +110,12 @@ func (c *amd64Ctx) lowerBranch(bi int, ii int, op asm.Op, ins asm.Instr, emitBr 
 			if err != nil {
 				return true, false, err
 			}
-			p := c.ptrFromAddrI64(addr)
-			fnptr := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = load i64, ptr %s, align 1\n", fnptr, p)
-			if err := c.tailCallIndirectAddrAndRet("%" + fnptr); err != nil {
-				return true, false, err
-			}
-			return true, true, nil
+			return true, true, c.tailCallIndirectAddrAndRet(em.LoadAlign("i64", c.ptrFromAddrI64(addr), 1))
 		}
 		fallthrough
 	case asm.OpImm:
 		if op == "JMP" {
-			if err := c.tailCallIndirectAddrAndRet(fmt.Sprintf("%d", ins.Args[0].Imm)); err != nil {
-				return true, false, err
-			}
-			return true, true, nil
+			return true, true, c.tailCallIndirectAddrAndRet(fmt.Sprintf("%d", ins.Args[0].Imm))
 		}
 		return true, false, fmt.Errorf("amd64 %s invalid target: %q", op, ins.Raw)
 	default:
@@ -160,25 +125,20 @@ func (c *amd64Ctx) lowerBranch(bi int, ii int, op asm.Op, ins asm.Instr, emitBr 
 		return true, false, fmt.Errorf("amd64 %s empty target: %q", op, ins.Raw)
 	}
 	if pcRel {
-		cur := c.blockBase[bi] + ii
-		tgt := cur + int(pcOff)
+		tgt := c.blockBase[bi] + ii + int(pcOff)
 		tbi, ok := c.blockByIdx[tgt]
 		if !ok || tbi < 0 || tbi >= len(c.blocks) {
 			return true, false, fmt.Errorf("amd64 %s invalid PC-relative target %d(PC): %q", op, pcOff, ins.Raw)
 		}
 		target = c.blocks[tbi].name
 	}
-
 	if op == "JMP" {
 		emitBr(target)
 		return true, true, nil
 	}
-
-	// Conditional branch: fallthrough to the next basic block.
 	if bi+1 >= len(c.blocks) {
 		return true, false, fmt.Errorf("amd64 %s has no fallthrough block: %q", op, ins.Raw)
 	}
-	fall := c.blocks[bi+1].name
 	cc, okCond := x86CondSuffix(op)
 	if !okCond {
 		return true, false, fmt.Errorf("amd64: unsupported branch %s", op)
@@ -187,26 +147,21 @@ func (c *amd64Ctx) lowerBranch(bi int, ii int, op asm.Op, ins asm.Instr, emitBr 
 	if !valid {
 		return true, false, fmt.Errorf("amd64: unsupported branch %s", op)
 	}
-
-	if err := emitCondBr(cond, target, fall); err != nil {
-		return true, false, err
-	}
-	return true, true, nil
+	return true, true, emitCondBr(cond, target, c.blocks[bi+1].name)
 }
 
 func (c *amd64Ctx) callIndirectAddr(addr string) error {
-	fptr := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = inttoptr i64 %s to ptr\n", fptr, addr)
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	fptr := em.IntToPtr("i64", addr)
 	di, _ := c.loadReg(asm.DI)
 	si, _ := c.loadReg(asm.SI)
 	dx, _ := c.loadReg(asm.DX)
 	cx, _ := c.loadReg(asm.CX)
 	r8, _ := c.loadReg(asm.Reg("R8"))
 	r9, _ := c.loadReg(asm.Reg("R9"))
-	ret := c.newTmp()
 	// Model as a generic C-ABI style call carrying register arguments.
-	fmt.Fprintf(c.b, "  %%%s = call i64 %%%s(i64 %s, i64 %s, i64 %s, i64 %s, i64 %s, i64 %s)\n", ret, fptr, di, si, dx, cx, r8, r9)
-	return c.storeReg(asm.AX, "%"+ret)
+	ret := em.Call("i64", fptr, fmt.Sprintf("i64 %s, i64 %s, i64 %s, i64 %s, i64 %s, i64 %s", di, si, dx, cx, r8, r9))
+	return c.storeReg(asm.AX, ret)
 }
 
 func (c *amd64Ctx) tailCallIndirectAddrAndRet(addr string) error {
@@ -217,17 +172,24 @@ func (c *amd64Ctx) tailCallIndirectAddrAndRet(addr string) error {
 }
 
 func (c *amd64Ctx) castI64RegToArg(v string, to asm.LLVMType) (string, error) {
-	switch to {
-	case asm.I64:
+	return c.castScalarValue(asm.I64, v, to)
+}
+
+func (c *amd64Ctx) castScalarValue(from asm.LLVMType, v string, to asm.LLVMType) (string, error) {
+	if from == to {
 		return v, nil
-	case asm.I1, asm.I8, asm.I16, asm.I32:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to %s\n", t, v, to)
-		return "%" + t, nil
-	case asm.Ptr:
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = inttoptr i64 %s to ptr\n", t, v)
-		return "%" + t, nil
+	}
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	isSubI64 := func(t asm.LLVMType) bool { return t == asm.I1 || t == asm.I8 || t == asm.I16 || t == asm.I32 }
+	switch {
+	case from == asm.I64 && isSubI64(to):
+		return em.Trunc("i64", v, string(to)), nil
+	case isSubI64(from) && to == asm.I64:
+		return em.ZExt(string(from), v, "i64"), nil
+	case from == asm.I64 && to == asm.Ptr:
+		return em.IntToPtr("i64", v), nil
+	case from == asm.Ptr && to == asm.I64:
+		return em.PtrToInt(v, "i64"), nil
 	default:
 		return "", fmt.Errorf("unsupported arg type %s", to)
 	}
@@ -238,6 +200,7 @@ func (c *amd64Ctx) structArgFromSequentialRegs(aggTy asm.LLVMType, regs []asm.Re
 	if !ok || !asm.LiteralFieldsAllScalar(fields) {
 		return "", fmt.Errorf("unsupported aggregate arg type %s", aggTy)
 	}
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	agg := "undef"
 	for fi, fieldTy := range fields {
 		if *regCursor >= len(regs) {
@@ -252,11 +215,18 @@ func (c *amd64Ctx) structArgFromSequentialRegs(aggTy asm.LLVMType, regs []asm.Re
 		if err != nil {
 			return "", err
 		}
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = insertvalue %s %s, %s %s, %d\n", t, aggTy, agg, fieldTy, field, fi)
-		agg = "%" + t
+		agg = em.InsertValue(string(aggTy), agg, string(fieldTy), field, fi)
 	}
 	return agg, nil
+}
+
+var x86GoABIRegs = []asm.Reg{asm.AX, asm.BX, asm.CX, asm.DI, asm.SI, asm.Reg("R8"), asm.Reg("R9"), asm.Reg("R10"), asm.Reg("R11")}
+
+func (c *amd64Ctx) spOffsetPtr(em asm.IREmitter, spPtr string, off int64) string {
+	if off == 0 {
+		return spPtr
+	}
+	return em.GEP("i8", spPtr, "i64", fmt.Sprintf("%d", off))
 }
 
 func (c *amd64Ctx) callSym(symOp asm.Operand) error {
@@ -267,27 +237,22 @@ func (c *amd64Ctx) callSym(symOp asm.Operand) error {
 	if !strings.HasSuffix(s, "(SB)") {
 		return fmt.Errorf("amd64 call expects (SB) symbol, got %q", s)
 	}
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	if base, off, ok := asm.ParseSBRef(s); ok && base != "" && off != 0 {
 		p, err := c.ptrFromSB(s)
 		if err != nil {
 			return err
 		}
-		addr := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %s to i64\n", addr, p)
-		return c.callIndirectAddr("%" + addr)
+		return c.callIndirectAddr(em.PtrToInt(p, "i64"))
 	}
-	s = strings.TrimSuffix(s, "(SB)")
-	callee := c.resolve(s)
+	callee := c.resolve(strings.TrimSuffix(s, "(SB)"))
 	// Syscall stubs invoke runtime entersyscall/exitsyscall around SYSCALL.
 	// llgo runtime does not require these scheduler hooks at this layer.
 	if callee == "runtime.entersyscall" || callee == "runtime.exitsyscall" {
 		return nil
 	}
-
 	csig, ok := c.sigs[callee]
 	if !ok {
-		// Keep behavior explicit: cross-symbol CALL needs a signature unless it is
-		// a known no-op runtime scheduler hook above.
 		return fmt.Errorf("amd64 call missing signature for %q", callee)
 	}
 	callee = asm.FuncSigSymbol(callee, csig)
@@ -299,70 +264,49 @@ func (c *amd64Ctx) callSym(symOp asm.Operand) error {
 		if err != nil {
 			return err
 		}
-		spPtrTmp := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = inttoptr i64 %s to ptr\n", spPtrTmp, spVal)
-		spPtr := "%" + spPtrTmp
-		loadFromSP := func(off int64, ty asm.LLVMType) (string, error) {
-			p := spPtr
-			if off != 0 {
-				a := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = getelementptr i8, ptr %s, i64 %d\n", a, spPtr, off)
-				p = "%" + a
+		spPtr := em.IntToPtr("i64", spVal)
+		findSlot := func(idx, field int) (int64, bool) {
+			for _, slot := range csig.Frame.Params {
+				if slot.Index == idx && slot.Field == field {
+					return slot.Offset, true
+				}
 			}
-			v := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = load %s, ptr %s, align 1\n", v, ty, p)
-			return "%" + v, nil
+			return 0, false
 		}
 		for i, argTy := range csig.Args {
 			if fields, ok := asm.ParseLiteralStructFields(argTy); ok && asm.LiteralFieldsAllScalar(fields) {
 				cur := "undef"
 				for fi, fTy := range fields {
-					var slotOff int64
-					found := false
-					for _, slot := range csig.Frame.Params {
-						if slot.Index == i && slot.Field == fi {
-							slotOff, found = slot.Offset, true
-							break
-						}
-					}
+					slotOff, found := findSlot(i, fi)
 					if !found {
 						return fmt.Errorf("amd64 ABI0 call %q: missing frame slot for arg %d field %d", callee, i, fi)
 					}
-					fv, err := loadFromSP(slotOff, fTy)
-					if err != nil {
-						return err
-					}
-					next := c.newTmp()
-					fmt.Fprintf(c.b, "  %%%s = insertvalue %s %s, %s %s, %d\n", next, argTy, cur, fTy, fv, fi)
-					cur = "%" + next
+					fv := em.LoadAlign(string(fTy), c.spOffsetPtr(em, spPtr, slotOff), 1)
+					cur = em.InsertValue(string(argTy), cur, string(fTy), fv, fi)
 				}
 				args = append(args, fmt.Sprintf("%s %s", argTy, cur))
 				continue
 			}
-			var slotOff int64
-			found := false
-			for _, slot := range csig.Frame.Params {
-				if slot.Index == i && slot.Field < 0 {
-					slotOff, found = slot.Offset, true
-					break
+			slotOff, found := findSlot(i, -1)
+			if !found {
+				for _, slot := range csig.Frame.Params {
+					if slot.Index == i && slot.Field < 0 {
+						slotOff, found = slot.Offset, true
+						break
+					}
 				}
 			}
 			if !found {
 				return fmt.Errorf("amd64 ABI0 call %q: missing frame slot for arg %d", callee, i)
 			}
-			v, err := loadFromSP(slotOff, argTy)
-			if err != nil {
-				return err
-			}
-			args = append(args, fmt.Sprintf("%s %s", argTy, v))
+			args = append(args, fmt.Sprintf("%s %s", argTy, em.LoadAlign(string(argTy), c.spOffsetPtr(em, spPtr, slotOff), 1)))
 		}
 	} else {
-		goABI := []asm.Reg{asm.AX, asm.BX, asm.CX, asm.DI, asm.SI, asm.Reg("R8"), asm.Reg("R9"), asm.Reg("R10"), asm.Reg("R11")}
 		regCursor := 0
 		for i, argTy := range csig.Args {
 			if len(csig.ArgRegs) == 0 {
 				if fields, ok := asm.ParseLiteralStructFields(argTy); ok && asm.LiteralFieldsAllScalar(fields) {
-					agg, err := c.structArgFromSequentialRegs(argTy, goABI, &regCursor)
+					agg, err := c.structArgFromSequentialRegs(argTy, x86GoABIRegs, &regCursor)
 					if err != nil {
 						return fmt.Errorf("amd64 call %q: %w", callee, err)
 					}
@@ -370,7 +314,6 @@ func (c *amd64Ctx) callSym(symOp asm.Operand) error {
 					continue
 				}
 			}
-
 			var r asm.Reg
 			if len(csig.ArgRegs) > 0 {
 				if i >= len(csig.ArgRegs) {
@@ -378,10 +321,10 @@ func (c *amd64Ctx) callSym(symOp asm.Operand) error {
 				}
 				r = csig.ArgRegs[i]
 			} else {
-				if regCursor >= len(goABI) {
+				if regCursor >= len(x86GoABIRegs) {
 					return fmt.Errorf("amd64 call: missing arg reg for %q arg %d", callee, i)
 				}
-				r = goABI[regCursor]
+				r = x86GoABIRegs[regCursor]
 				regCursor++
 			}
 			v, err := c.loadReg(r)
@@ -397,103 +340,80 @@ func (c *amd64Ctx) callSym(symOp asm.Operand) error {
 	}
 
 	if csig.Ret == asm.Void {
-		fmt.Fprintf(c.b, "  call void %s(%s)\n", asm.LLVMGlobal(callee), strings.Join(args, ", "))
+		em.CallVoid(asm.LLVMGlobal(callee), strings.Join(args, ", "))
 		return nil
 	}
 
-	t := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = call %s %s(%s)\n", t, csig.Ret, asm.LLVMGlobal(callee), strings.Join(args, ", "))
+	res := em.Call(string(csig.Ret), asm.LLVMGlobal(callee), strings.Join(args, ", "))
 	if useStackABI0 && len(csig.Frame.Results) > 0 {
 		spVal, err := c.loadReg(asm.SP)
 		if err != nil {
 			return err
 		}
-		spPtrTmp := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = inttoptr i64 %s to ptr\n", spPtrTmp, spVal)
-		spPtr := "%" + spPtrTmp
+		spPtr := em.IntToPtr("i64", spVal)
 		storeToSP := func(off int64, ty asm.LLVMType, val string) {
-			p := spPtr
-			if off != 0 {
-				a := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = getelementptr i8, ptr %s, i64 %d\n", a, spPtr, off)
-				p = "%" + a
-			}
+			p := c.spOffsetPtr(em, spPtr, off)
 			if ty == asm.I1 {
-				z := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = zext i1 %s to i8\n", z, val)
-				fmt.Fprintf(c.b, "  store i8 %%%s, ptr %s, align 1\n", z, p)
+				em.StoreAlign("i8", em.ZExt("i1", val, "i8"), p, 1)
 				return
 			}
-			fmt.Fprintf(c.b, "  store %s %s, ptr %s, align 1\n", ty, val, p)
+			em.StoreAlign(string(ty), val, p, 1)
 		}
-		retIsStruct := strings.HasPrefix(strings.TrimSpace(string(csig.Ret)), "{")
-		if len(csig.Frame.Results) == 1 && !retIsStruct {
-			storeToSP(csig.Frame.Results[0].Offset, csig.Frame.Results[0].Type, "%"+t)
-		} else {
-			multiReturn := false
-			for _, rs := range csig.Frame.Results {
-				if rs.Index > 0 {
-					multiReturn = true
-					break
-				}
+		if len(csig.Frame.Results) == 1 && !strings.HasPrefix(strings.TrimSpace(string(csig.Ret)), "{") {
+			storeToSP(csig.Frame.Results[0].Offset, csig.Frame.Results[0].Type, res)
+			return nil
+		}
+		multiReturn := false
+		for _, rs := range csig.Frame.Results {
+			if rs.Index > 0 {
+				multiReturn = true
+				break
 			}
-			for _, rs := range csig.Frame.Results {
-				var idxPath []string
-				if multiReturn {
-					idxPath = append(idxPath, fmt.Sprintf("%d", rs.Index))
-				}
-				if len(rs.Fields) > 0 {
-					for _, fi := range rs.Fields {
-						idxPath = append(idxPath, fmt.Sprintf("%d", fi))
-					}
-				} else if rs.Field >= 0 {
-					idxPath = append(idxPath, fmt.Sprintf("%d", rs.Field))
-				} else if !multiReturn {
-					idxPath = append(idxPath, fmt.Sprintf("%d", rs.Index))
-				}
-				ex := c.newTmp()
-				fmt.Fprintf(c.b, "  %%%s = extractvalue %s %%%s, %s\n", ex, csig.Ret, t, strings.Join(idxPath, ", "))
-				storeToSP(rs.Offset, rs.Type, "%"+ex)
+		}
+		for _, rs := range csig.Frame.Results {
+			var idxPath []string
+			if multiReturn {
+				idxPath = append(idxPath, fmt.Sprintf("%d", rs.Index))
 			}
+			if len(rs.Fields) > 0 {
+				for _, fi := range rs.Fields {
+					idxPath = append(idxPath, fmt.Sprintf("%d", fi))
+				}
+			} else if rs.Field >= 0 {
+				idxPath = append(idxPath, fmt.Sprintf("%d", rs.Field))
+			} else if !multiReturn {
+				idxPath = append(idxPath, fmt.Sprintf("%d", rs.Index))
+			}
+			ex := c.newTmp()
+			fmt.Fprintf(c.b, "  %%%s = extractvalue %s %s, %s\n", ex, csig.Ret, res, strings.Join(idxPath, ", "))
+			storeToSP(rs.Offset, rs.Type, "%"+ex)
 		}
 		return nil
 	}
-	switch csig.Ret {
-	case asm.I64:
-		return c.storeReg(asm.AX, "%"+t)
-	case asm.I1, asm.I8, asm.I16, asm.I32:
-		z := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = zext %s %%%s to i64\n", z, csig.Ret, t)
-		return c.storeReg(asm.AX, "%"+z)
-	case asm.Ptr:
-		p := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %%%s to i64\n", p, t)
-		return c.storeReg(asm.AX, "%"+p)
-	default:
-		fields, ok := asm.ParseLiteralStructFields(csig.Ret)
-		if !ok || !asm.LiteralFieldsAllScalar(fields) {
-			return fmt.Errorf("amd64 call %q unsupported return type %s", callee, csig.Ret)
-		}
-		resultRegs := []asm.Reg{asm.AX, asm.BX, asm.CX, asm.DI, asm.SI, asm.Reg("R8"), asm.Reg("R9"), asm.Reg("R10"), asm.Reg("R11")}
-		if len(fields) > len(resultRegs) {
-			return fmt.Errorf("amd64 call %q has %d scalar return fields, maximum is %d", callee, len(fields), len(resultRegs))
-		}
-		for i, fieldTy := range fields {
-			extracted := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = extractvalue %s %%%s, %d\n", extracted, csig.Ret, t, i)
-			value, scalar, err := amd64ValueAsI64(c, fieldTy, "%"+extracted)
-			if err != nil {
-				return err
-			}
-			if !scalar {
-				return fmt.Errorf("amd64 call %q unsupported return field type %s", callee, fieldTy)
-			}
-			if err := c.storeReg(resultRegs[i], value); err != nil {
-				return err
-			}
-		}
-		return nil
+	if v64, err := c.castScalarValue(csig.Ret, res, asm.I64); err == nil {
+		return c.storeReg(asm.AX, v64)
 	}
+	fields, ok := asm.ParseLiteralStructFields(csig.Ret)
+	if !ok || !asm.LiteralFieldsAllScalar(fields) {
+		return fmt.Errorf("amd64 call %q unsupported return type %s", callee, csig.Ret)
+	}
+	if len(fields) > len(x86GoABIRegs) {
+		return fmt.Errorf("amd64 call %q has %d scalar return fields, maximum is %d", callee, len(fields), len(x86GoABIRegs))
+	}
+	for i, fieldTy := range fields {
+		extracted := em.ExtractValue(string(csig.Ret), res, i)
+		value, scalar, err := amd64ValueAsI64(c, fieldTy, extracted)
+		if err != nil {
+			return err
+		}
+		if !scalar {
+			return fmt.Errorf("amd64 call %q unsupported return field type %s", callee, fieldTy)
+		}
+		if err := c.storeReg(x86GoABIRegs[i], value); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *amd64Ctx) tailCallAndRet(symOp asm.Operand) error {
@@ -504,123 +424,63 @@ func (c *amd64Ctx) tailCallAndRet(symOp asm.Operand) error {
 	if !strings.HasSuffix(s, "(SB)") {
 		return fmt.Errorf("amd64 tailcall expects (SB) symbol, got %q", s)
 	}
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	if base, off, ok := asm.ParseSBRef(s); ok && base != "" && off != 0 {
 		p, err := c.ptrFromSB(s)
 		if err != nil {
 			return err
 		}
-		addr := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %s to i64\n", addr, p)
-		return c.tailCallIndirectAddrAndRet("%" + addr)
+		return c.tailCallIndirectAddrAndRet(em.PtrToInt(p, "i64"))
 	}
-	s = strings.TrimSuffix(s, "(SB)")
-	callee := c.resolve(s)
+	callee := c.resolve(strings.TrimSuffix(s, "(SB)"))
 	csig, ok := c.sigs[callee]
 	if !ok {
-		// Cross-package trampoline (e.g. sync/atomic -> internal/runtime/atomic).
-		// If we don't have an explicit signature, fall back to caller signature.
 		csig = c.sig
 		csig.Name = callee
 	}
 	callee = asm.FuncSigSymbol(callee, csig)
 
-	args := make([]string, 0, len(csig.Args))
-	for i := 0; i < len(csig.Args); i++ {
-		// If ArgRegs is empty, default to register-based passing (ABIInternal-ish)
-		// because most intra-asm tailcalls depend on explicit register setup.
-		//
-		// Exception: for tailcalls to Go functions with an identical signature,
-		// use the current function's LLVM args. This matches stdlib patterns like
-		// "JMP ·countGeneric(SB)" that happen before any register shuffling and
-		// are stack-ABI tailcalls in the original asm.
-		useLLVMArgs := false
-		if len(csig.ArgRegs) == 0 && len(csig.Args) == len(c.sig.Args) && csig.Ret == c.sig.Ret {
-			same := true
-			for j := 0; j < len(csig.Args); j++ {
-				if csig.Args[j] != c.sig.Args[j] {
-					same = false
-					break
-				}
-			}
-			useLLVMArgs = same
+	useLLVMArgs := len(csig.ArgRegs) == 0 && len(csig.Args) == len(c.sig.Args) && csig.Ret == c.sig.Ret
+	for j := 0; useLLVMArgs && j < len(csig.Args); j++ {
+		if csig.Args[j] != c.sig.Args[j] {
+			useLLVMArgs = false
 		}
+	}
+	sysV := []asm.Reg{asm.DI, asm.SI, asm.DX, asm.CX, asm.Reg("R8"), asm.Reg("R9")}
+	args := make([]string, 0, len(csig.Args))
+	for i, toTy := range csig.Args {
 		if useLLVMArgs {
 			if i >= len(c.sig.Args) {
 				return fmt.Errorf("amd64 tailcall %q: need %d args, caller has %d", callee, len(csig.Args), len(c.sig.Args))
 			}
-			fromTy := c.sig.Args[i]
-			fromVal := fmt.Sprintf("%%arg%d", i)
-			toTy := csig.Args[i]
-			if fromTy == toTy {
-				args = append(args, fmt.Sprintf("%s %s", toTy, fromVal))
-				continue
+			val, err := c.castScalarValue(c.sig.Args[i], fmt.Sprintf("%%arg%d", i), toTy)
+			if err != nil {
+				return fmt.Errorf("amd64 tailcall %q: unsupported arg cast %s -> %s", callee, c.sig.Args[i], toTy)
 			}
-			t := c.newTmp()
-			switch {
-			case fromTy == asm.I64 && (toTy == asm.I1 || toTy == asm.I8 || toTy == asm.I16 || toTy == asm.I32):
-				fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to %s\n", t, fromVal, toTy)
-				args = append(args, fmt.Sprintf("%s %%%s", toTy, t))
-			case (fromTy == asm.I1 || fromTy == asm.I8 || fromTy == asm.I16 || fromTy == asm.I32) && toTy == asm.I64:
-				fmt.Fprintf(c.b, "  %%%s = zext %s %s to i64\n", t, fromTy, fromVal)
-				args = append(args, fmt.Sprintf("i64 %%%s", t))
-			case fromTy == asm.I64 && toTy == asm.Ptr:
-				fmt.Fprintf(c.b, "  %%%s = inttoptr i64 %s to ptr\n", t, fromVal)
-				args = append(args, fmt.Sprintf("ptr %%%s", t))
-			case fromTy == asm.Ptr && toTy == asm.I64:
-				fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %s to i64\n", t, fromVal)
-				args = append(args, fmt.Sprintf("i64 %%%s", t))
-			default:
-				return fmt.Errorf("amd64 tailcall %q: unsupported arg cast %s -> %s", callee, fromTy, toTy)
-			}
+			args = append(args, fmt.Sprintf("%s %s", toTy, val))
 			continue
 		}
-
-		r := asm.Reg("")
+		var r asm.Reg
 		if i < len(csig.ArgRegs) {
 			r = csig.ArgRegs[i]
+		} else if i < len(sysV) {
+			r = sysV[i]
 		} else {
-			// Default SysV-ish register order: DI, SI, DX, CX, R8, R9.
-			x86 := []asm.Reg{asm.DI, asm.SI, asm.DX, asm.CX, asm.Reg("R8"), asm.Reg("R9")}
-			if i >= len(x86) {
-				return fmt.Errorf("amd64 tailcall: missing arg reg for %q arg %d", callee, i)
-			}
-			r = x86[i]
+			return fmt.Errorf("amd64 tailcall: missing arg reg for %q arg %d", callee, i)
 		}
 		v, err := c.loadReg(r)
 		if err != nil {
 			return err
 		}
-		switch csig.Args[i] {
-		case asm.I64:
-			args = append(args, "i64 "+v)
-		case asm.I1:
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i1\n", t, v)
-			args = append(args, "i1 %"+t)
-		case asm.I8:
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i8\n", t, v)
-			args = append(args, "i8 %"+t)
-		case asm.I16:
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i16\n", t, v)
-			args = append(args, "i16 %"+t)
-		case asm.I32:
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = trunc i64 %s to i32\n", t, v)
-			args = append(args, "i32 %"+t)
-		case asm.Ptr:
-			t := c.newTmp()
-			fmt.Fprintf(c.b, "  %%%s = inttoptr i64 %s to ptr\n", t, v)
-			args = append(args, "ptr %"+t)
-		default:
-			return fmt.Errorf("amd64 tailcall unsupported arg type %q", csig.Args[i])
+		val, err := c.castI64RegToArg(v, toTy)
+		if err != nil {
+			return fmt.Errorf("amd64 tailcall unsupported arg type %q", toTy)
 		}
+		args = append(args, fmt.Sprintf("%s %s", toTy, val))
 	}
 
 	if csig.Ret == asm.Void {
-		fmt.Fprintf(c.b, "  call void %s(%s)\n", asm.LLVMGlobal(callee), strings.Join(args, ", "))
-		// If caller returns via classic FP result slots, return from those after the call.
+		em.CallVoid(asm.LLVMGlobal(callee), strings.Join(args, ", "))
 		if len(c.fpResults) > 0 {
 			return c.lowerRET()
 		}
@@ -631,35 +491,15 @@ func (c *amd64Ctx) tailCallAndRet(symOp asm.Operand) error {
 		return fmt.Errorf("amd64 tailcall to %q returns void but caller expects %s", callee, c.sig.Ret)
 	}
 
-	t := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = call %s %s(%s)\n", t, csig.Ret, asm.LLVMGlobal(callee), strings.Join(args, ", "))
+	res := em.Call(string(csig.Ret), asm.LLVMGlobal(callee), strings.Join(args, ", "))
 	if c.sig.Ret == asm.Void {
 		c.b.WriteString("  ret void\n")
 		return nil
 	}
-	if c.sig.Ret != csig.Ret {
-		conv := c.newTmp()
-		switch {
-		case csig.Ret == asm.I64 && (c.sig.Ret == asm.I1 || c.sig.Ret == asm.I8 || c.sig.Ret == asm.I16 || c.sig.Ret == asm.I32):
-			fmt.Fprintf(c.b, "  %%%s = trunc i64 %%%s to %s\n", conv, t, c.sig.Ret)
-			fmt.Fprintf(c.b, "  ret %s %%%s\n", c.sig.Ret, conv)
-			return nil
-		case (csig.Ret == asm.I1 || csig.Ret == asm.I8 || csig.Ret == asm.I16 || csig.Ret == asm.I32) && c.sig.Ret == asm.I64:
-			fmt.Fprintf(c.b, "  %%%s = zext %s %%%s to i64\n", conv, csig.Ret, t)
-			fmt.Fprintf(c.b, "  ret i64 %%%s\n", conv)
-			return nil
-		case csig.Ret == asm.Ptr && c.sig.Ret == asm.I64:
-			fmt.Fprintf(c.b, "  %%%s = ptrtoint ptr %%%s to i64\n", conv, t)
-			fmt.Fprintf(c.b, "  ret i64 %%%s\n", conv)
-			return nil
-		case csig.Ret == asm.I64 && c.sig.Ret == asm.Ptr:
-			fmt.Fprintf(c.b, "  %%%s = inttoptr i64 %%%s to ptr\n", conv, t)
-			fmt.Fprintf(c.b, "  ret ptr %%%s\n", conv)
-			return nil
-		default:
-			return fmt.Errorf("amd64 tailcall return type mismatch for %q: caller %s, callee %s", callee, c.sig.Ret, csig.Ret)
-		}
+	retVal, err := c.castScalarValue(csig.Ret, res, c.sig.Ret)
+	if err != nil {
+		return fmt.Errorf("amd64 tailcall return type mismatch for %q: caller %s, callee %s", callee, c.sig.Ret, csig.Ret)
 	}
-	fmt.Fprintf(c.b, "  ret %s %%%s\n", c.sig.Ret, t)
+	fmt.Fprintf(c.b, "  ret %s %s\n", c.sig.Ret, retVal)
 	return nil
 }

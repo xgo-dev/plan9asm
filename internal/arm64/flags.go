@@ -2,167 +2,58 @@ package arm64
 
 import (
 	"fmt"
-	"github.com/xgo-dev/plan9asm/internal/asm"
 	"strings"
+
+	"github.com/xgo-dev/plan9asm/internal/asm"
 )
 
 func (c *arm64Ctx) storeFlag(slot string, v string) {
-	fmt.Fprintf(c.b, "  store i1 %s, ptr %s\n", v, slot)
+	asm.NewIREmitter(c.b, c.newTmp).Store("i1", v, slot)
 }
 
-func (c *arm64Ctx) setFlagsSub(dst, src, res string) {
-	// NZCV for subtraction:
-	// Z: res==0
-	// N: res<0 (signed)
-	// C: dst >= src (unsigned, no borrow)
-	// V: signed overflow for dst - src
+func (c *arm64Ctx) setFlagsArith(ty, dst, src, res string, isAdd bool) {
 	c.flagsDefined = flagAll
-
-	z := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp eq i64 %s, 0\n", z, res)
-	n := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp slt i64 %s, 0\n", n, res)
-	carry := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp uge i64 %s, %s\n", carry, dst, src)
-
-	// overflow = ((dst ^ src) & (dst ^ res)) < 0
-	x1 := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = xor i64 %s, %s\n", x1, dst, src)
-	x2 := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = xor i64 %s, %s\n", x2, dst, res)
-	x3 := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = and i64 %%%s, %%%s\n", x3, x1, x2)
-	ov := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp slt i64 %%%s, 0\n", ov, x3)
-
-	c.storeFlag(c.flagsZSlot, "%"+z)
-	c.storeFlag(c.flagsNSlot, "%"+n)
-	c.storeFlag(c.flagsCSlot, "%"+carry)
-	c.storeFlag(c.flagsVSlot, "%"+ov)
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	z := em.ICmp("eq", ty, res, "0")
+	n := em.ICmp("slt", ty, res, "0")
+	var carry, x1 string
+	if isAdd {
+		carry = em.ICmp("ult", ty, res, dst)
+		x1 = em.Bin("xor", ty, em.Bin("xor", ty, dst, src), "-1")
+	} else {
+		carry = em.ICmp("uge", ty, dst, src)
+		x1 = em.Bin("xor", ty, dst, src)
+	}
+	ov := em.ICmp("slt", ty, em.Bin("and", ty, x1, em.Bin("xor", ty, dst, res)), "0")
+	c.storeFlag(c.flagsZSlot, z)
+	c.storeFlag(c.flagsNSlot, n)
+	c.storeFlag(c.flagsCSlot, carry)
+	c.storeFlag(c.flagsVSlot, ov)
 }
 
-func (c *arm64Ctx) setFlagsSub32(dst, src, res string) {
-	// SUBSW computes NZCV from the low 32 bits, before the architectural
-	// zero-extension of the result into the 64-bit register file.
-	c.flagsDefined = flagAll
-
-	z := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp eq i32 %s, 0\n", z, res)
-	n := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp slt i32 %s, 0\n", n, res)
-	carry := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp uge i32 %s, %s\n", carry, dst, src)
-	x1 := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = xor i32 %s, %s\n", x1, dst, src)
-	x2 := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = xor i32 %s, %s\n", x2, dst, res)
-	x3 := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = and i32 %%%s, %%%s\n", x3, x1, x2)
-	ov := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp slt i32 %%%s, 0\n", ov, x3)
-
-	c.storeFlag(c.flagsZSlot, "%"+z)
-	c.storeFlag(c.flagsNSlot, "%"+n)
-	c.storeFlag(c.flagsCSlot, "%"+carry)
-	c.storeFlag(c.flagsVSlot, "%"+ov)
-}
-
-func (c *arm64Ctx) setFlagsAdd(dst, src, res string) {
-	// NZCV for addition:
-	// Z: res==0
-	// N: res<0 (signed)
-	// C: carry out (unsigned overflow) => res < dst
-	// V: signed overflow for dst + src
-	c.flagsDefined = flagAll
-
-	z := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp eq i64 %s, 0\n", z, res)
-	n := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp slt i64 %s, 0\n", n, res)
-	carry := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp ult i64 %s, %s\n", carry, res, dst)
-
-	// overflow = (~(dst ^ src) & (dst ^ res)) < 0
-	x1 := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = xor i64 %s, %s\n", x1, dst, src)
-	nx1 := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = xor i64 %%%s, -1\n", nx1, x1)
-	x2 := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = xor i64 %s, %s\n", x2, dst, res)
-	x3 := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = and i64 %%%s, %%%s\n", x3, nx1, x2)
-	ov := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp slt i64 %%%s, 0\n", ov, x3)
-
-	c.storeFlag(c.flagsZSlot, "%"+z)
-	c.storeFlag(c.flagsNSlot, "%"+n)
-	c.storeFlag(c.flagsCSlot, "%"+carry)
-	c.storeFlag(c.flagsVSlot, "%"+ov)
-}
-
-func (c *arm64Ctx) setFlagsAdd32(dst, src, res string) {
-	c.flagsDefined = flagAll
-
-	z := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp eq i32 %s, 0\n", z, res)
-	n := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp slt i32 %s, 0\n", n, res)
-	carry := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp ult i32 %s, %s\n", carry, res, dst)
-
-	x1 := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = xor i32 %s, %s\n", x1, dst, src)
-	nx1 := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = xor i32 %%%s, -1\n", nx1, x1)
-	x2 := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = xor i32 %s, %s\n", x2, dst, res)
-	x3 := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = and i32 %%%s, %%%s\n", x3, nx1, x2)
-	ov := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp slt i32 %%%s, 0\n", ov, x3)
-
-	c.storeFlag(c.flagsZSlot, "%"+z)
-	c.storeFlag(c.flagsNSlot, "%"+n)
-	c.storeFlag(c.flagsCSlot, "%"+carry)
-	c.storeFlag(c.flagsVSlot, "%"+ov)
-}
+func (c *arm64Ctx) setFlagsSub(dst, src, res string)   { c.setFlagsArith("i64", dst, src, res, false) }
+func (c *arm64Ctx) setFlagsSub32(dst, src, res string) { c.setFlagsArith("i32", dst, src, res, false) }
+func (c *arm64Ctx) setFlagsAdd(dst, src, res string)   { c.setFlagsArith("i64", dst, src, res, true) }
+func (c *arm64Ctx) setFlagsAdd32(dst, src, res string) { c.setFlagsArith("i32", dst, src, res, true) }
 
 // setFlagsAddWithCarry computes exact AArch64 AddWithCarry(x, y, cIn) NZCV flags
 // for ADCS/ADCSW (y=src), SBCS/SBCSW (y=~src), and NGCS/NGCSW (x=0, y=~src).
 func (c *arm64Ctx) setFlagsAddWithCarry(width uint16, x, y, cIn, res string) {
 	c.flagsDefined = flagAll
-
-	ty, wideTy, shift := "i64", "i128", 64
+	ty, wideTy, shift := "i64", "i128", "64"
 	if width == 32 {
-		ty, wideTy, shift = "i32", "i64", 32
+		ty, wideTy, shift = "i32", "i64", "32"
 	}
-
-	z := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp eq %s %s, 0\n", z, ty, res)
-	n := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp slt %s %s, 0\n", n, ty, res)
-
-	xu, yu, cu, u1, u2, ush, carry := c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = zext %s %s to %s\n", xu, ty, x, wideTy)
-	fmt.Fprintf(c.b, "  %%%s = zext %s %s to %s\n", yu, ty, y, wideTy)
-	fmt.Fprintf(c.b, "  %%%s = zext i1 %s to %s\n", cu, cIn, wideTy)
-	fmt.Fprintf(c.b, "  %%%s = add %s %%%s, %%%s\n", u1, wideTy, xu, yu)
-	fmt.Fprintf(c.b, "  %%%s = add %s %%%s, %%%s\n", u2, wideTy, u1, cu)
-	fmt.Fprintf(c.b, "  %%%s = lshr %s %%%s, %d\n", ush, wideTy, u2, shift)
-	fmt.Fprintf(c.b, "  %%%s = icmp ne %s %%%s, 0\n", carry, wideTy, ush)
-
-	xs, ys, s1, s2, rs, ov := c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = sext %s %s to %s\n", xs, ty, x, wideTy)
-	fmt.Fprintf(c.b, "  %%%s = sext %s %s to %s\n", ys, ty, y, wideTy)
-	fmt.Fprintf(c.b, "  %%%s = add %s %%%s, %%%s\n", s1, wideTy, xs, ys)
-	fmt.Fprintf(c.b, "  %%%s = add %s %%%s, %%%s\n", s2, wideTy, s1, cu)
-	fmt.Fprintf(c.b, "  %%%s = sext %s %s to %s\n", rs, ty, res, wideTy)
-	fmt.Fprintf(c.b, "  %%%s = icmp ne %s %%%s, %%%s\n", ov, wideTy, s2, rs)
-
-	c.storeFlag(c.flagsZSlot, "%"+z)
-	c.storeFlag(c.flagsNSlot, "%"+n)
-	c.storeFlag(c.flagsCSlot, "%"+carry)
-	c.storeFlag(c.flagsVSlot, "%"+ov)
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	cu := em.ZExt("i1", cIn, wideTy)
+	u2 := em.Bin("add", wideTy, em.Bin("add", wideTy, em.ZExt(ty, x, wideTy), em.ZExt(ty, y, wideTy)), cu)
+	carry := em.ICmp("ne", wideTy, em.Bin("lshr", wideTy, u2, shift), "0")
+	s2 := em.Bin("add", wideTy, em.Bin("add", wideTy, em.SExt(ty, x, wideTy), em.SExt(ty, y, wideTy)), cu)
+	ov := em.ICmp("ne", wideTy, s2, em.SExt(ty, res, wideTy))
+	c.storeFlag(c.flagsZSlot, em.ICmp("eq", ty, res, "0"))
+	c.storeFlag(c.flagsNSlot, em.ICmp("slt", ty, res, "0"))
+	c.storeFlag(c.flagsCSlot, carry)
+	c.storeFlag(c.flagsVSlot, ov)
 }
 
 func (c *arm64Ctx) setConditionalCompareFlags(cond, lhs, rhs string, nzcv int64, word, add bool) error {
@@ -170,81 +61,51 @@ func (c *arm64Ctx) setConditionalCompareFlags(cond, lhs, rhs string, nzcv int64,
 	if err != nil {
 		return err
 	}
-	typeName := "i64"
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	ty := "i64"
 	if word {
-		typeName = "i32"
+		ty = "i32"
 	}
-	result := c.newTmp()
+	op, carryPred := "sub", "uge"
 	if add {
-		fmt.Fprintf(c.b, "  %%%s = add %s %s, %s\n", result, typeName, lhs, rhs)
+		op, carryPred = "add", "ult"
+	}
+	res := em.Bin(op, ty, lhs, rhs)
+	z := em.ICmp("eq", ty, res, "0")
+	n := em.ICmp("slt", ty, res, "0")
+	var carry string
+	if add {
+		carry = em.ICmp(carryPred, ty, res, lhs)
 	} else {
-		fmt.Fprintf(c.b, "  %%%s = sub %s %s, %s\n", result, typeName, lhs, rhs)
+		carry = em.ICmp(carryPred, ty, lhs, rhs)
 	}
-	z := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp eq %s %%%s, 0\n", z, typeName, result)
-	n := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp slt %s %%%s, 0\n", n, typeName, result)
-	carry := c.newTmp()
+	x1 := em.Bin("xor", ty, lhs, rhs)
 	if add {
-		fmt.Fprintf(c.b, "  %%%s = icmp ult %s %%%s, %s\n", carry, typeName, result, lhs)
-	} else {
-		fmt.Fprintf(c.b, "  %%%s = icmp uge %s %s, %s\n", carry, typeName, lhs, rhs)
+		x1 = em.Bin("xor", ty, x1, "-1")
 	}
-	x1 := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = xor %s %s, %s\n", x1, typeName, lhs, rhs)
-	if add {
-		nx1 := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = xor %s %%%s, -1\n", nx1, typeName, x1)
-		x1 = nx1
-	}
-	x2 := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = xor %s %s, %%%s\n", x2, typeName, lhs, result)
-	x3 := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = and %s %%%s, %%%s\n", x3, typeName, x1, x2)
-	v := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp slt %s %%%s, 0\n", v, typeName, x3)
-
-	selectFlag := func(computed string, fallback bool) string {
-		selected := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = select i1 %s, i1 %s, i1 %t\n", selected, predicate, computed, fallback)
-		return "%" + selected
+	v := em.ICmp("slt", ty, em.Bin("and", ty, x1, em.Bin("xor", ty, lhs, res)), "0")
+	sel := func(computed string, fallback bool) string {
+		return em.Select(predicate, "i1", computed, fmt.Sprintf("%t", fallback))
 	}
 	c.flagsDefined = flagAll
-	c.storeFlag(c.flagsNSlot, selectFlag("%"+n, nzcv&8 != 0))
-	c.storeFlag(c.flagsZSlot, selectFlag("%"+z, nzcv&4 != 0))
-	c.storeFlag(c.flagsCSlot, selectFlag("%"+carry, nzcv&2 != 0))
-	c.storeFlag(c.flagsVSlot, selectFlag("%"+v, nzcv&1 != 0))
+	c.storeFlag(c.flagsNSlot, sel(n, nzcv&8 != 0))
+	c.storeFlag(c.flagsZSlot, sel(z, nzcv&4 != 0))
+	c.storeFlag(c.flagsCSlot, sel(carry, nzcv&2 != 0))
+	c.storeFlag(c.flagsVSlot, sel(v, nzcv&1 != 0))
 	return nil
 }
 
-func (c *arm64Ctx) setFlagsLogic(res string) {
-	// ANDS-like: update N/Z; set C/V to 0 (good enough for current corpus).
+func (c *arm64Ctx) setFlagsLogicTy(ty, res string) {
 	c.flagsDefined = flagAll
-
-	z := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp eq i64 %s, 0\n", z, res)
-	n := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp slt i64 %s, 0\n", n, res)
-
-	c.storeFlag(c.flagsZSlot, "%"+z)
-	c.storeFlag(c.flagsNSlot, "%"+n)
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	c.storeFlag(c.flagsZSlot, em.ICmp("eq", ty, res, "0"))
+	c.storeFlag(c.flagsNSlot, em.ICmp("slt", ty, res, "0"))
 	c.storeFlag(c.flagsCSlot, "false")
 	c.storeFlag(c.flagsVSlot, "false")
 }
 
-func (c *arm64Ctx) setFlagsLogic32(res string) {
-	c.flagsDefined = flagAll
-
-	z := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp eq i32 %s, 0\n", z, res)
-	n := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = icmp slt i32 %s, 0\n", n, res)
-
-	c.storeFlag(c.flagsZSlot, "%"+z)
-	c.storeFlag(c.flagsNSlot, "%"+n)
-	c.storeFlag(c.flagsCSlot, "false")
-	c.storeFlag(c.flagsVSlot, "false")
-}
+func (c *arm64Ctx) setFlagsLogic(res string)   { c.setFlagsLogicTy("i64", res) }
+func (c *arm64Ctx) setFlagsLogic32(res string) { c.setFlagsLogicTy("i32", res) }
 
 func (c *arm64Ctx) condValue(cond string) (string, error) {
 	if cond == "AL" || cond == "NV" {
@@ -253,71 +114,34 @@ func (c *arm64Ctx) condValue(cond string) (string, error) {
 	if err := c.requireFlags(cond); err != nil {
 		return "", err
 	}
-	ldN := c.newTmp()
-	ldZ := c.newTmp()
-	ldC := c.newTmp()
-	ldV := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = load i1, ptr %s\n", ldN, c.flagsNSlot)
-	fmt.Fprintf(c.b, "  %%%s = load i1, ptr %s\n", ldZ, c.flagsZSlot)
-	fmt.Fprintf(c.b, "  %%%s = load i1, ptr %s\n", ldC, c.flagsCSlot)
-	fmt.Fprintf(c.b, "  %%%s = load i1, ptr %s\n", ldV, c.flagsVSlot)
-
-	n := "%" + ldN
-	z := "%" + ldZ
-	carry := "%" + ldC
-	v := "%" + ldV
-
-	not := func(x string) string {
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = xor i1 %s, true\n", t, x)
-		return "%" + t
-	}
-	and := func(a, b string) string {
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = and i1 %s, %s\n", t, a, b)
-		return "%" + t
-	}
-	or := func(a, b string) string {
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = or i1 %s, %s\n", t, a, b)
-		return "%" + t
-	}
-	xor := func(a, b string) string {
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = xor i1 %s, %s\n", t, a, b)
-		return "%" + t
-	}
-	eq := func(a, b string) string {
-		t := c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = icmp eq i1 %s, %s\n", t, a, b)
-		return "%" + t
-	}
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	n := em.Load("i1", c.flagsNSlot)
+	z := em.Load("i1", c.flagsZSlot)
+	carry := em.Load("i1", c.flagsCSlot)
+	v := em.Load("i1", c.flagsVSlot)
+	not := func(x string) string { return em.Bin("xor", "i1", x, "true") }
 
 	switch strings.ToUpper(cond) {
 	case "EQ":
 		return z, nil
 	case "NE":
 		return not(z), nil
-	case "CS":
+	case "CS", "HS":
 		return carry, nil
-	case "HS":
-		return carry, nil
-	case "LO":
-		return not(carry), nil
-	case "CC":
+	case "LO", "CC":
 		return not(carry), nil
 	case "HI":
-		return and(carry, not(z)), nil
+		return em.Bin("and", "i1", carry, not(z)), nil
 	case "LS":
-		return or(not(carry), z), nil
+		return em.Bin("or", "i1", not(carry), z), nil
 	case "LT":
-		return xor(n, v), nil
+		return em.Bin("xor", "i1", n, v), nil
 	case "GE":
-		return eq(n, v), nil
+		return em.ICmp("eq", "i1", n, v), nil
 	case "GT":
-		return and(not(z), eq(n, v)), nil
+		return em.Bin("and", "i1", not(z), em.ICmp("eq", "i1", n, v)), nil
 	case "LE":
-		return or(z, xor(n, v)), nil
+		return em.Bin("or", "i1", z, em.Bin("xor", "i1", n, v)), nil
 	case "MI":
 		return n, nil
 	case "PL":
@@ -352,7 +176,7 @@ type flagBlock struct {
 }
 
 func (c *arm64Ctx) requireFlags(op string) error {
-	need := flagC // ADC, SBC, NGC and carry-only conditions.
+	need := flagC
 	switch op {
 	case "MRS NZCV", "HI", "LS":
 		need = flagAll
@@ -437,21 +261,19 @@ func (c *arm64Ctx) validateFlagInputs(flows []flagBlock) error {
 }
 
 func (c *arm64Ctx) packNZCV() string {
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	out := "0"
 	for i, slot := range []string{c.flagsNSlot, c.flagsZSlot, c.flagsCSlot, c.flagsVSlot} {
-		bit, z, sh, or := c.newTmp(), c.newTmp(), c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = load i1, ptr %s\n  %%%s = zext i1 %%%s to i64\n", bit, slot, z, bit)
-		fmt.Fprintf(c.b, "  %%%s = shl i64 %%%s, %d\n  %%%s = or i64 %s, %%%s\n", sh, z, 31-i, or, out, sh)
-		out = "%" + or
+		sh := em.Bin("shl", "i64", em.ZExt("i1", em.Load("i1", slot), "i64"), fmt.Sprintf("%d", 31-i))
+		out = em.Bin("or", "i64", out, sh)
 	}
 	return out
 }
 
 func (c *arm64Ctx) unpackNZCV(value string) {
+	em := asm.NewIREmitter(c.b, c.newTmp)
 	for i, slot := range []string{c.flagsNSlot, c.flagsZSlot, c.flagsCSlot, c.flagsVSlot} {
-		sh, bit := c.newTmp(), c.newTmp()
-		fmt.Fprintf(c.b, "  %%%s = lshr i64 %s, %d\n  %%%s = trunc i64 %%%s to i1\n", sh, value, 31-i, bit, sh)
-		c.storeFlag(slot, "%"+bit)
+		c.storeFlag(slot, em.Trunc("i64", em.Bin("lshr", "i64", value, fmt.Sprintf("%d", 31-i)), "i1"))
 	}
 	c.flagsDefined = flagAll
 }
