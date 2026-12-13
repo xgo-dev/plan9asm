@@ -492,6 +492,22 @@ func TestX86StrictAllocasAndImplicitRegsCoverage(t *testing.T) {
 		}
 	})
 
+	t.Run("386_jmp_to_symbol_offset_allocates_stack", func(t *testing.T) {
+		src := "TEXT ·tail(SB),NOSPLIT,$0-0\n\tJMP sym+8(SB)\n"
+		f, err := asm.Parse(asm.ArchAMD64, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		sig := asm.FuncSig{Name: "example.tail", Ret: asm.Void}
+		if err := TranslateFunc(&out, f.Funcs[0], sig, testResolveSym("example"), nil, "386", "i386-unknown-linux-gnu", asm.X87Auto, false); err != nil {
+			t.Fatalf("TranslateFunc(JMP sym+8(SB)): %v", err)
+		}
+		if ir := out.String(); !strings.Contains(ir, "%local_stack = alloca") || !strings.Contains(ir, "call i32 ") {
+			t.Fatalf("expected local stack and 386 indirect call, got:\n%s", ir)
+		}
+	})
+
 	t.Run("386_indirect_call_passes_stack_args_and_rejects_indeterminate_abi", func(t *testing.T) {
 		src := `TEXT ·pushAndCall(SB),NOSPLIT,$0-0
 	PUSHL	$7

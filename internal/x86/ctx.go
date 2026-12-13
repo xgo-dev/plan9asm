@@ -234,35 +234,24 @@ func (c *amd64Ctx) isKnownBlock(name string) bool {
 }
 
 func (c *amd64Ctx) isIndirectCallOrJump(op string, ins asm.Instr) bool {
-	if len(ins.Args) != 1 {
+	if len(ins.Args) != 1 || (op != "CALL" && op != "JMP") {
 		return false
 	}
 	arg := ins.Args[0]
-	switch op {
-	case "CALL":
-		switch arg.Kind {
-		case asm.OpReg, asm.OpMem:
+	switch arg.Kind {
+	case asm.OpSym:
+		s := strings.TrimSpace(arg.Sym)
+		if strings.HasPrefix(s, "*") {
 			return true
-		case asm.OpSym:
-			s := strings.TrimSpace(arg.Sym)
-			if strings.HasPrefix(s, "*") {
-				return true
-			}
-			if base, off, ok := asm.ParseSBRef(s); ok && base != "" && off != 0 {
-				return true
-			}
 		}
-	case "JMP":
-		switch arg.Kind {
-		case asm.OpReg:
-			return !c.isKnownBlock(string(arg.Reg))
-		case asm.OpMem:
-			return !strings.EqualFold(string(arg.Mem.Base), "PC")
-		case asm.OpImm:
-			return true
-		case asm.OpSym:
-			return strings.HasPrefix(strings.TrimSpace(arg.Sym), "*")
-		}
+		base, off, ok := asm.ParseSBRef(s)
+		return ok && base != "" && off != 0
+	case asm.OpReg:
+		return op == "CALL" || !c.isKnownBlock(string(arg.Reg))
+	case asm.OpMem:
+		return op == "CALL" || !strings.EqualFold(string(arg.Mem.Base), "PC")
+	case asm.OpImm:
+		return op == "JMP"
 	}
 	return false
 }
