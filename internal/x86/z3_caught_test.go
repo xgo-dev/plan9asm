@@ -295,3 +295,111 @@ func TestImplicitDIAllocatedForPopalAndMaskmov(t *testing.T) {
 		}
 	}
 }
+
+func TestX86StrictAllocasAndImplicitRegsCoverage(t *testing.T) {
+	if len(AllOpSpecs()) == 0 {
+		t.Fatalf("AllOpSpecs() returned empty slice")
+	}
+
+	// Verify strictAllocas fails closed on every register file when scanUsedRegs missed a register.
+	fn := asm.Func{
+		Instrs: []asm.Instr{
+			{Op: "MOVQ", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.AX}, {Kind: asm.OpReg, Reg: asm.AX}}},
+		},
+	}
+	sig := asm.FuncSig{Name: "example.strict", Args: []asm.LLVMType{asm.I64}, ArgRegs: []asm.Reg{asm.AX}, Ret: asm.Void}
+	var b strings.Builder
+	c := newAMD64Ctx(&b, fn, sig, testResolveSym("example"), nil, false)
+	if err := c.emitEntryAllocas(); err != nil {
+		t.Fatalf("emitEntryAllocas error = %v", err)
+	}
+	if _, err := c.loadReg(asm.Reg("R15")); err == nil {
+		t.Fatalf("expected strictAllocas error on unallocated GP read")
+	}
+	if err := c.storeRegUnchecked(asm.Reg("R15"), "0"); err == nil {
+		t.Fatalf("expected strictAllocas error on unallocated GP write")
+	}
+	if _, err := c.loadY(asm.Reg("Y7")); err == nil {
+		t.Fatalf("expected strictAllocas error on unallocated Y read")
+	}
+	if err := c.storeY(asm.Reg("Y7"), "<32 x i8> zeroinitializer"); err == nil {
+		t.Fatalf("expected strictAllocas error on unallocated Y write")
+	}
+	if _, err := c.loadX(asm.Reg("X7")); err == nil {
+		t.Fatalf("expected strictAllocas error on unallocated X read")
+	}
+	if _, err := c.loadK(asm.Reg("K3")); err == nil {
+		t.Fatalf("expected strictAllocas error on unallocated K read")
+	}
+	if err := c.storeK(asm.Reg("K3"), "0"); err == nil {
+		t.Fatalf("expected strictAllocas error on unallocated K write")
+	}
+	if got := c.loadRegOrZero(asm.Reg("R15")); got != "0" {
+		t.Fatalf("loadRegOrZero(R15) = %q, want 0", got)
+	}
+	if got, err := c.loadRetFloatRegTyped(0, asm.LLVMType("double")); err != nil || got != asm.LLVMZeroValue(asm.LLVMType("double")) {
+		t.Fatalf("loadRetFloatRegTyped(unallocated) = (%q, %v), want (%q, nil)", got, err, asm.LLVMZeroValue(asm.LLVMType("double")))
+	}
+	if got, err := c.addrFromPlainMem(asm.MemRef{Segment: asm.GS, Off: 0x30}); err != nil || got == "" {
+		t.Fatalf("addrFromPlainMem(0x30(GS)) = (%q, %v)", got, err)
+	}
+	// Non-strict fallback for K regs (used by direct helper unit tests).
+	c.strictAllocas = false
+	if got, err := c.loadK(asm.Reg("K3")); err != nil || got != "0" {
+		t.Fatalf("non-strict loadK(K3) = (%q, %v), want (0, nil)", got, err)
+	}
+	if err := c.storeK(asm.Reg("K3"), "1"); err != nil {
+		t.Fatalf("non-strict storeK(K3) error = %v", err)
+	}
+
+	// Verify V4FMADDPS.BCST (dotted op), 386 INT $0x80, and KSHIFTLB imm >= width saturation.
+	t.Run("v4fmaddps_bcst_and_kshift", func(t *testing.T) {
+		src := `TEXT ·v4k(SB),NOSPLIT,$0-16
+	MOVQ	ptr+0(FP), SI
+	V4FMADDPS.BCST	0(SI), Z0, Z4
+	KMOVB	AX, K1
+	KSHIFTLB	$8, K1, K2
+	KSHIFTLB	$2, K1, K3
+	RET
+`
+		f, err := asm.Parse(asm.ArchAMD64, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		s := asm.FuncSig{
+			Name:  "example.v4k",
+			Args:  []asm.LLVMType{asm.Ptr},
+			Ret:   asm.Void,
+			Frame: asm.FrameLayout{Params: []asm.FrameSlot{{Offset: 0, Type: asm.Ptr, Index: 0, Field: -1}}},
+		}
+		if err := TranslateFunc(&out, f.Funcs[0], s, testResolveSym("example"), nil, "amd64", "", asm.X87Auto, false); err != nil {
+			t.Fatalf("TranslateFunc error = %v", err)
+		}
+		ir := out.String()
+		if !strings.Contains(ir, "%z3 = alloca <64 x i8>") || !strings.Contains(ir, "store i64 0, ptr %k2") {
+			t.Fatalf("unexpected IR:\n%s", ir)
+		}
+	})
+
+	t.Run("386_int80_allocates_implicit_gprs", func(t *testing.T) {
+		src := `TEXT ·int80(SB),NOSPLIT,$0-0
+	INT	$0x80
+	RET
+`
+		f, err := asm.Parse(asm.ArchAMD64, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		s := asm.FuncSig{Name: "example.int80", Ret: asm.Void}
+		if err := TranslateFunc(&out, f.Funcs[0], s, testResolveSym("example"), nil, "386", "i386-unknown-linux-gnu", asm.X87Auto, false); err != nil {
+			t.Fatalf("TranslateFunc(INT 0x80) error = %v", err)
+		}
+		for _, reg := range []string{"AX", "BX", "CX", "DX", "SI", "DI", "BP"} {
+			if !strings.Contains(out.String(), "%reg_"+reg+" = alloca i64") {
+				t.Fatalf("missing %%reg_%s alloca for 386 INT $0x80:\n%s", reg, out.String())
+			}
+		}
+	})
+}

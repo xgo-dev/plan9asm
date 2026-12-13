@@ -225,3 +225,29 @@ func MergeOpSpecs(groups ...[]OpSpec) []OpSpec {
 	}
 	return out
 }
+
+// CollectOpSpecs returns the deduplicated union of all OpSpecs across tables,
+// sorted deterministically by uppercase opcode name.
+func CollectOpSpecs(tables ...*OpTable) []OpSpec {
+	seen := make(map[Op]OpSpec)
+	for _, tbl := range tables {
+		if tbl == nil {
+			continue
+		}
+		for op, spec := range tbl.specs {
+			if _, ok := seen[op]; !ok {
+				seen[op] = spec
+			}
+		}
+	}
+	ops := make([]Op, 0, len(seen))
+	for op := range seen {
+		ops = append(ops, op)
+	}
+	sort.Slice(ops, func(i, j int) bool { return ops[i] < ops[j] })
+	out := make([]OpSpec, len(ops))
+	for i, op := range ops {
+		out[i] = seen[op]
+	}
+	return out
+}

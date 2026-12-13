@@ -57,8 +57,8 @@ var arm64DeclarativeFPSpecs = asm.MergeOpSpecs(
 	[]asm.OpSpec{
 		{Op: "FMAXS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "maximum"},
 		{Op: "FMINS", Family: asm.FamilyFP, Width: 32, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "minimum"},
-		{Op: "FMAXD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "maxnum"},
-		{Op: "FMIND", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "minnum"},
+		{Op: "FMAXD", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "maximum"},
+		{Op: "FMIND", Family: asm.FamilyFP, Width: 64, Float: true, Effect: asm.EffectWriteOnly, LLVMOp: "minimum"},
 		{Op: "FCVTZSS", Family: asm.FamilyFP, Width: 64, SrcWidth: 32, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "f2i"},
 		{Op: "FCVTZSSW", Family: asm.FamilyFP, Width: 32, SrcWidth: 32, Signed: true, Effect: asm.EffectWriteZeroUpper, LLVMOp: "f2i"},
 		{Op: "FCVTZSD", Family: asm.FamilyFP, Width: 64, SrcWidth: 64, Signed: true, Effect: asm.EffectWriteOnly, LLVMOp: "f2i"},

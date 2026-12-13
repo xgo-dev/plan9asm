@@ -153,14 +153,13 @@ func (c *amd64Ctx) lowerBranch(bi int, ii int, op asm.Op, ins asm.Instr, emitBr 
 func (c *amd64Ctx) callIndirectAddr(addr string) error {
 	em := asm.NewIREmitter(c.b, c.newTmp)
 	fptr := em.IntToPtr("i64", addr)
-	di, _ := c.loadReg(asm.DI)
-	si, _ := c.loadReg(asm.SI)
-	dx, _ := c.loadReg(asm.DX)
-	cx, _ := c.loadReg(asm.CX)
-	r8, _ := c.loadReg(asm.Reg("R8"))
-	r9, _ := c.loadReg(asm.Reg("R9"))
+	argRegs := [6]asm.Reg{asm.DI, asm.SI, asm.DX, asm.CX, asm.Reg("R8"), asm.Reg("R9")}
+	var vals [6]string
+	for i, r := range argRegs {
+		vals[i] = c.loadRegOrZero(r)
+	}
 	// Model as a generic C-ABI style call carrying register arguments.
-	ret := em.Call("i64", fptr, fmt.Sprintf("i64 %s, i64 %s, i64 %s, i64 %s, i64 %s, i64 %s", di, si, dx, cx, r8, r9))
+	ret := em.Call("i64", fptr, fmt.Sprintf("i64 %s, i64 %s, i64 %s, i64 %s, i64 %s, i64 %s", vals[0], vals[1], vals[2], vals[3], vals[4], vals[5]))
 	return c.storeReg(asm.AX, ret)
 }
 
@@ -206,11 +205,8 @@ func (c *amd64Ctx) structArgFromSequentialRegs(aggTy asm.LLVMType, regs []asm.Re
 		if *regCursor >= len(regs) {
 			return "", fmt.Errorf("aggregate arg %s exceeds integer argument registers", aggTy)
 		}
-		value, err := c.loadReg(regs[*regCursor])
+		value := c.loadRegOrZero(regs[*regCursor])
 		*regCursor = *regCursor + 1
-		if err != nil {
-			return "", err
-		}
 		field, err := c.castI64RegToArg(value, fieldTy)
 		if err != nil {
 			return "", err
@@ -327,10 +323,7 @@ func (c *amd64Ctx) callSym(symOp asm.Operand) error {
 				r = x86GoABIRegs[regCursor]
 				regCursor++
 			}
-			v, err := c.loadReg(r)
-			if err != nil {
-				return err
-			}
+			v := c.loadRegOrZero(r)
 			value, err := c.castI64RegToArg(v, argTy)
 			if err != nil {
 				return fmt.Errorf("amd64 call unsupported arg type %q", argTy)
@@ -468,10 +461,7 @@ func (c *amd64Ctx) tailCallAndRet(symOp asm.Operand) error {
 		} else {
 			return fmt.Errorf("amd64 tailcall: missing arg reg for %q arg %d", callee, i)
 		}
-		v, err := c.loadReg(r)
-		if err != nil {
-			return err
-		}
+		v := c.loadRegOrZero(r)
 		val, err := c.castI64RegToArg(v, toTy)
 		if err != nil {
 			return fmt.Errorf("amd64 tailcall unsupported arg type %q", toTy)

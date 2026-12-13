@@ -36,6 +36,8 @@ func newAMD64CtxWithFuncForTest(t *testing.T, fn asm.Func, sig asm.FuncSig, sigs
 	if err := c.emitEntryAllocas(); err != nil {
 		t.Fatalf("emitEntryAllocas() error = %v", err)
 	}
+	// Synthetic direct-helper tests probe individual lowerers without populating fn.Instrs.
+	c.strictAllocas = false
 	return c, &b
 }
 
