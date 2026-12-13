@@ -161,27 +161,10 @@ func (c *amd64Ctx) indirectStarTargetAddr(s string) (string, error) {
 	return c.loadReg(asm.Reg(strings.ToUpper(inner)))
 }
 
-func isSysV386Triple(triple string) bool {
-	if isWindowsTriple(triple) {
-		return false
-	}
-	for _, p := range strings.Split(strings.ToLower(strings.TrimSpace(triple)), "-") {
-		base := strings.TrimRight(p, "0123456789.")
-		switch base {
-		case "linux", "freebsd", "netbsd", "openbsd", "dragonfly", "solaris", "illumos", "darwin", "android":
-			return true
-		}
-	}
-	return false
-}
-
 func (c *amd64Ctx) callIndirectAddr(addr string) error {
 	em := asm.NewIREmitter(c.b, c.newTmp)
 	fptr := c.ptrFromAddrI64(addr)
 	if c.goarch == "386" {
-		if !isSysV386Triple(c.targetTriple) {
-			return fmt.Errorf("%w: 386 indirect call has indeterminate calling convention for target %q", asm.ErrProbeNeedsContext, c.targetTriple)
-		}
 		if c.localStackSlot == "" {
 			return fmt.Errorf("386 indirect call requires simulated local stack for stack arguments")
 		}
@@ -194,8 +177,8 @@ func (c *amd64Ctx) callIndirectAddr(addr string) error {
 		for i := range vals {
 			vals[i] = em.LoadAlign("i32", c.spOffsetPtr(em, spPtr, int64(i*4)), 1)
 		}
-		// SysV i386 cdecl passes arguments on the stack at 0(SP), 4(SP), ...
-		// and returns a 32-bit integer in EAX.
+		// 386 stack-based calling conventions (SysV cdecl and Windows cdecl/stdcall)
+		// pass arguments at 0(SP), 4(SP), ... and return 32-bit integers in EAX.
 		ret := em.Call("i32", fptr, fmt.Sprintf("i32 %s, i32 %s, i32 %s, i32 %s, i32 %s, i32 %s", vals[0], vals[1], vals[2], vals[3], vals[4], vals[5]))
 		return c.storeReg(asm.AX, em.ZExt("i32", ret, "i64"))
 	}
