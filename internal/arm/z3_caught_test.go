@@ -77,3 +77,49 @@ func TestARMMulWOperandOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestARMMmulsUses64BitBorrow(t *testing.T) {
+	// ARMv7 SMMLS: Rd = ((Ra << 32) - SInt(Rn)*SInt(Rm))<63:32>.
+	// Must perform the subtraction in 64-bit so non-zero low32(prod) borrows from bit 32
+	// (e.g. R0=1, R1=1, R2=1 => ((1<<32)-1)>>32 == 0, NOT 1 - 0 == 1).
+	src := `TEXT ·mmuls(SB),NOSPLIT,$0-16
+	MOVW	a+0(FP), R0
+	MOVW	b+4(FP), R1
+	MOVW	acc+8(FP), R2
+	MMUL	R0, R1, R3
+	MMULA	R0, R1, R3, R4
+	MMULS	R0, R1, R4, R0
+	MOVW	R0, ret+12(FP)
+	RET
+`
+	file, err := asm.Parse(asm.ArchARM, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := asm.FuncSig{
+		Name: "example.mmuls",
+		Args: []asm.LLVMType{asm.I32, asm.I32, asm.I32},
+		Ret:  asm.I32,
+		Frame: asm.FrameLayout{
+			Params: []asm.FrameSlot{
+				{Offset: 0, Type: asm.I32, Index: 0, Field: -1},
+				{Offset: 4, Type: asm.I32, Index: 1, Field: -1},
+				{Offset: 8, Type: asm.I32, Index: 2, Field: -1},
+			},
+			Results: []asm.FrameSlot{{Offset: 12, Type: asm.I32, Index: 0, Field: -1}},
+		},
+	}
+	var b strings.Builder
+	if err := TranslateFunc(&b, file.Funcs[0], sig, func(s string) string { return s }, nil, false); err != nil {
+		t.Fatalf("TranslateFunc error = %v", err)
+	}
+	ir := b.String()
+	for _, want := range []string{"ashr i64 ", "shl i64 ", ", 32", "add i64 ", "sub i64 ", "lshr i64 "} {
+		if !strings.Contains(ir, want) {
+			t.Fatalf("expected 64-bit SMMUL/SMMLA/SMMLS lowering (%q), got:\n%s", want, ir)
+		}
+	}
+	if len(AllOpSpecs()) == 0 {
+		t.Fatalf("AllOpSpecs() returned empty slice")
+	}
+}

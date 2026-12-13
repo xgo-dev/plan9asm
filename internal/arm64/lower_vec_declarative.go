@@ -605,11 +605,16 @@ func (c *arm64Ctx) lowerNEONBinOp(spec asm.OpSpec, ins asm.Instr) error {
 		if err != nil {
 			return err
 		}
-		mask, onOne, onZero := dstV, rhs, lhs
+		// Plan 9 VBSL/VBIT/VBIF Vm, Vn, Vd encodes ARM64 bsl/bit/bif Vd, Vn, Vm
+		// where rhs = Vm (ins.Args[0]) and lhs = Vn (ins.Args[1]):
+		//   BSL: (Vd & Vn) | (~Vd & Vm)
+		//   BIT: (Vm & Vn) | (~Vm & Vd)
+		//   BIF: (Vm & Vd) | (~Vm & Vn)
+		mask, onOne, onZero := dstV, lhs, rhs
 		if spec.LLVMOp == "bit" {
-			mask, onOne, onZero = lhs, rhs, dstV
+			mask, onOne, onZero = rhs, lhs, dstV
 		} else if spec.LLVMOp == "bif" {
-			mask, onOne, onZero = lhs, dstV, rhs
+			mask, onOne, onZero = rhs, dstV, lhs
 		}
 		out = em.Bin("or", vty, em.Bin("and", vty, onOne, mask), em.Bin("and", vty, onZero, em.Bin("xor", vty, mask, neonSplatInt(sh, -1))))
 	default:
@@ -841,9 +846,6 @@ func (c *arm64Ctx) lowerNEONShuffleWidenReduce(spec asm.OpSpec, ins asm.Instr) e
 		if err != nil {
 			return err
 		}
-		if spec.LLVMOp == "pair_add" && sh.elemBits == 64 {
-			a, b = b, a // historical Plan 9 VADDP.D2 order: first arg -> low, second -> high
-		}
 		kind, cur, half := strings.TrimPrefix(spec.LLVMOp, "pair_"), "undef", sh.lanes/2
 		for i := 0; i < sh.lanes; i++ {
 			src, idx := a, i*2
@@ -1018,6 +1020,27 @@ func (c *arm64Ctx) lowerNEONWidenNarrow(spec asm.OpSpec, ins asm.Instr) error {
 		halfSh, castOp := neonShape{lanes: srcSh.lanes, elemBits: dstSh.elemBits, half64: true, float: spec.Float}, "trunc"
 		if spec.Float {
 			castOp = "fptrunc"
+		} else if spec.Saturating {
+			// Saturate src lanes to destination narrow range before truncation:
+			//   VSQXTN* : signed -> signed   [-2^(w-1), 2^(w-1)-1]
+			//   VSQXTUN*: signed -> unsigned [0, 2^w - 1]
+			//   VUQXTN* : unsigned -> unsigned [0, 2^w - 1]
+			srcTy := srcSh.vecTy()
+			maskTy := fmt.Sprintf("<%d x i1>", srcSh.lanes)
+			if strings.HasPrefix(string(spec.Op), "VSQXTUN") {
+				loV := neonSplatInt(srcSh, 0)
+				hiV := neonSplatInt(srcSh, (int64(1)<<uint(dstSh.elemBits))-1)
+				sv = em.SelectVec(maskTy, em.ICmp("slt", srcTy, sv, loV), srcTy, loV, sv)
+				sv = em.SelectVec(maskTy, em.ICmp("sgt", srcTy, sv, hiV), srcTy, hiV, sv)
+			} else if spec.Signed {
+				loV := neonSplatInt(srcSh, -(int64(1) << uint(dstSh.elemBits-1)))
+				hiV := neonSplatInt(srcSh, (int64(1)<<uint(dstSh.elemBits-1))-1)
+				sv = em.SelectVec(maskTy, em.ICmp("slt", srcTy, sv, loV), srcTy, loV, sv)
+				sv = em.SelectVec(maskTy, em.ICmp("sgt", srcTy, sv, hiV), srcTy, hiV, sv)
+			} else {
+				hiV := neonSplatInt(srcSh, (int64(1)<<uint(dstSh.elemBits))-1)
+				sv = em.SelectVec(maskTy, em.ICmp("ugt", srcTy, sv, hiV), srcTy, hiV, sv)
+			}
 		}
 		narrow := em.Cast(castOp, srcSh.vecTy(), sv, halfSh.vecTy())
 		if !isHigh {

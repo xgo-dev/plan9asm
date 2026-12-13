@@ -420,3 +420,8 @@ func DeclarativeOpNames() []string {
 	sort.Strings(out)
 	return out
 }
+
+// AllOpSpecs returns all declarative OpSpecs across every x86 lowering table.
+func AllOpSpecs() []asm.OpSpec {
+	return asm.CollectOpSpecs(OpTable, x86ExtraScalarTable, x86ExtraSIMDTable, x86M2FMACVTTable, x86M2VecExtTable, x86M3TailTable)
+}
