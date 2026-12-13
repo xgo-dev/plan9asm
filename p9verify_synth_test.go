@@ -14,6 +14,10 @@ func synthesizeARM64OpDiffCases(specs []asm.OpSpec) []opDiffCase {
 	const hdr = "\tMOVD\tin+0(FP), R10\n\tMOVD\tout+8(FP), R11\n\tMOVD\t0(R10), R0\n\tMOVD\t8(R10), R1\n\tMOVD\t16(R10), R2\n\tMOVD\t24(R10), R3\n"
 	const packNZCV = "\tCSET\tMI, R12\n\tCSET\tEQ, R13\n\tCSET\tCS, R14\n\tCSET\tVS, R15\n\tORR\tR13<<1, R12, R12\n\tORR\tR14<<2, R12, R12\n\tORR\tR15<<3, R12, R12\n\tMOVD\tR12, 8(R11)\n"
 	const vecHdr = "\tMOVD\tin+0(FP), R10\n\tMOVD\tout+8(FP), R11\n\tVLD1\t(R10), [V0.B16, V1.B16]\n"
+	// Independent V2 initializers distinct from both V0={in[0],in[1]} and V1={in[2],in[3]}:
+	// vecSeedV2Int inverts {in[1],in[2]} so old dest differs from V0/V1 even on uniform inputs.
+	const vecSeedV2Int = "\tADD\t$8, R10, R9\n\tVLD1\t(R9), [V2.B16]\n\tVNOT\tV2.B16, V2.B16\n"
+	const vecSeedV2FP = "\tADD\t$8, R10, R9\n\tVLD1\t(R9), [V2.B16]\n"
 	const vecOut = "\tVST1\t[V2.B16], (R11)\n"
 
 	var cases []opDiffCase
@@ -168,7 +172,7 @@ func synthesizeARM64OpDiffCases(specs []asm.OpSpec) []opDiffCase {
 				body := vecHdr + fmt.Sprintf("\t%s\tV1.B16, V0.B16, V2.B16\n", op) + vecOut
 				add(opDiffCase{name: sanitizeOpDiffIdent("arm64_vbit_", op), opName: op, body: body})
 			case "bsl", "bit", "bif":
-				body := vecHdr + fmt.Sprintf("\tVMOV\tV0.B16, V2.B16\n\t%s\tV1.B16, V0.B16, V2.B16\n", op) + vecOut
+				body := vecHdr + vecSeedV2Int + fmt.Sprintf("\t%s\tV1.B16, V0.B16, V2.B16\n", op) + vecOut
 				add(opDiffCase{name: sanitizeOpDiffIdent("arm64_vbsl_", op), opName: op, body: body})
 			case "cmtst":
 				for _, suf := range []string{"B16", "H8", "S4", "D2"} {
@@ -211,13 +215,13 @@ func synthesizeARM64OpDiffCases(specs []asm.OpSpec) []opDiffCase {
 				continue
 			}
 			if s.Float {
-				bodyD := vecHdr + fmt.Sprintf("\tVMOV\tV0.B16, V2.B16\n\t%s\tV1.D2, V0.D2, V2.D2\n", op) + vecOut
+				bodyD := vecHdr + vecSeedV2FP + fmt.Sprintf("\t%s\tV1.D2, V0.D2, V2.D2\n", op) + vecOut
 				add(opDiffCase{name: sanitizeOpDiffIdent("arm64_vfma_D2_", op), opName: op + ".D2", body: bodyD, vecKind: 1, canonF: 3})
-				bodyS := vecHdr + fmt.Sprintf("\tVMOV\tV0.B16, V2.B16\n\t%s\tV1.S4, V0.S4, V2.S4\n", op) + vecOut
+				bodyS := vecHdr + vecSeedV2FP + fmt.Sprintf("\t%s\tV1.S4, V0.S4, V2.S4\n", op) + vecOut
 				add(opDiffCase{name: sanitizeOpDiffIdent("arm64_vfma_S4_", op), opName: op + ".S4", body: bodyS, vecKind: 2, canonF: 4})
 			} else if s.LLVMOp == "mla" || s.LLVMOp == "mls" {
 				for _, suf := range []string{"B16", "H8", "S4"} {
-					body := vecHdr + fmt.Sprintf("\tVMOV\tV0.B16, V2.B16\n\t%s\tV1.%s, V0.%s, V2.%s\n", op, suf, suf, suf) + vecOut
+					body := vecHdr + vecSeedV2Int + fmt.Sprintf("\t%s\tV1.%s, V0.%s, V2.%s\n", op, suf, suf, suf) + vecOut
 					add(opDiffCase{name: sanitizeOpDiffIdent("arm64_vmla_"+suf+"_", op), opName: op + "." + suf, body: body})
 				}
 			}
@@ -298,8 +302,7 @@ func synthesizeARM64OpDiffCases(specs []asm.OpSpec) []opDiffCase {
 			if !strings.HasPrefix(op, "V") {
 				continue
 			}
-			baseShuffle := strings.TrimSuffix(s.LLVMOp, "2")
-			switch baseShuffle {
+			switch s.LLVMOp {
 			case "zip1", "zip2", "trn1", "trn2", "uzp1", "uzp2", "pair_add":
 				for _, suf := range []string{"B16", "H8", "S4", "D2"} {
 					body := vecHdr + fmt.Sprintf("\t%s\tV1.%s, V0.%s, V2.%s\n", op, suf, suf, suf) + vecOut
@@ -320,7 +323,7 @@ func synthesizeARM64OpDiffCases(specs []asm.OpSpec) []opDiffCase {
 					body := vecHdr + fmt.Sprintf("\t%s\tV0.%s, V2\n", op, suf) + vecOut
 					add(opDiffCase{name: sanitizeOpDiffIdent("arm64_vred_"+suf+"_", op), opName: op + "." + suf, body: body})
 				}
-			case "widen":
+			case "widen", "widen2":
 				isHi := strings.HasSuffix(op, "2")
 				srcSuf := "B8"
 				if isHi {
@@ -328,7 +331,7 @@ func synthesizeARM64OpDiffCases(specs []asm.OpSpec) []opDiffCase {
 				}
 				body := vecHdr + fmt.Sprintf("\t%s\tV0.%s, V2.H8\n", op, srcSuf) + vecOut
 				add(opDiffCase{name: sanitizeOpDiffIdent("arm64_vwiden_", op), opName: op, body: body})
-			case "shll":
+			case "shll", "shll2":
 				isHi := strings.HasSuffix(op, "2")
 				srcSuf := "H4"
 				if isHi {
@@ -336,7 +339,7 @@ func synthesizeARM64OpDiffCases(specs []asm.OpSpec) []opDiffCase {
 				}
 				body := vecHdr + fmt.Sprintf("\t%s\t$5, V0.%s, V2.S4\n", op, srcSuf) + vecOut
 				add(opDiffCase{name: sanitizeOpDiffIdent("arm64_vshll_", op), opName: op, body: body})
-			case "mull":
+			case "mull", "mull2":
 				isHi := strings.HasSuffix(op, "2")
 				srcSuf := "H4"
 				if isHi {
@@ -344,15 +347,15 @@ func synthesizeARM64OpDiffCases(specs []asm.OpSpec) []opDiffCase {
 				}
 				body := vecHdr + fmt.Sprintf("\t%s\tV1.%s, V0.%s, V2.S4\n", op, srcSuf, srcSuf) + vecOut
 				add(opDiffCase{name: sanitizeOpDiffIdent("arm64_vmull_", op), opName: op, body: body})
-			case "mlal", "mlsl":
+			case "mlal", "mlal2", "mlsl", "mlsl2":
 				isHi := strings.HasSuffix(op, "2")
 				srcSuf := "H4"
 				if isHi {
 					srcSuf = "H8"
 				}
-				body := vecHdr + fmt.Sprintf("\tVMOV\tV0.B16, V2.B16\n\t%s\tV1.%s, V0.%s, V2.S4\n", op, srcSuf, srcSuf) + vecOut
+				body := vecHdr + vecSeedV2Int + fmt.Sprintf("\t%s\tV1.%s, V0.%s, V2.S4\n", op, srcSuf, srcSuf) + vecOut
 				add(opDiffCase{name: sanitizeOpDiffIdent("arm64_vmlal_", op), opName: op, body: body})
-			case "uaddw":
+			case "uaddw", "uaddw2":
 				isHi := strings.HasSuffix(op, "2")
 				srcSuf := "H4"
 				if isHi {
@@ -360,7 +363,7 @@ func synthesizeARM64OpDiffCases(specs []asm.OpSpec) []opDiffCase {
 				}
 				body := vecHdr + fmt.Sprintf("\t%s\tV0.%s, V1.S4, V2.S4\n", op, srcSuf) + vecOut
 				add(opDiffCase{name: sanitizeOpDiffIdent("arm64_vuaddw_", op), opName: op, body: body})
-			case "xtn":
+			case "xtn", "xtn2":
 				isHi := strings.HasSuffix(op, "2")
 				dstSuf := "H4"
 				if isHi {
@@ -368,7 +371,7 @@ func synthesizeARM64OpDiffCases(specs []asm.OpSpec) []opDiffCase {
 				}
 				body := vecHdr + fmt.Sprintf("\tVMOV\tV1.B16, V2.B16\n\t%s\tV0.S4, V2.%s\n", op, dstSuf) + vecOut
 				add(opDiffCase{name: sanitizeOpDiffIdent("arm64_vxtn_", op), opName: op, body: body})
-			case "shrn":
+			case "shrn", "shrn2":
 				isHi := strings.HasSuffix(op, "2")
 				dstSuf := "H4"
 				if isHi {
@@ -376,7 +379,7 @@ func synthesizeARM64OpDiffCases(specs []asm.OpSpec) []opDiffCase {
 				}
 				body := vecHdr + fmt.Sprintf("\tVMOV\tV1.B16, V2.B16\n\t%s\t$5, V0.S4, V2.%s\n", op, dstSuf) + vecOut
 				add(opDiffCase{name: sanitizeOpDiffIdent("arm64_vshrn_", op), opName: op, body: body})
-			case "fcvtl":
+			case "fcvtl", "fcvtl2":
 				isHi := strings.HasSuffix(op, "2")
 				srcSuf := "S2"
 				if isHi {
@@ -384,7 +387,7 @@ func synthesizeARM64OpDiffCases(specs []asm.OpSpec) []opDiffCase {
 				}
 				body := vecHdr + fmt.Sprintf("\t%s\tV0.%s, V2.D2\n", op, srcSuf) + vecOut
 				add(opDiffCase{name: sanitizeOpDiffIdent("arm64_vfcvtl_", op), opName: op, body: body, vecKind: 2, canonF: 3})
-			case "fcvtn":
+			case "fcvtn", "fcvtn2":
 				isHi := strings.HasSuffix(op, "2")
 				dstSuf := "S2"
 				if isHi {
