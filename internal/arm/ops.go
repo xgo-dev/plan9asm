@@ -31,6 +31,16 @@ func armHalfMulSpecs() []asm.OpSpec {
 // OpTable is the declarative 32-bit ARM instruction table targeting LLVM IR.
 var OpTable = asm.NewOpTable(armScalarSpecs, armBitMulSpecs, armVFPSpecs)
 
+// DeclarativeOpNames returns all opcodes registered in arm OpTable.
+func DeclarativeOpNames() []string {
+	ops := OpTable.SupportedOps()
+	out := make([]string, len(ops))
+	for i, op := range ops {
+		out[i] = strings.ToUpper(string(op))
+	}
+	return out
+}
+
 var armScalarSpecs = []asm.OpSpec{
 	{Op: "MOVW", Family: asm.FamilyMove, Width: 32, Effect: asm.EffectWriteOnly},
 	{Op: "MOVB", Family: asm.FamilyMove, Width: 8, Signed: true, Effect: asm.EffectWriteOnly},

@@ -26,11 +26,13 @@ require (
 	github.com/tmthrgd/go-popcount v0.0.0-20190904054823-afb1ace8b04f
 	github.com/zeebo/this v1.0.0
 	golang.org/x/arch v0.31.0
-	golang.org/x/net v0.64.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/net v0.65.0
+	golang.org/x/sys v0.51.0
 )
 
 require (
 	github.com/modern-go/reflect2 v1.0.2 // indirect
-	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/term v0.49.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 )

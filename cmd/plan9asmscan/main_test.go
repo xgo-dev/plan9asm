@@ -185,6 +185,26 @@ func lowerOp(op any) {
 	}
 }
 
+func TestExtractSupportedOpsIncludesDeclarativeTables(t *testing.T) {
+	cases := map[string][]string{
+		"386":   {"AESENC", "SETEQ", "PAND", "SETHI", "SETLT", "CMOVQEQ", "VPXORQ", "ADDB"},
+		"amd64": {"AESENC", "SETEQ", "PAND", "SETHI", "SETLT", "CMOVQEQ", "VPXORQ", "ADDB"},
+		"arm":   {"ADDD", "ADDF", "MULBB", "MULAWT", "SQRTD"},
+		"arm64": {"ADDW", "ADDS", "CASALW", "LDADDALW", "LDCLRALD", "SWPALW", "FADDD"},
+	}
+	for arch, wantOps := range cases {
+		supported, err := extractSupportedOps(filepath.Join("..", ".."), arch)
+		if err != nil {
+			t.Fatalf("extractSupportedOps(%s): %v", arch, err)
+		}
+		for _, op := range wantOps {
+			if _, ok := supported[op]; !ok {
+				t.Fatalf("%s supported ops missing declarative opcode %s", arch, op)
+			}
+		}
+	}
+}
+
 func TestFamilyOfAMD64(t *testing.T) {
 	cases := map[string]string{
 		"VPXORQ":         "avx-vector",

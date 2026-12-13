@@ -1290,9 +1290,6 @@ func (c *amd64Ctx) lowerX86VecShiftDeclarative(spec asm.OpSpec, zeroMask bool, i
 	var cntI64 string
 	switch cntOp.Kind {
 	case asm.OpImm:
-		if cntOp.Imm < 0 {
-			return fmt.Errorf("amd64 %s shift count must be non-negative: %q", spec.Op, ins.Raw)
-		}
 		cntI64 = fmt.Sprintf("%d", uint8(cntOp.Imm))
 	case asm.OpReg:
 		if isAMD64MReg(cntOp.Reg) {

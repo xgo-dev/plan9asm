@@ -11,12 +11,19 @@ import (
 var OpTable = asm.NewOpTable(
 	arm64ScalarSpecs,
 	arm64BranchAtomicSpecs,
+	arm64LSEOpSpecs(),
 	arm64SIMDAndCryptoSpecs,
 	arm64ExtraScalarSpecs,
 	arm64DeclarativeFPSpecs,
 	arm64NEONSpecs,
 	arm64SVESpecs,
+	sveIntOpSpecs(),
+	sveLaneOpSpecs(),
+	sveReduceOpSpecs(),
+	sveFPOpSpecs(),
+	sveExtendedOpSpecs(),
 	arm64M5ExtSpecs,
+	arm64M6Specs,
 )
 
 var arm64ScalarSpecs = []asm.OpSpec{

@@ -43,6 +43,32 @@ var arm64LSEPrefixes = []struct {
 	{"SWP", lseSwp, "xchg"}, {"CASP", lseCasp, ""}, {"CAS", lseCas, ""},
 }
 
+func arm64LSEOpSpecs() []asm.OpSpec {
+	orders := []string{"", "A", "L", "AL"}
+	var out []asm.OpSpec
+	for _, p := range arm64LSEPrefixes {
+		widths := []asm.WidthVariant{
+			{Suffix: "B", Width: 8}, {Suffix: "H", Width: 16}, {Suffix: "W", Width: 32}, {Suffix: "D", Width: 64},
+		}
+		if p.kind == lseCasp {
+			widths = []asm.WidthVariant{{Suffix: "W", Width: 32}, {Suffix: "D", Width: 64}}
+		}
+		for _, ord := range orders {
+			for _, w := range widths {
+				eff := asm.EffectWriteOnly
+				if p.kind == lseCas || p.kind == lseCasp {
+					eff = asm.EffectReadWrite
+				}
+				out = append(out, asm.OpSpec{
+					Op: asm.Op(p.pfx + ord + w.Suffix), Family: asm.FamilyAtomic,
+					Width: w.Width, Effect: eff, ArchFeature: "+lse",
+				})
+			}
+		}
+	}
+	return out
+}
+
 // parseARM64LSEOp decodes the entire AArch64 LSE atomic opcode matrix
 // (LD{ADD,CLR,EOR,OR,SMAX,SMIN,UMAX,UMIN}, SWP, CAS, CASP x {"",A,L,AL} x {B,H,W,D}).
 func parseARM64LSEOp(op asm.Op) (arm64LSEDesc, bool) {

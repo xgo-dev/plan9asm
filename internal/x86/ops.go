@@ -2,6 +2,7 @@ package x86
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/xgo-dev/plan9asm/internal/asm"
@@ -374,12 +375,48 @@ func (c *amd64Ctx) lowerDeclarativeVecBinOp(op asm.Op, ins asm.Instr) (ok bool, 
 func isAMD64XReg(r asm.Reg) bool { _, ok := amd64ParseXReg(r); return ok }
 func isAMD64YReg(r asm.Reg) bool { _, ok := amd64ParseYReg(r); return ok }
 
-// DeclarativeOpNames returns all opcodes registered in x86 OpTable.
+// x86CondSuffixes lists every Plan 9 condition suffix recognized by x86CondValue
+// for parameterized SET<cc> and CMOV{W,L,Q}<cc> instructions.
+var x86CondSuffixes = []string{
+	"EQ", "E", "Z",
+	"NE", "NZ",
+	"LT", "L", "NGE",
+	"GE", "NL",
+	"LE", "NG",
+	"GT", "G", "NLE",
+	"CS", "LO", "B", "C", "NAE",
+	"CC", "HS", "AE", "NC", "NB",
+	"LS", "BE", "NA",
+	"HI", "A", "NBE",
+	"MI", "S",
+	"PL", "NS",
+	"OS", "O",
+	"OC", "NO",
+	"PS", "P", "PE",
+	"PC", "NP", "PO",
+}
+
+// DeclarativeOpNames returns all opcodes registered in x86 declarative tables
+// and parameterized scalar condition dispatchers (SET<cc>, CMOV{W,L,Q}<cc>).
 func DeclarativeOpNames() []string {
 	ops := OpTable.SupportedOps()
-	out := make([]string, len(ops))
-	for i, op := range ops {
-		out[i] = strings.ToUpper(string(op))
+	seen := make(map[string]struct{}, len(ops)+len(x86CondSuffixes)*4+len(x87TranscendentalSpecs))
+	for _, op := range ops {
+		seen[strings.ToUpper(string(op))] = struct{}{}
 	}
+	for _, cc := range x86CondSuffixes {
+		seen["SET"+cc] = struct{}{}
+		seen["CMOVW"+cc] = struct{}{}
+		seen["CMOVL"+cc] = struct{}{}
+		seen["CMOVQ"+cc] = struct{}{}
+	}
+	for op := range x87TranscendentalSpecs {
+		seen[strings.ToUpper(string(op))] = struct{}{}
+	}
+	out := make([]string, 0, len(seen))
+	for op := range seen {
+		out = append(out, op)
+	}
+	sort.Strings(out)
 	return out
 }
