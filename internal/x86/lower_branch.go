@@ -216,6 +216,14 @@ func (c *amd64Ctx) tailCallIndirectAddrAndRet(addr string) error {
 	return c.lowerRET()
 }
 
+// A signature with explicit register assignments describes required inputs.
+func (c *amd64Ctx) loadCallArg(r asm.Reg, explicit bool) (string, error) {
+	if explicit {
+		return c.loadReg(r)
+	}
+	return c.loadRegOrZero(r), nil
+}
+
 func (c *amd64Ctx) castI64RegToArg(v string, to asm.LLVMType) (string, error) {
 	return c.castScalarValue(asm.I64, v, to)
 }
@@ -369,7 +377,10 @@ func (c *amd64Ctx) callSym(symOp asm.Operand) error {
 				r = x86GoABIRegs[regCursor]
 				regCursor++
 			}
-			v := c.loadRegOrZero(r)
+			v, err := c.loadCallArg(r, len(csig.ArgRegs) != 0)
+			if err != nil {
+				return fmt.Errorf("amd64 call %q: %w", callee, err)
+			}
 			value, err := c.castI64RegToArg(v, argTy)
 			if err != nil {
 				return fmt.Errorf("amd64 call unsupported arg type %q", argTy)
@@ -507,7 +518,10 @@ func (c *amd64Ctx) tailCallAndRet(symOp asm.Operand) error {
 		} else {
 			return fmt.Errorf("amd64 tailcall: missing arg reg for %q arg %d", callee, i)
 		}
-		v := c.loadRegOrZero(r)
+		v, err := c.loadCallArg(r, i < len(csig.ArgRegs))
+		if err != nil {
+			return fmt.Errorf("amd64 tailcall %q: %w", callee, err)
+		}
 		val, err := c.castI64RegToArg(v, toTy)
 		if err != nil {
 			return fmt.Errorf("amd64 tailcall unsupported arg type %q", toTy)

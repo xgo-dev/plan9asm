@@ -426,6 +426,28 @@ func TestX86StrictAllocasAndImplicitRegsCoverage(t *testing.T) {
 		}
 	})
 
+	t.Run("known_call_rejects_missing_argument_register", func(t *testing.T) {
+		for _, op := range []string{"CALL", "JMP"} {
+			src := "TEXT ·caller(SB),NOSPLIT,$0-0\n\t" + op + " ·callee(SB)\n\tRET\n"
+			f, err := asm.Parse(asm.ArchAMD64, src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sigs := map[string]asm.FuncSig{
+				"example.callee": {
+					Name: "example.callee", Args: []asm.LLVMType{asm.I64},
+					ArgRegs: []asm.Reg{asm.Reg("R15")}, Ret: asm.Void,
+				},
+			}
+			var out strings.Builder
+			caller := asm.FuncSig{Name: "example.caller", Ret: asm.Void}
+			err = TranslateFunc(&out, f.Funcs[0], caller, testResolveSym("example"), sigs, "amd64", "", asm.X87Auto, false)
+			if err == nil || !strings.Contains(err.Error(), "read of unallocated register R15") {
+				t.Errorf("%s with missing R15: got %v", op, err)
+			}
+		}
+	})
+
 	t.Run("indirect_star_call_and_jmp_symbol_or_reg", func(t *testing.T) {
 		src := `TEXT ·indCall(SB),NOSPLIT,$0-0
 	CALL	*foo(SB)

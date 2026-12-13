@@ -373,6 +373,13 @@ func synthesizeARM64Lines(row encoderFormReport) []string {
 	if len(row.OperandClasses) == 1 && strings.HasPrefix(row.OperandClasses[0], "args=") {
 		return synthesizeARM64InstGenLines(op, strings.TrimPrefix(row.OperandClasses[0], "args="))
 	}
+	// Saturating narrows require different element widths in the two operands.
+	switch op {
+	case "VSQXTN", "VSQXTUN", "VUQXTN":
+		return []string{op + " V0.S4, V1.H4"}
+	case "VSQXTN2", "VSQXTUN2", "VUQXTN2":
+		return []string{op + " V0.S4, V1.H8"}
+	}
 	// VRAX1 inherits VADD optab rows but encodes three 2D vectors only.
 	if op == "VRAX1" {
 		if strings.Join(row.OperandClasses, ",") == "from=C_ARNG,reg=C_ARNG,to=C_ARNG" {

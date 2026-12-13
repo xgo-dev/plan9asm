@@ -41,7 +41,7 @@ var arm64NEONSpecs = asm.MergeOpSpecs(
 	arm64NEONLoHi("VXTN", asm.OpSpec{Family: asm.FamilyVecShuffle, LLVMOp: "xtn"}, true),
 	arm64NEONLoHi("VSQXTN", asm.OpSpec{Family: asm.FamilyVecShuffle, Signed: true, Saturating: true, LLVMOp: "xtn"}, true),
 	arm64NEONLoHi("VUQXTN", asm.OpSpec{Family: asm.FamilyVecShuffle, Saturating: true, LLVMOp: "xtn"}, true),
-	arm64NEONLoHi("VSQXTUN", asm.OpSpec{Family: asm.FamilyVecShuffle, Signed: true, Saturating: true, LLVMOp: "xtn"}, true),
+	arm64NEONLoHi("VSQXTUN", asm.OpSpec{Family: asm.FamilyVecShuffle, Signed: true, Saturating: true, LLVMOp: "xtun"}, true),
 	arm64NEONLoHi("VSHRN", asm.OpSpec{Family: asm.FamilyVecShuffle, LLVMOp: "shrn"}, true),
 	arm64NEONLoHi("VFCVTL", asm.OpSpec{Family: asm.FamilyVecShuffle, Float: true, LLVMOp: "fcvtl"}, false),
 	arm64NEONLoHi("VFCVTN", asm.OpSpec{Family: asm.FamilyVecShuffle, Float: true, LLVMOp: "fcvtn"}, true),
@@ -995,7 +995,7 @@ func (c *arm64Ctx) lowerNEONWidenNarrow(spec asm.OpSpec, ins asm.Instr) error {
 		}
 		return c.storeVShape(ins.Args[2].Reg, em.Bin("add", wSh.vecTy(), wv, em.ZExt(hSh.vecTy(), hn, wSh.vecTy())), wSh)
 
-	case "xtn", "shrn", "fcvtn":
+	case "xtn", "xtun", "shrn", "fcvtn":
 		var srcOp, dstOp asm.Operand
 		var shiftAmt int64
 		if base == "shrn" {
@@ -1025,11 +1025,14 @@ func (c *arm64Ctx) lowerNEONWidenNarrow(spec asm.OpSpec, ins asm.Instr) error {
 			//   VSQXTN* : signed -> signed   [-2^(w-1), 2^(w-1)-1]
 			//   VSQXTUN*: signed -> unsigned [0, 2^w - 1]
 			//   VUQXTN* : unsigned -> unsigned [0, 2^w - 1]
+			if dstSh.elemBits > 32 || srcSh.elemBits != 2*dstSh.elemBits {
+				return fmt.Errorf("arm64 %s has invalid narrowing widths: %q", spec.Op, ins.Raw)
+			}
 			orig := sv
 			srcTy := srcSh.vecTy()
 			maskTy := fmt.Sprintf("<%d x i1>", srcSh.lanes)
 			var satMask string
-			if strings.HasPrefix(string(spec.Op), "VSQXTUN") {
+			if base == "xtun" {
 				loV := neonSplatInt(srcSh, 0)
 				hiV := neonSplatInt(srcSh, (int64(1)<<uint(dstSh.elemBits))-1)
 				ltMask := em.ICmp("slt", srcTy, orig, loV)

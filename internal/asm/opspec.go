@@ -227,7 +227,8 @@ func MergeOpSpecs(groups ...[]OpSpec) []OpSpec {
 }
 
 // CollectOpSpecs returns the deduplicated union of all OpSpecs across tables,
-// sorted deterministically by uppercase opcode name.
+// sorted deterministically by uppercase opcode name. The first table's spec
+// wins when a mnemonic appears in more than one table.
 func CollectOpSpecs(tables ...*OpTable) []OpSpec {
 	seen := make(map[Op]OpSpec)
 	for _, tbl := range tables {
@@ -236,6 +237,7 @@ func CollectOpSpecs(tables ...*OpTable) []OpSpec {
 		}
 		for op, spec := range tbl.specs {
 			if _, ok := seen[op]; !ok {
+				spec.Op = op
 				seen[op] = spec
 			}
 		}

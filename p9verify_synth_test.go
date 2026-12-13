@@ -363,7 +363,7 @@ func synthesizeARM64OpDiffCases(specs []asm.OpSpec) []opDiffCase {
 				}
 				body := vecHdr + fmt.Sprintf("\t%s\tV0.%s, V1.S4, V2.S4\n", op, srcSuf) + vecOut
 				add(opDiffCase{name: sanitizeOpDiffIdent("arm64_vuaddw_", op), opName: op, body: body})
-			case "xtn", "xtn2":
+			case "xtn", "xtn2", "xtun", "xtun2":
 				isHi := strings.HasSuffix(op, "2")
 				dstSuf := "H4"
 				if isHi {

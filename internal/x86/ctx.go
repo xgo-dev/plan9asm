@@ -401,6 +401,9 @@ func (c *amd64Ctx) scanUsedRegs() {
 					"PUSHW", "POPW", "PUSHFW", "POPFW", "LEAVEL", "LEAVEW", "ADJSP":
 					markReg(asm.SP)
 				case "INT":
+					if len(ins.Args) != 1 || ins.Args[0].Kind != asm.OpImm || ins.Args[0].Imm != 0x80 {
+						break
+					}
 					for _, r := range []asm.Reg{asm.AX, asm.BX, asm.CX, asm.DX, asm.SI, asm.DI, asm.BP} {
 						markReg(r)
 					}

@@ -19,7 +19,7 @@ type opDiffCase struct {
 	name    string
 	opName  string
 	body    string // Plan 9 instructions between TEXT header and RET
-	vecKind int    // 0 = int/shift/vec64, 1 = fp64, 2 = fp32, 3 = div_safe_nonzero
+	vecKind int    // 0 = int/shift/vec64, 1 = fp64, 2 = fp32
 	canonF  int    // 0 = exact uint64, 1 = canonicalize f64 NaN on out[0], 2 = canonicalize f32 NaN on low 32 of out[0], 3 = canonicalize f64x2 NaN, 4 = canonicalize f32x4 NaN
 }
 
@@ -61,22 +61,8 @@ func buildOpDiffSFile(t *testing.T, tgt opDiffTarget) (string, map[string]FuncSi
 	return sb.String(), sigs
 }
 
-// generateOpDiffGoDriver emits the official-Go oracle program compiled by
-// `go build` (which assembles ops_asm.s with official `go tool asm`).
-func generateOpDiffGoDriver(cases []opDiffCase) (decls, mainSrc string) {
-	var d strings.Builder
-	d.WriteString("package main\n\n")
-	for _, tc := range cases {
-		fmt.Fprintf(&d, "//go:noescape\nfunc %s(in, out *uint64)\n", tc.name)
-	}
-
-	var m strings.Builder
-	m.WriteString(`package main
-
-import (
-	"fmt"
-	"math"
-)
+// Both drivers use the same inputs in the same order.
+var opDiffVectors = [...][][4]uint64{makeIntVecs(), makeFP64Vecs(), makeFP32Vecs()}
 
 func splitmix64(x *uint64) uint64 {
 	*x += 0x9e3779b97f4a7c15
@@ -183,6 +169,23 @@ func makeFP32Vecs() [][4]uint64 {
 	return out
 }
 
+// generateOpDiffGoDriver emits the official-Go oracle program compiled by
+// `go build` (which assembles ops_asm.s with official `go tool asm`).
+func generateOpDiffGoDriver(cases []opDiffCase) (decls, mainSrc string) {
+	var d strings.Builder
+	d.WriteString("package main\n\n")
+	for _, tc := range cases {
+		fmt.Fprintf(&d, "//go:noescape\nfunc %s(in, out *uint64)\n", tc.name)
+	}
+
+	var m strings.Builder
+	m.WriteString(`package main
+
+import (
+	"fmt"
+	"math"
+)
+
 func canonF64(u uint64) uint64 {
 	if math.IsNaN(math.Float64frombits(u)) {
 		return 0x7ff8000000000000
@@ -215,9 +218,16 @@ func canonOut(out *[2]uint64, mode int) {
 }
 
 func main() {
-	intVecs := makeIntVecs()
-	fp64Vecs := makeFP64Vecs()
-	fp32Vecs := makeFP32Vecs()
+	vectors := [][][4]uint64{
+`)
+	for _, group := range opDiffVectors {
+		m.WriteString("\t\t{\n")
+		for _, v := range group {
+			fmt.Fprintf(&m, "\t\t\t{%#x, %#x, %#x, %#x},\n", v[0], v[1], v[2], v[3])
+		}
+		m.WriteString("\t\t},\n")
+	}
+	m.WriteString(`	}
 	type entry struct {
 		name    string
 		fn      func(*uint64, *uint64)
@@ -231,13 +241,7 @@ func main() {
 	}
 	m.WriteString(`	}
 	for _, e := range entries {
-		vecs := intVecs
-		if e.vecKind == 1 {
-			vecs = fp64Vecs
-		} else if e.vecKind == 2 {
-			vecs = fp32Vecs
-		}
-		for vi, v := range vecs {
+		for vi, v := range vectors[e.vecKind] {
 			in := v
 			var out [2]uint64
 			e.fn(&in[0], &out[0])
@@ -257,14 +261,6 @@ func generateOpDiffCDriver(cases []opDiffCase) string {
 	c.WriteString(`#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-
-static uint64_t splitmix64(uint64_t *x) {
-	*x += 0x9e3779b97f4a7c15ULL;
-	uint64_t z = *x;
-	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
-	z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
-	return z ^ (z >> 31);
-}
 
 static uint64_t canon_f64(uint64_t u) {
 	if (((u >> 52) & 0x7ffULL) == 0x7ffULL && (u & 0x000fffffffffffffULL) != 0) {
@@ -311,65 +307,23 @@ typedef struct {
 } entry_t;
 
 int main(void) {
-	uint64_t intVecs[40][4] = {
-		{0, 0, 0, 0},
-		{1, 1, 1, 1},
-		{~0ULL, ~0ULL, ~0ULL, ~0ULL},
-		{0x8000000000000000ULL, ~0ULL, 0x7fffffffffffffffULL, 0x80000000ULL},
-		{0x7fffffffffffffffULL, 1, 0x8000000000000000ULL, 1},
-		{0x80000000ULL, 0xffffffffULL, 0x7fffffffULL, 0x00008000ULL},
-		{0xe000000380000000ULL, 0xfffffffffffffff9ULL, 0x03ffffffULL, 0x80000200ULL},
-		{0x0123456789abcdefULL, 0xfedcba9876543210ULL, 0x00ff00ff00ff00ffULL, 0x55aa55aa55aa55aaULL},
-		{0x8000000180000001ULL, 0, 0x7fff80007fff8000ULL, 0},
-		{0x8000000180000001ULL, 1, 0x7fff80007fff8000ULL, 1},
-		{0x8000000180000001ULL, 7, 0x7fff80007fff8000ULL, 7},
-		{0x8000000180000001ULL, 8, 0x7fff80007fff8000ULL, 8},
-		{0x8000000180000001ULL, 15, 0x7fff80007fff8000ULL, 15},
-		{0x8000000180000001ULL, 16, 0x7fff80007fff8000ULL, 16},
-		{0x8000000180000001ULL, 31, 0x7fff80007fff8000ULL, 31},
-		{0x8000000180000001ULL, 32, 0x7fff80007fff8000ULL, 32},
-		{0x8000000180000001ULL, 33, 0x7fff80007fff8000ULL, 33},
-		{0x8000000180000001ULL, 63, 0x7fff80007fff8000ULL, 63},
-		{0x8000000180000001ULL, 64, 0x7fff80007fff8000ULL, 64},
-		{0x8000000180000001ULL, 65, 0x7fff80007fff8000ULL, 65},
-		{0x8000000180000001ULL, 255, 0x7fff80007fff8000ULL, 255},
-		{0x8000000180000001ULL, 256, 0x7fff80007fff8000ULL, 256},
-		{0x8000000180000001ULL, 257, 0x7fff80007fff8000ULL, 257},
-		{0x00000000000000ffULL, 0x000000000000ff00ULL, 0x00000000ffff0000ULL, 0x0000ffff00000000ULL},
-	};
-	uint64_t seed = 0x123456789abcdef0ULL;
-	for (int i = 24; i < 40; i++) {
-		for (int j = 0; j < 4; j++) intVecs[i][j] = splitmix64(&seed);
+`)
+	for i, group := range opDiffVectors {
+		fmt.Fprintf(&c, "\tstatic const uint64_t vectors%d[][4] = {\n", i)
+		for _, v := range group {
+			fmt.Fprintf(&c, "\t\t{%#xULL, %#xULL, %#xULL, %#xULL},\n", v[0], v[1], v[2], v[3])
+		}
+		c.WriteString("\t};\n")
 	}
-
-	uint64_t f64vals[16] = {
-		0x0000000000000000ULL, 0x8000000000000000ULL, 0x3ff0000000000000ULL, 0xbff0000000000000ULL,
-		0x3ff8000000000000ULL, 0xbff8000000000000ULL, 0x4004000000000000ULL, 0xc004000000000000ULL,
-		0x3fe0000000000000ULL, 0xbfe0000000000000ULL, 0x4045200000000000ULL, 0xc045200000000000ULL,
-		0x7ff0000000000000ULL, 0xfff0000000000000ULL, 0x7ff8000000000000ULL, 0x0000000000000001ULL,
-	};
-	uint64_t fp64Vecs[16][4];
-	for (int i = 0; i < 16; i++) {
-		fp64Vecs[i][0] = f64vals[i];
-		fp64Vecs[i][1] = f64vals[(i*5+3)%16];
-		fp64Vecs[i][2] = f64vals[(i*7+5)%16];
-		fp64Vecs[i][3] = f64vals[(i*11+1)%16];
+	c.WriteString("\tconst uint64_t (*vectors[])[4] = {")
+	for i := range opDiffVectors {
+		fmt.Fprintf(&c, "vectors%d, ", i)
 	}
-
-	uint32_t f32vals[16] = {
-		0x00000000U, 0x80000000U, 0x3f800000U, 0xbf800000U,
-		0x3fc00000U, 0xbfc00000U, 0x40200000U, 0xc0200000U,
-		0x3f000000U, 0xbf000000U, 0x42290000U, 0xc2290000U,
-		0x7f800000U, 0xff800000U, 0x7fc00000U, 0x00000001U,
-	};
-	uint64_t fp32Vecs[16][4];
-	for (int i = 0; i < 16; i++) {
-		fp32Vecs[i][0] = (uint64_t)f32vals[i] | ((uint64_t)f32vals[(i+1)%16] << 32);
-		fp32Vecs[i][1] = (uint64_t)f32vals[(i*5+3)%16] | ((uint64_t)f32vals[(i*5+4)%16] << 32);
-		fp32Vecs[i][2] = (uint64_t)f32vals[(i*7+5)%16] | ((uint64_t)f32vals[(i*7+6)%16] << 32);
-		fp32Vecs[i][3] = (uint64_t)f32vals[(i*11+1)%16] | ((uint64_t)f32vals[(i*11+2)%16] << 32);
+	c.WriteString("};\n\tconst int vector_counts[] = {")
+	for _, group := range opDiffVectors {
+		fmt.Fprintf(&c, "%d, ", len(group))
 	}
-
+	c.WriteString(`};
 	entry_t entries[] = {
 `)
 	for _, tc := range cases {
@@ -378,12 +332,10 @@ int main(void) {
 	c.WriteString(`	};
 	int n = (int)(sizeof(entries) / sizeof(entries[0]));
 	for (int ei = 0; ei < n; ei++) {
-		int nv = (entries[ei].vecKind == 0) ? 40 : 16;
-		for (int vi = 0; vi < nv; vi++) {
+		int kind = entries[ei].vecKind;
+		for (int vi = 0; vi < vector_counts[kind]; vi++) {
 			uint64_t in[4];
-			if (entries[ei].vecKind == 1) memcpy(in, fp64Vecs[vi], sizeof(in));
-			else if (entries[ei].vecKind == 2) memcpy(in, fp32Vecs[vi], sizeof(in));
-			else memcpy(in, intVecs[vi], sizeof(in));
+			memcpy(in, vectors[kind][vi], sizeof(in));
 			uint64_t out[2] = {0, 0};
 			entries[ei].fn(in, out);
 			canon_out(out, entries[ei].canonF);
@@ -394,6 +346,35 @@ int main(void) {
 }
 `)
 	return c.String()
+}
+
+func buildOpDiffOracle(t *testing.T, goBin, dir string, tgt opDiffTarget, sSrc string) string {
+	t.Helper()
+	oracleDir := filepath.Join(dir, "oracle")
+	if err := os.MkdirAll(oracleDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oracleDir, "go.mod"), []byte("module p9verify_oracle\n\ngo 1.20\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	decls, mainGo := generateOpDiffGoDriver(tgt.cases)
+	if err := os.WriteFile(filepath.Join(oracleDir, "ops_decl.go"), []byte(decls), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oracleDir, "main.go"), []byte(mainGo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oracleDir, "ops_"+tgt.goarch+".s"), []byte(sSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oracleBin := filepath.Join(dir, "oracle_bin")
+	goBuild := exec.Command(goBin, "build", "-o", oracleBin, ".")
+	goBuild.Dir = oracleDir
+	goBuild.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+tgt.goos, "GOARCH="+tgt.goarch)
+	if out, err := goBuild.CombinedOutput(); err != nil {
+		t.Fatalf("[%s] official go tool asm build failed: %v\n%s", tgt.name, err, out)
+	}
+	return oracleBin
 }
 
 func runOpTableDifferentialTarget(t *testing.T, tgt opDiffTarget) {
@@ -423,30 +404,7 @@ func runOpTableDifferentialTarget(t *testing.T, tgt opDiffTarget) {
 	dir := t.TempDir()
 
 	// 1. Ground truth: official `go build` (`go tool asm`).
-	oracleDir := filepath.Join(dir, "oracle")
-	if err := os.MkdirAll(oracleDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(oracleDir, "go.mod"), []byte("module p9verify_oracle\n\ngo 1.20\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	decls, mainGo := generateOpDiffGoDriver(tgt.cases)
-	if err := os.WriteFile(filepath.Join(oracleDir, "ops_decl.go"), []byte(decls), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(oracleDir, "main.go"), []byte(mainGo), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(oracleDir, "ops_"+tgt.goarch+".s"), []byte(sSrc), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	oracleBin := filepath.Join(dir, "oracle_bin")
-	goBuild := exec.Command(goBin, "build", "-o", oracleBin, ".")
-	goBuild.Dir = oracleDir
-	goBuild.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+tgt.goos, "GOARCH="+tgt.goarch)
-	if out, err := goBuild.CombinedOutput(); err != nil {
-		t.Fatalf("[%s] official go tool asm build failed: %v\n%s", tgt.name, err, out)
-	}
+	oracleBin := buildOpDiffOracle(t, goBin, dir, tgt, sSrc)
 
 	// 2. Subject under test: plan9asm -> (opt -passes=verify,mem2reg) -> llc -O2 -> C link.
 	parsed, err := Parse(tgt.arch, sSrc)
@@ -527,8 +485,12 @@ func runOpTableDifferentialTarget(t *testing.T, tgt opDiffTarget) {
 
 	gotOracle := strings.Split(strings.TrimSpace(runBin(oracleBin)), "\n")
 	gotPlan9Asm := strings.Split(strings.TrimSpace(runBin(plan9asmBin)), "\n")
-	if len(gotOracle) != len(gotPlan9Asm) {
-		t.Fatalf("[%s] line count mismatch: go-asm=%d plan9asm=%d", tgt.name, len(gotOracle), len(gotPlan9Asm))
+	wantLines := 0
+	for _, tc := range tgt.cases {
+		wantLines += len(opDiffVectors[tc.vecKind])
+	}
+	if len(gotOracle) != wantLines || len(gotPlan9Asm) != wantLines {
+		t.Fatalf("[%s] line count mismatch: want=%d go-asm=%d plan9asm=%d", tgt.name, wantLines, len(gotOracle), len(gotPlan9Asm))
 	}
 
 	opByName := make(map[string]opDiffCase, len(tgt.cases))
@@ -651,6 +613,20 @@ func goToolMinorVersion() int {
 	return min
 }
 
+func TestP9VerifyARM64HighShuffleCoverage(t *testing.T) {
+	covered := make(map[string]bool)
+	for _, tc := range synthesizeARM64OpDiffCases(arm64.AllOpSpecs()) {
+		covered[tc.opName] = true
+	}
+	for _, op := range []string{"VZIP2", "VTRN2", "VUZP2"} {
+		for _, shape := range []string{"B16", "H8", "S4", "D2"} {
+			if !covered[op+"."+shape] {
+				t.Errorf("missing synthesized case for %s.%s", op, shape)
+			}
+		}
+	}
+}
+
 // TestP9VerifyOpTableDifferentialNative runs Layer 2 ground-truth differential
 // verification natively on the current host (Apple Silicon arm64 or Linux amd64).
 func TestP9VerifyOpTableDifferentialNative(t *testing.T) {
@@ -718,6 +694,9 @@ func TestP9VerifyOpTableDifferentialNative(t *testing.T) {
 func TestP9VerifyOpTableDifferentialCrossExec(t *testing.T) {
 	if os.Getenv("PLAN9ASM_CROSS_EXEC") != "1" {
 		t.Skip("set PLAN9ASM_CROSS_EXEC=1 to run 4-arch Linux QEMU OpTable differential verification")
+	}
+	if goToolMinorVersion() < 27 {
+		t.Skipf("requires Go >= 1.27 go tool asm for full NEON/AVX2 mnemonic oracle (have %s)", runtime.Version())
 	}
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		t.Fatalf("cross-exec requires linux/amd64 host, got %s/%s", runtime.GOOS, runtime.GOARCH)
@@ -821,29 +800,7 @@ func TestP9VerifyOpTableSynthesizerCompileAll4Arches(t *testing.T) {
 		t.Run(tgt.name, func(t *testing.T) {
 			sSrc, sigs := buildOpDiffSFile(t, tgt)
 			dir := t.TempDir()
-			oracleDir := filepath.Join(dir, "oracle")
-			if err := os.MkdirAll(oracleDir, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(oracleDir, "go.mod"), []byte("module p9verify_oracle\n\ngo 1.20\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			decls, mainGo := generateOpDiffGoDriver(tgt.cases)
-			if err := os.WriteFile(filepath.Join(oracleDir, "ops_decl.go"), []byte(decls), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(oracleDir, "main.go"), []byte(mainGo), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(oracleDir, "ops_"+tgt.goarch+".s"), []byte(sSrc), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			goBuild := exec.Command(goBin, "build", "-o", filepath.Join(dir, "oracle_bin"), ".")
-			goBuild.Dir = oracleDir
-			goBuild.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+tgt.goos, "GOARCH="+tgt.goarch)
-			if out, err := goBuild.CombinedOutput(); err != nil {
-				t.Fatalf("[%s] official go tool asm build failed: %v\n%s", tgt.name, err, out)
-			}
+			buildOpDiffOracle(t, goBin, dir, tgt, sSrc)
 			parsed, err := Parse(tgt.arch, sSrc)
 			if err != nil {
 				t.Fatalf("[%s] plan9asm Parse failed: %v", tgt.name, err)
