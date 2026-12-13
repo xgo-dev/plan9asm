@@ -228,6 +228,96 @@ func TestX86IndirectCallArgumentValues(t *testing.T) {
 	}
 }
 
+func TestWindows386StdCallAdapter(t *testing.T) {
+	const body = `
+	MOVL fn+0(FP), BX
+	MOVL SP, BP
+	MOVL $0, 0x34(FS)
+	MOVL 4(BX), CX
+	MOVL CX, AX
+	SALL $2, AX
+	SUBL AX, SP
+	MOVL SP, DI
+	MOVL 8(BX), SI
+	CLD
+	REP; MOVSL
+	CALL 0(BX)
+	MOVL BP, SP
+	MOVL fn+0(FP), BX
+	MOVL AX, 12(BX)
+	MOVL DX, 16(BX)
+	MOVL 0x34(FS), AX
+`
+	const triple = "i686-pc-windows-msvc"
+	for _, tc := range []struct {
+		name, sym, symbol, lastError string
+	}{
+		{"legacy", "runtime·asmstdcall", "runtime.asmstdcall", "\tMOVL AX, 20(BX)\n"},
+		{"current", "·asmstdcall", "internal/runtime/syscall/windows.asmstdcall", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := "TEXT " + tc.sym + "(SB),NOSPLIT,$0-4\n" + body + tc.lastError + "\tRET\n"
+			sig := FuncSig{Name: tc.symbol, Args: []LLVMType{Ptr}, Ret: Void}
+			opts := Options{
+				Goarch: "386", TargetTriple: triple,
+				Sigs:       map[string]FuncSig{tc.symbol: sig},
+				ResolveSym: func(string) string { return tc.symbol },
+			}
+			f, err := Parse(ArchAMD64, src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ir, err := Translate(f, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{
+				"naked noinline", "movl 4(%ebx), %ecx", "rep movsl; calll *0(%ebx)",
+				"movl %edx, 16(%ebx)", "movl %fs:0x34, %eax", "leal -12(%ebp), %esp",
+			} {
+				if !strings.Contains(ir, want) {
+					t.Fatalf("missing %q in native stdcall adapter:\n%s", want, ir)
+				}
+			}
+			if got := strings.Contains(ir, "movl %eax, 20(%ebx)"); got != (tc.lastError != "") {
+				t.Fatalf("last-error store mismatch:\n%s", ir)
+			}
+			bad, err := Parse(ArchAMD64, strings.Replace(src, "CALL 0(BX)", "CALL 4(BX)", 1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Translate(bad, opts); !errors.Is(err, ErrProbeNeedsContext) {
+				t.Fatalf("incorrect function slot: got %v", err)
+			}
+			verifyLLVMWithTargetLLC(t, ir, triple)
+		})
+	}
+}
+
+func TestI386IndirectCallRejectsDifferentIncomingStackExtents(t *testing.T) {
+	src := `
+TEXT ·icall(SB),NOSPLIT,$0-0
+	CMPL AX, $0
+	JE invoke
+	PUSHL $7
+invoke:
+	CALL *foo(SB)
+	RET
+`
+	f, err := Parse(ArchAMD64, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Translate(f, Options{
+		Goarch: "386", TargetTriple: "i386-unknown-linux-gnu",
+		Sigs:       map[string]FuncSig{"icall": {Name: "icall", Ret: Void}},
+		ResolveSym: func(s string) string { return strings.TrimPrefix(s, "·") },
+	})
+	if !errors.Is(err, ErrProbeNeedsContext) || !strings.Contains(err.Error(), "outgoing stack size") {
+		t.Fatalf("ambiguous i386 argument extent: got %v", err)
+	}
+}
+
 func runI386SeventhArgument(t *testing.T, ir string) {
 	t.Helper()
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" && runtime.GOARCH != "386" {
