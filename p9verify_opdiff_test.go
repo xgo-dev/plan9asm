@@ -600,8 +600,8 @@ func goToolMinorVersion() int {
 // TestP9VerifyOpTableDifferentialNative runs Layer 2 ground-truth differential
 // verification natively on the current host (Apple Silicon arm64 or Linux amd64).
 func TestP9VerifyOpTableDifferentialNative(t *testing.T) {
-	if goToolMinorVersion() < 26 {
-		t.Skipf("requires Go >= 1.26 go tool asm for full NEON/AVX2 mnemonic oracle (have %s)", runtime.Version())
+	if goToolMinorVersion() < 27 {
+		t.Skipf("requires Go >= 1.27 go tool asm for full NEON/AVX2 mnemonic oracle (have %s)", runtime.Version())
 	}
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell/C driver target; native Linux/macOS + cross-exec QEMU cover all 4 arches")
@@ -744,8 +744,8 @@ func TestP9VerifyOpTableDifferentialCrossExec(t *testing.T) {
 // `go build` (`go tool asm`), plan9asm Translate, `opt -passes=verify,mem2reg`
 // (with Layer 1 undef/poison leak audit), and `llc -filetype=obj`.
 func TestP9VerifyOpTableSynthesizerCompileAll4Arches(t *testing.T) {
-	if goToolMinorVersion() < 26 {
-		t.Skipf("requires Go >= 1.26 go tool asm for full NEON/AVX2 mnemonic oracle (have %s)", runtime.Version())
+	if goToolMinorVersion() < 27 {
+		t.Skipf("requires Go >= 1.27 go tool asm for full NEON/AVX2 mnemonic oracle (have %s)", runtime.Version())
 	}
 	llc := findLLVM22Tool("llc")
 	if llc == "" {

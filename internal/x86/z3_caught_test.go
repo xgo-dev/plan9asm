@@ -329,4 +329,70 @@ func TestX86StrictAllocasAndImplicitRegsCoverage(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("call_multi_field_return_allocates_abi_return_regs", func(t *testing.T) {
+		src := `TEXT ·caller(SB),NOSPLIT,$0-0
+	CALL	·callee(SB)
+	RET
+`
+		f, err := asm.Parse(asm.ArchAMD64, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sigs := map[string]asm.FuncSig{
+			"example.callee": {Name: "example.callee", Ret: asm.LLVMType("{ptr, i64}")},
+		}
+		var out strings.Builder
+		s := asm.FuncSig{Name: "example.caller", Ret: asm.Void}
+		if err := TranslateFunc(&out, f.Funcs[0], s, testResolveSym("example"), sigs, "386", "i386-unknown-linux-gnu", asm.X87Auto, false); err != nil {
+			t.Fatalf("TranslateFunc(CALL multi-field) error = %v", err)
+		}
+		if !strings.Contains(out.String(), "%reg_BX = alloca i64") {
+			t.Fatalf("missing %%reg_BX alloca for multi-field CALL return:\n%s", out.String())
+		}
+	})
+
+	t.Run("indirect_star_call_and_jmp_symbol_or_reg", func(t *testing.T) {
+		src := `TEXT ·indCall(SB),NOSPLIT,$0-0
+	CALL	*foo(SB)
+	JMP	*foo(SB)
+`
+		f, err := asm.Parse(asm.ArchAMD64, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		s := asm.FuncSig{Name: "example.indCall", Ret: asm.Void}
+		if err := TranslateFunc(&out, f.Funcs[0], s, testResolveSym("example"), nil, "386", "i386-unknown-linux-gnu", asm.X87Auto, false); err != nil {
+			t.Fatalf("TranslateFunc(CALL *foo(SB)) error = %v", err)
+		}
+		ir := out.String()
+		if !strings.Contains(ir, `load ptr, ptr @"example.foo", align 1`) || !strings.Contains(ir, "ptrtoint ptr ") {
+			t.Fatalf("expected indirect pointer load from @\"example.foo\", got:\n%s", ir)
+		}
+
+		// Also cover *REG tokenized as OpSym (plus error path for malformed *sym(SB)).
+		fnReg := asm.Func{
+			Instrs: []asm.Instr{
+				{Op: "CALL", Args: []asm.Operand{{Kind: asm.OpSym, Sym: "*CX"}}},
+				{Op: "JMP", Args: []asm.Operand{{Kind: asm.OpSym, Sym: "*DX"}}},
+			},
+		}
+		var outReg strings.Builder
+		if err := TranslateFunc(&outReg, fnReg, s, testResolveSym("example"), nil, "amd64", "x86_64-unknown-linux-gnu", asm.X87Auto, false); err != nil {
+			t.Fatalf("TranslateFunc(CALL *CX / JMP *DX) error = %v", err)
+		}
+		if !strings.Contains(outReg.String(), "%reg_CX = alloca i64") || !strings.Contains(outReg.String(), "%reg_DX = alloca i64") {
+			t.Fatalf("expected CX/DX allocas for *REG OpSym, got:\n%s", outReg.String())
+		}
+		fnBad := asm.Func{
+			Instrs: []asm.Instr{
+				{Op: "CALL", Args: []asm.Operand{{Kind: asm.OpSym, Sym: "*(SB)"}}},
+			},
+		}
+		var outBad strings.Builder
+		if err := TranslateFunc(&outBad, fnBad, s, testResolveSym("example"), nil, "amd64", "x86_64-unknown-linux-gnu", asm.X87Auto, false); err == nil {
+			t.Fatalf("expected error for malformed CALL *(SB)")
+		}
+	})
 }

@@ -134,6 +134,26 @@ TEXT ·ksh64(SB),NOSPLIT,$0-16
 			t.Fatalf("expected KSHIFTLQ $64 to saturate K2 to 0, got:\n%s", ll)
 		}
 	})
+
+	t.Run("indirect_star_call_declares_extern_global", func(t *testing.T) {
+		src := "TEXT ·icall(SB),NOSPLIT,$0-0\n\tCALL *foo(SB)\n\tRET\n"
+		f, err := Parse(ArchAMD64, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ll, err := Translate(f, Options{
+			TargetTriple: "i386-unknown-linux-gnu",
+			Goarch:       "386",
+			Sigs:         map[string]FuncSig{"icall": {Name: "icall", Ret: Void}},
+			ResolveSym:   func(s string) string { return strings.TrimPrefix(s, "·") },
+		})
+		if err != nil {
+			t.Fatalf("Translate(CALL *foo(SB)) error = %v", err)
+		}
+		if !strings.Contains(ll, "@foo = external global i8") || !strings.Contains(ll, "load ptr, ptr @foo") {
+			t.Fatalf("expected @foo external global and indirect load, got:\n%s", ll)
+		}
+	})
 }
 
 type p9VerifyCorpusCase struct {

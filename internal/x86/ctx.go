@@ -239,7 +239,7 @@ var x86ExtraImplicitRegs = map[string][]asm.Reg{
 	"LEAVEW":      {asm.BP, asm.SP},
 	"LEAVEL":      {asm.BP, asm.SP},
 	"LEAVEQ":      {asm.BP, asm.SP},
-	"SYSCALL":     {asm.AX, asm.DI, asm.SI, asm.DX, asm.Reg("R10"), asm.Reg("R8"), asm.Reg("R9"), asm.CX, asm.Reg("R11")},
+	"SYSCALL":     {asm.AX, asm.DI, asm.SI, asm.DX, asm.Reg("R10"), asm.Reg("R8"), asm.Reg("R9"), asm.CX, asm.Reg("R11"), asm.SP},
 	"PUSHAL":      x86RegisterSaveOrder[:],
 	"POPAL":       x86RegisterSaveOrder[:],
 	"PUSHAW":      x86RegisterSaveOrder[:],
@@ -324,6 +324,23 @@ func (c *amd64Ctx) scanUsedRegs() {
 			}
 			if len(ins.Args) == 1 && (op == "IMULW" || op == "IMULL" || op == "IMULQ") {
 				markReg(asm.DX)
+			}
+			if (op == "CALL" || op == "JMP") && len(ins.Args) == 1 && ins.Args[0].Kind == asm.OpSym {
+				s := strings.TrimSpace(ins.Args[0].Sym)
+				if strings.HasPrefix(s, "*") {
+					inner := strings.TrimSpace(strings.TrimPrefix(s, "*"))
+					if !strings.HasSuffix(inner, "(SB)") {
+						markReg(asm.Reg(strings.ToUpper(inner)))
+					}
+				} else if op == "CALL" && strings.HasSuffix(s, "(SB)") {
+					if csig, ok := c.sigs[c.resolve(strings.TrimSuffix(s, "(SB)"))]; ok {
+						if fields, ok := asm.ParseLiteralStructFields(csig.Ret); ok && asm.LiteralFieldsAllScalar(fields) {
+							for i := 0; i < len(fields) && i < len(x86GoABIRegs); i++ {
+								markReg(x86GoABIRegs[i])
+							}
+						}
+					}
+				}
 			}
 			if explicit, mask, ok := x86PackedString(asm.Op(op)); ok {
 				if explicit {
