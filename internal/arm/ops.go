@@ -585,8 +585,11 @@ func (c *armCtx) lowerARMDeclarativeMulDiv(spec asm.OpSpec, cond string, setFlag
 		}
 		var out string
 		if suffix[0] == 'w' {
-			bh := extractHalf(b, suffix[1])
-			out = em.Trunc("i64", em.Bin("ashr", "i64", em.Bin("mul", "i64", em.SExt("i32", a, "i64"), em.SExt("i32", bh, "i64")), "16"), "i32")
+			// Go Plan 9 MULW{B,T} Rm, Rn, Rd / MULAW{B,T} Rm, Rn, Ra, Rd encodes
+			// SMULW{B,T} Rd, Rn, Rm / SMLAW{B,T} Rd, Rn, Rm, Ra: ins.Args[0] (a=Rm)
+			// supplies the signed 16-bit halfword and ins.Args[1] (b=Rn) is the 32-bit word.
+			ah := extractHalf(a, suffix[1])
+			out = em.Trunc("i64", em.Bin("ashr", "i64", em.Bin("mul", "i64", em.SExt("i32", b, "i64"), em.SExt("i32", ah, "i64")), "16"), "i32")
 		} else {
 			out = em.Bin("mul", "i32", extractHalf(a, suffix[0]), extractHalf(b, suffix[1]))
 		}

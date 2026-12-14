@@ -1,0 +1,297 @@
+package x86
+
+import (
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/xgo-dev/plan9asm/internal/asm"
+)
+
+var (
+	reStoreDXVal = regexp.MustCompile(`store i64 %[A-Za-z0-9_]+, ptr %reg_DX\b`)
+	reLoadDXVal  = regexp.MustCompile(`%[A-Za-z0-9_]+ = load i64, ptr %reg_DX\b`)
+)
+
+func TestImplicitDXAllocatedForCQOAndCDQWithIDIV(t *testing.T) {
+	tests := []struct {
+		name         string
+		goarch       string
+		src          string
+		wantDXStores int
+		wantDXLoads  int
+		wantSubstrIR string
+	}{
+		{
+			name:   "amd64 CQO+IDIVQ without explicit DX",
+			goarch: "amd64",
+			src: `TEXT ·divNeg7(SB),NOSPLIT,$0-16
+	MOVQ	a+0(FP), AX
+	CQO
+	MOVQ	$-7, CX
+	IDIVQ	CX
+	MOVQ	AX, ret+8(FP)
+	RET
+`,
+			wantDXStores: 2, // CQO high-half write + IDIVQ remainder write
+			wantDXLoads:  1, // IDIVQ high-half dividend read
+			wantSubstrIR: "ashr i64 ",
+		},
+		{
+			name:   "amd64 CDQ+IDIVL without explicit DX",
+			goarch: "amd64",
+			src: `TEXT ·div32Neg7(SB),NOSPLIT,$0-16
+	MOVQ	a+0(FP), AX
+	CDQ
+	MOVL	$-7, CX
+	IDIVL	CX
+	MOVQ	AX, ret+8(FP)
+	RET
+`,
+			wantDXStores: 2, // CDQ high-half write + IDIVL remainder write
+			wantDXLoads:  1, // IDIVL high-half dividend read
+			wantSubstrIR: "ashr i32 ",
+		},
+		{
+			name:   "386 CDQ+IDIVL without explicit DX",
+			goarch: "386",
+			src: `TEXT ·div32Neg7(SB),NOSPLIT,$0-8
+	MOVL	a+0(FP), AX
+	CDQ
+	MOVL	$-7, CX
+	IDIVL	CX
+	MOVL	AX, ret+4(FP)
+	RET
+`,
+			wantDXStores: 2,
+			wantDXLoads:  1,
+			wantSubstrIR: "ashr i32 ",
+		},
+		{
+			name:   "amd64 standalone IDIVQ without CQO allocates implicit DX from OpTable",
+			goarch: "amd64",
+			src: `TEXT ·idivOnly(SB),NOSPLIT,$0-16
+	MOVQ	a+0(FP), AX
+	MOVQ	$-7, CX
+	IDIVQ	CX
+	MOVQ	AX, ret+8(FP)
+	RET
+`,
+			wantDXStores: 1, // IDIVQ remainder write
+			wantDXLoads:  1, // IDIVQ high-half dividend read
+			wantSubstrIR: "sdiv i128 ",
+		},
+		{
+			name:   "amd64 1-op IMULQ allocates implicit DX",
+			goarch: "amd64",
+			src: `TEXT ·imul1(SB),NOSPLIT,$0-16
+	MOVQ	a+0(FP), AX
+	MOVQ	$3, CX
+	IMULQ	CX
+	MOVQ	AX, ret+8(FP)
+	RET
+`,
+			wantDXStores: 1, // IMULQ high-half write
+			wantDXLoads:  0,
+			wantSubstrIR: "mul i128 ",
+		},
+		{
+			name:   "amd64 CWD allocates implicit DX and stores sign extension",
+			goarch: "amd64",
+			src: `TEXT ·cwd(SB),NOSPLIT,$0-16
+	MOVQ	a+0(FP), AX
+	CWD
+	MOVQ	AX, ret+8(FP)
+	RET
+`,
+			wantDXStores: 1, // CWD 16-bit sign-extension merged & stored to %reg_DX
+			wantDXLoads:  1, // storeRegSized(DX, I16) reads %reg_DX to preserve upper bits
+			wantSubstrIR: "ashr i16 ",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			file, err := asm.Parse(asm.ArchAMD64, tc.src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			slotTy, off := asm.I64, int64(8)
+			if tc.goarch == "386" {
+				slotTy, off = asm.I32, 4
+			}
+			sig := asm.FuncSig{
+				Name: "example.fn",
+				Args: []asm.LLVMType{slotTy},
+				Ret:  slotTy,
+				Frame: asm.FrameLayout{
+					Params:  []asm.FrameSlot{{Offset: 0, Type: slotTy, Index: 0, Field: -1}},
+					Results: []asm.FrameSlot{{Offset: off, Type: slotTy, Index: 0, Field: -1}},
+				},
+			}
+			var b strings.Builder
+			if err := TranslateFunc(&b, file.Funcs[0], sig, testResolveSym("example"), nil, tc.goarch, "", asm.X87Auto, false); err != nil {
+				t.Fatalf("TranslateFunc error = %v", err)
+			}
+			ir := b.String()
+			if !strings.Contains(ir, "%reg_DX = alloca i64") {
+				t.Fatalf("expected %%reg_DX alloca for implicit DX write/read, got:\n%s", ir)
+			}
+			if got := len(reStoreDXVal.FindAllString(ir, -1)); got < tc.wantDXStores {
+				t.Fatalf("expected >= %d computed stores to %%reg_DX, got %d:\n%s", tc.wantDXStores, got, ir)
+			}
+			if got := len(reLoadDXVal.FindAllString(ir, -1)); got < tc.wantDXLoads {
+				t.Fatalf("expected >= %d loads from %%reg_DX, got %d:\n%s", tc.wantDXLoads, got, ir)
+			}
+			if tc.wantSubstrIR != "" && !strings.Contains(ir, tc.wantSubstrIR) {
+				t.Fatalf("expected %q in IR, got:\n%s", tc.wantSubstrIR, ir)
+			}
+			// When both CQO/CDQ store and IDIV load are present, verify the store precedes the load
+			// (data flows from sign-extension through %reg_DX into the dividend).
+			if tc.wantDXStores >= 2 && tc.wantDXLoads >= 1 {
+				stIdx := reStoreDXVal.FindStringIndex(ir)[0]
+				ldIdx := reLoadDXVal.FindStringIndex(ir)[0]
+				if stIdx >= ldIdx {
+					t.Fatalf("expected %%reg_DX store before %%reg_DX load (store=%d, load=%d):\n%s", stIdx, ldIdx, ir)
+				}
+			}
+		})
+	}
+}
+
+func TestX86DuplicateOpSpecsAgreeOnImplicit(t *testing.T) {
+	groups := []struct {
+		name  string
+		specs []asm.OpSpec
+	}{
+		{"x86ScalarSpecs", x86ScalarSpecs},
+		{"x86BranchAndSystemSpecs", x86BranchAndSystemSpecs},
+		{"x86VecBinOpSpecs", x86VecBinOpSpecs},
+		{"x86VecOtherSpecs", x86VecOtherSpecs},
+		{"x86ExtraScalarSpecs", x86ExtraScalarSpecs},
+		{"x86ExtraSIMDSpecs", x86ExtraSIMDSpecs},
+		{"x86M2FMACVTSpecs", x86M2FMACVTSpecs},
+		{"x86M2VecExtSpecs", x86M2VecExtSpecs},
+		{"x86M3TailSpecs", x86M3TailSpecs},
+	}
+	type firstSeen struct {
+		group    string
+		implicit asm.RegMask
+	}
+	seen := make(map[asm.Op]firstSeen)
+	for _, g := range groups {
+		for _, spec := range g.specs {
+			op := asm.Op(strings.ToUpper(string(spec.Op)))
+			if prev, ok := seen[op]; ok {
+				if prev.implicit != spec.Implicit {
+					t.Errorf("op %s has conflicting Implicit masks: %s=%#x vs %s=%#x", op, prev.group, prev.implicit, g.name, spec.Implicit)
+				}
+			} else {
+				seen[op] = firstSeen{group: g.name, implicit: spec.Implicit}
+			}
+		}
+	}
+	for _, tc := range []struct {
+		op   asm.Op
+		want asm.RegMask
+	}{
+		{"DIVQ", asm.ImplicitAX | asm.ImplicitDX},
+		{"IDIVL", asm.ImplicitAX | asm.ImplicitDX},
+		{"IDIVQ", asm.ImplicitAX | asm.ImplicitDX},
+		{"CWD", asm.ImplicitAX | asm.ImplicitDX},
+		{"XLAT", asm.ImplicitAX | asm.ImplicitBX},
+	} {
+		spec, ok := OpTable.Lookup(tc.op)
+		if !ok || spec.Implicit != tc.want {
+			t.Errorf("OpTable.Lookup(%s).Implicit = (%v, %#x), want (true, %#x)", tc.op, ok, spec.Implicit, tc.want)
+		}
+	}
+
+	// Verify x86ExtraImplicitRegs allocates implicit CX/DI for REP STOSQ.
+	repSrc := "TEXT ·repStos(SB),NOSPLIT,$0-0\n\tREP\n\tSTOSQ\n\tRET\n"
+	repFile, err := asm.Parse(asm.ArchAMD64, repSrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var repOut strings.Builder
+	if err := TranslateFunc(&repOut, repFile.Funcs[0], asm.FuncSig{Name: "example.repStos", Ret: asm.Void}, testResolveSym("example"), nil, "amd64", "", asm.X87Auto, false); err != nil {
+		t.Fatalf("TranslateFunc(REP STOSQ) error = %v", err)
+	}
+	for _, want := range []string{"%reg_CX = alloca i64", "%reg_DI = alloca i64"} {
+		if !strings.Contains(repOut.String(), want) {
+			t.Fatalf("expected %q for REP STOSQ, got:\n%s", want, repOut.String())
+		}
+	}
+}
+
+func TestImplicitDIAllocatedForPopalAndMaskmov(t *testing.T) {
+	// Reproduces 386 POPAL -> MASKMOVOU where DI is only ever accessed implicitly:
+	// POPAL restores DI from the stack and MASKMOVOU uses DI as the masked store destination.
+	// Without allocating %reg_DI, MASKMOVOU silently passed `inttoptr i64 0 to ptr`.
+	src := `TEXT ·popalMaskmov(SB),NOSPLIT,$0-4
+	MOVL	dst+0(FP), AX
+	PUSHL	AX
+	PUSHL	AX
+	PUSHL	AX
+	PUSHL	AX
+	PUSHL	AX
+	PUSHL	AX
+	PUSHL	AX
+	PUSHL	AX
+	POPAL
+	MASKMOVOU	X1, X0
+	RET
+`
+	file, err := asm.Parse(asm.ArchAMD64, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := asm.FuncSig{
+		Name: "example.popalMaskmov",
+		Args: []asm.LLVMType{asm.I32},
+		Ret:  asm.Void,
+		Frame: asm.FrameLayout{
+			Params: []asm.FrameSlot{{Offset: 0, Type: asm.I32, Index: 0, Field: -1}},
+		},
+	}
+	var out strings.Builder
+	if err := TranslateFunc(&out, file.Funcs[0], sig, testResolveSym("example"), nil, "386", "", asm.X87Auto, false); err != nil {
+		t.Fatalf("TranslateFunc(POPAL+MASKMOVOU) error = %v", err)
+	}
+	ir := out.String()
+	if !strings.Contains(ir, "%reg_DI = alloca i64") {
+		t.Fatalf("expected %%reg_DI alloca for POPAL -> MASKMOVOU, got:\n%s", ir)
+	}
+	if strings.Contains(ir, "inttoptr i64 0 to ptr") {
+		t.Fatalf("MASKMOVOU passed NULL inttoptr i64 0 instead of loaded %%reg_DI:\n%s", ir)
+	}
+	reStoreDI := regexp.MustCompile(`store i64 %[A-Za-z0-9_]+, ptr %reg_DI\b`)
+	reLoadDI := regexp.MustCompile(`(%[A-Za-z0-9_]+) = load i64, ptr %reg_DI\b`)
+	stLoc := reStoreDI.FindStringIndex(ir)
+	ldMatch := reLoadDI.FindStringSubmatchIndex(ir)
+	if stLoc == nil || ldMatch == nil || stLoc[0] >= ldMatch[0] {
+		t.Fatalf("expected POPAL store to %%reg_DI before MASKMOVOU load from %%reg_DI:\n%s", ir)
+	}
+	diVal := ir[ldMatch[2]:ldMatch[3]]
+	if !strings.Contains(ir, "inttoptr i64 "+diVal+" to ptr") {
+		t.Fatalf("expected MASKMOVOU destination ptr from loaded %%reg_DI (%s), got:\n%s", diVal, ir)
+	}
+
+	// Also verify standalone MASKMOVQ / VMASKMOVDQU allocate implicit DI via implicitRegByteEffects.
+	for _, op := range []string{"MASKMOVQ", "MASKMOVOU", "VMASKMOVDQU"} {
+		s := "TEXT ·m(SB),NOSPLIT,$0-0\n\t" + op + " X1, X0\n\tRET\n"
+		if op == "MASKMOVQ" {
+			s = "TEXT ·m(SB),NOSPLIT,$0-0\n\tMASKMOVQ M1, M0\n\tRET\n"
+		}
+		f, err := asm.Parse(asm.ArchAMD64, s)
+		if err != nil {
+			t.Fatalf("parse %s: %v", op, err)
+		}
+		var b strings.Builder
+		if err := TranslateFunc(&b, f.Funcs[0], asm.FuncSig{Name: "example.m", Ret: asm.Void}, testResolveSym("example"), nil, "amd64", "", asm.X87Auto, false); err != nil {
+			t.Fatalf("TranslateFunc(%s) error = %v", op, err)
+		}
+		if !strings.Contains(b.String(), "%reg_DI = alloca i64") || strings.Contains(b.String(), "inttoptr i64 0 to ptr") {
+			t.Fatalf("%s did not allocate/load %%reg_DI:\n%s", op, b.String())
+		}
+	}
+}

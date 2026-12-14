@@ -197,6 +197,31 @@ func amd64ParseZReg(r asm.Reg) (int, bool)   { return amd64ParsePrefixedReg(r, '
 func amd64ParseKReg(r asm.Reg) (int, bool)   { return amd64ParsePrefixedReg(r, 'K', 7) }
 func amd64ParseX87Reg(r asm.Reg) (int, bool) { return amd64ParsePrefixedReg(r, 'F', 7) }
 
+var x86ImplicitRegBits = []struct {
+	bit asm.RegMask
+	reg asm.Reg
+}{
+	{asm.ImplicitAX, asm.AX},
+	{asm.ImplicitBX, asm.BX},
+	{asm.ImplicitCX, asm.CX},
+	{asm.ImplicitDX, asm.DX},
+	{asm.ImplicitSI, asm.SI},
+	{asm.ImplicitDI, asm.DI},
+	{asm.ImplicitSP, asm.SP},
+}
+
+var x86ExtraImplicitRegs = map[string][]asm.Reg{
+	"REP":    {asm.CX},
+	"REPN":   {asm.CX},
+	"LEAVEW": {asm.BP, asm.SP},
+	"LEAVEL": {asm.BP, asm.SP},
+	"LEAVEQ": {asm.BP, asm.SP},
+	"PUSHAL": x86RegisterSaveOrder[:],
+	"POPAL":  x86RegisterSaveOrder[:],
+	"PUSHAW": x86RegisterSaveOrder[:],
+	"POPAW":  x86RegisterSaveOrder[:],
+}
+
 func (c *amd64Ctx) scanUsedRegs() {
 	markReg := func(r asm.Reg) {
 		if r == "" {
@@ -247,6 +272,31 @@ func (c *amd64Ctx) scanUsedRegs() {
 	for _, blk := range c.blocks {
 		for _, ins := range blk.instrs {
 			op := strings.ToUpper(string(ins.Op))
+			spec, ok := OpTable.Lookup(asm.Op(op))
+			if ok && spec.Implicit != asm.ImplicitNone {
+				for _, p := range x86ImplicitRegBits {
+					if spec.Implicit&p.bit != 0 {
+						markReg(p.reg)
+					}
+				}
+			}
+			// Reuse the single-source implicit GP read/write model (covers string ops,
+			// MASKMOVQ/MASKMOVOU/VMASKMOVDQU implicit DI, CMPXCHG*, MUL/DIV/IDIV,
+			// JCXZ/LOOP, XLAT, LAHF/SAHF, CPUID/RDTSC/XGETBV, packed strings, etc.).
+			impReads, impWrites := implicitRegByteEffects(asm.Op(op), spec, false, 0xff)
+			for _, e := range impReads {
+				markReg(e.reg)
+			}
+			for _, e := range impWrites {
+				markReg(e.reg)
+			}
+			for _, r := range x86ExtraImplicitRegs[op] {
+				markReg(r)
+			}
+			if len(ins.Args) == 1 && (op == "IMULW" || op == "IMULL" || op == "IMULQ") {
+				markReg(asm.AX)
+				markReg(asm.DX)
+			}
 			if explicit, mask, ok := x86PackedString(asm.Op(op)); ok {
 				if explicit {
 					markReg(asm.DX)
