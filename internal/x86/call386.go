@@ -38,7 +38,7 @@ func (c *amd64Ctx) find386StackCallWords() {
 		fallsThrough := true
 		for ii, ins := range block.instrs {
 			op := strings.ToUpper(string(ins.Op))
-			if c.isIndirectCallOrJump(op, ins) {
+			if c.isIndirectControlTransfer(op, ins) {
 				pc := c.blockBase[bi] + ii
 				if size >= 0 && size%4 == 0 {
 					c.stackCallWords[pc] = size / 4
@@ -155,18 +155,30 @@ func prepared386StackAfter(ins asm.Instr, op string, size int64) int64 {
 func (c *amd64Ctx) call386Stack(fptr string) error {
 	em := asm.NewIREmitter(c.b, c.newTmp)
 	words := c.indirect386Words
-	if words == 0 {
-		return c.storeReg(asm.AX, em.ZExt("i32", em.Call("i32", fptr, ""), "i64"))
-	}
-	spVal, err := c.loadReg(asm.SP)
-	if err != nil {
-		return err
-	}
-	sp := c.ptrFromAddrI64(spVal)
 	args := make([]string, 0, words)
-	for i := int64(0); i < words; i++ {
-		value := em.LoadAlign("i32", c.spOffsetPtr(em, sp, i*4), 1)
-		args = append(args, "i32 "+value)
+	if words != 0 {
+		spVal, err := c.loadReg(asm.SP)
+		if err != nil {
+			return err
+		}
+		sp := c.ptrFromAddrI64(spVal)
+		for i := int64(0); i < words; i++ {
+			value := em.LoadAlign("i32", c.spOffsetPtr(em, sp, i*4), 1)
+			args = append(args, "i32 "+value)
+		}
 	}
-	return c.storeReg(asm.AX, em.ZExt("i32", em.Call("i32", fptr, strings.Join(args, ", ")), "i64"))
+	argList := strings.Join(args, ", ")
+	// Capture EDX:EAX when the 64-bit result or the high register can be
+	// observed. Keep the complete value in the AX slot for scalar returns.
+	_, usesDX := c.regSlot[asm.DX]
+	if c.sig.Ret == asm.I64 || usesDX {
+		result := em.Call("i64", fptr, argList)
+		if usesDX {
+			if err := c.storeReg(asm.DX, em.Bin("lshr", "i64", result, "32")); err != nil {
+				return err
+			}
+		}
+		return c.storeReg(asm.AX, result)
+	}
+	return c.storeReg(asm.AX, em.ZExt("i32", em.Call("i32", fptr, argList), "i64"))
 }

@@ -86,6 +86,10 @@ func runFreestandingDifferential(t *testing.T, triple, ir, harness, emuEnv strin
 	case "PLAN9ASM_TEST_I386_QEMU":
 		nativeArch, emulator = "386", "qemu-i386"
 		wrapper = "call main; mov %eax, %ebx; mov $1, %eax; int $0x80"
+	case "PLAN9ASM_TEST_ARM64_QEMU":
+		nativeArch, emulator = "arm64", "qemu-aarch64"
+		wrapper = "bl main; mov x8, #93; svc #0"
+		sectionType = "%progbits"
 	case "PLAN9ASM_TEST_ARM_QEMU":
 		nativeArch, emulator = "arm", "qemu-arm"
 		wrapper = "bl main; mov r7, #1; svc #0"

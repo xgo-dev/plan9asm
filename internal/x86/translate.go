@@ -372,10 +372,10 @@ func (c *amd64Ctx) lowerInstr(bi int, ii int, ins asm.Instr, emitBr amd64EmitBr,
 	defer func() { c.allowSPWrite = false }()
 	op := strings.ToUpper(string(ins.Op))
 	c.indirect386Words = 0
-	if c.goarch == "386" && c.isIndirectCallOrJump(op, ins) {
+	if c.goarch == "386" && c.isIndirectControlTransfer(op, ins) {
 		words, known := c.stackCallWords[c.blockBase[bi]+ii]
-		if !known && op == "CALL" {
-			return false, fmt.Errorf("%w: cannot determine the 386 indirect call's outgoing stack size", asm.ErrProbeNeedsContext)
+		if !known {
+			return false, fmt.Errorf("%w: cannot determine the outgoing stack size for 386 indirect %s", asm.ErrProbeNeedsContext, op)
 		}
 		c.indirect386Words = words
 	}

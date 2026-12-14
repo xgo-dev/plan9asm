@@ -235,16 +235,19 @@ func (c *amd64Ctx) isKnownBlock(name string) bool {
 	return false
 }
 
-func (c *amd64Ctx) isIndirectCallOrJump(op string, ins asm.Instr) bool {
-	if len(ins.Args) != 1 || (op != "CALL" && op != "JMP") {
+func (c *amd64Ctx) isIndirectControlTransfer(op string, ins asm.Instr) bool {
+	if len(ins.Args) != 1 || (op != "CALL" && op != "JMP" && op != "RET") {
 		return false
 	}
 	arg := ins.Args[0]
+	if op == "RET" && arg.Kind != asm.OpSym {
+		return false
+	}
 	switch arg.Kind {
 	case asm.OpSym:
 		s := strings.TrimSpace(arg.Sym)
 		if strings.HasPrefix(s, "*") {
-			return true
+			return op != "RET"
 		}
 		base, off, ok := asm.ParseSBRef(s)
 		return ok && base != "" && off != 0
@@ -383,7 +386,7 @@ func (c *amd64Ctx) scanUsedRegs() {
 				}
 			}
 			if c.goarch == "386" {
-				if c.isIndirectCallOrJump(op, ins) {
+				if c.isIndirectControlTransfer(op, ins) {
 					markReg(asm.SP)
 					markReg(asm.AX)
 				}

@@ -16,6 +16,11 @@ func TestARM64AllOpSpecsNonEmpty(t *testing.T) {
 
 func translateARM64UnitIR(t *testing.T, body string) string {
 	t.Helper()
+	return translateARM64UnitIRForTarget(t, body, "aarch64-unknown-linux-gnu")
+}
+
+func translateARM64UnitIRForTarget(t *testing.T, body, triple string) string {
+	t.Helper()
 	src := "TEXT ·unit(SB),NOSPLIT,$0-16\n" +
 		"\tMOVD\tin+0(FP), R0\n" +
 		"\tMOVD\tout+8(FP), R1\n" +
@@ -37,7 +42,7 @@ func translateARM64UnitIR(t *testing.T, body string) string {
 		},
 	}
 	var b strings.Builder
-	if err := TranslateFunc(&b, file.Funcs[0], sig, func(s string) string { return s }, nil, false, "aarch64-unknown-linux-gnu"); err != nil {
+	if err := TranslateFunc(&b, file.Funcs[0], sig, func(s string) string { return s }, nil, false, triple); err != nil {
 		t.Fatalf("TranslateFunc error = %v", err)
 	}
 	return b.String()
@@ -167,7 +172,7 @@ func TestARM64OpDiffFixesUnit(t *testing.T) {
 
 	// 3. VSQXTN / VSQXTUN / VUQXTN saturating clamping bounds tested individually.
 	t.Run("vsqxtn_signed_to_signed", func(t *testing.T) {
-		ir := translateARM64UnitIR(t, "\tVLD1\t(R0), [V0.B16]\n\tVSQXTN\tV0.S4, V2.H4\n\tVST1\t[V2.B16], (R1)\n")
+		ir := translateARM64UnitIRForTarget(t, "\tVLD1\t(R0), [V0.B16]\n\tVSQXTN\tV0.S4, V2.H4\n\tVST1\t[V2.B16], (R1)\n", "x86_64-unknown-linux-gnu")
 		for _, want := range []string{
 			"icmp slt <4 x i32>", "<i32 -32768, i32 -32768, i32 -32768, i32 -32768>",
 			"icmp sgt <4 x i32>", "<i32 32767, i32 32767, i32 32767, i32 32767>",
@@ -180,7 +185,7 @@ func TestARM64OpDiffFixesUnit(t *testing.T) {
 	})
 
 	t.Run("vsqxtun_signed_to_unsigned", func(t *testing.T) {
-		ir := translateARM64UnitIR(t, "\tVLD1\t(R0), [V0.B16]\n\tVSQXTUN\tV0.S4, V2.H4\n\tVST1\t[V2.B16], (R1)\n")
+		ir := translateARM64UnitIRForTarget(t, "\tVLD1\t(R0), [V0.B16]\n\tVSQXTUN\tV0.S4, V2.H4\n\tVST1\t[V2.B16], (R1)\n", "x86_64-unknown-linux-gnu")
 		for _, want := range []string{
 			"icmp slt <4 x i32>", "<i32 0, i32 0, i32 0, i32 0>",
 			"icmp sgt <4 x i32>", "<i32 65535, i32 65535, i32 65535, i32 65535>",
@@ -193,7 +198,7 @@ func TestARM64OpDiffFixesUnit(t *testing.T) {
 	})
 
 	t.Run("vuqxtn_unsigned_to_unsigned", func(t *testing.T) {
-		ir := translateARM64UnitIR(t, "\tVLD1\t(R0), [V0.B16]\n\tVUQXTN\tV0.S4, V2.H4\n\tVST1\t[V2.B16], (R1)\n")
+		ir := translateARM64UnitIRForTarget(t, "\tVLD1\t(R0), [V0.B16]\n\tVUQXTN\tV0.S4, V2.H4\n\tVST1\t[V2.B16], (R1)\n", "x86_64-unknown-linux-gnu")
 		for _, want := range []string{
 			"icmp ugt <4 x i32>", "<i32 65535, i32 65535, i32 65535, i32 65535>",
 			"trunc <4 x i32>", "to <4 x i16>",

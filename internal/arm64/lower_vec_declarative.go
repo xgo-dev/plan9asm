@@ -1013,6 +1013,12 @@ func (c *arm64Ctx) lowerNEONWidenNarrow(spec asm.OpSpec, ins asm.Instr) error {
 		if srcSh.elemBits != 2*dstSh.elemBits {
 			return fmt.Errorf("arm64 %s has invalid narrowing widths: %q", spec.Op, ins.Raw)
 		}
+		if spec.Saturating && c.nativeAArch64 {
+			if srcSh.half64 || dstSh.half64 == isHigh {
+				return fmt.Errorf("arm64 %s has invalid narrowing arrangements: %q", spec.Op, ins.Raw)
+			}
+			return c.lowerNativeSaturatingNarrow(spec, srcOp.Reg, dstOp.Reg, srcSh, dstSh, isHigh)
+		}
 		sv, err := c.loadVShape(srcOp.Reg, srcSh)
 		if err != nil {
 			return err
@@ -1031,7 +1037,6 @@ func (c *arm64Ctx) lowerNEONWidenNarrow(spec asm.OpSpec, ins asm.Instr) error {
 			orig := sv
 			srcTy := srcSh.vecTy()
 			maskTy := fmt.Sprintf("<%d x i1>", srcSh.lanes)
-			var satMask string
 			if base == "xtun" {
 				loV := neonSplatInt(srcSh, 0)
 				hiV := neonSplatInt(srcSh, (int64(1)<<uint(dstSh.elemBits))-1)
@@ -1039,7 +1044,6 @@ func (c *arm64Ctx) lowerNEONWidenNarrow(spec asm.OpSpec, ins asm.Instr) error {
 				gtMask := em.ICmp("sgt", srcTy, orig, hiV)
 				sv = em.SelectVec(maskTy, ltMask, srcTy, loV, orig)
 				sv = em.SelectVec(maskTy, gtMask, srcTy, hiV, sv)
-				satMask = em.Bin("or", maskTy, ltMask, gtMask)
 			} else if spec.Signed {
 				loV := neonSplatInt(srcSh, -(int64(1) << uint(dstSh.elemBits-1)))
 				hiV := neonSplatInt(srcSh, (int64(1)<<uint(dstSh.elemBits-1))-1)
@@ -1047,17 +1051,10 @@ func (c *arm64Ctx) lowerNEONWidenNarrow(spec asm.OpSpec, ins asm.Instr) error {
 				gtMask := em.ICmp("sgt", srcTy, orig, hiV)
 				sv = em.SelectVec(maskTy, ltMask, srcTy, loV, orig)
 				sv = em.SelectVec(maskTy, gtMask, srcTy, hiV, sv)
-				satMask = em.Bin("or", maskTy, ltMask, gtMask)
 			} else {
 				hiV := neonSplatInt(srcSh, (int64(1)<<uint(dstSh.elemBits))-1)
 				gtMask := em.ICmp("ugt", srcTy, orig, hiV)
 				sv = em.SelectVec(maskTy, gtMask, srcTy, hiV, orig)
-				satMask = gtMask
-			}
-			if c.explicitFPEnvironment {
-				if err := c.emitArm64FPSRQC(em, satMask, srcSh.lanes, spec.Op); err != nil {
-					return err
-				}
 			}
 		}
 		narrow := em.Cast(castOp, srcSh.vecTy(), sv, halfSh.vecTy())
@@ -1075,21 +1072,29 @@ func (c *arm64Ctx) lowerNEONWidenNarrow(spec asm.OpSpec, ins asm.Instr) error {
 	return fmt.Errorf("arm64: unhandled NEON widen/narrow %s", spec.Op)
 }
 
-func (c *arm64Ctx) emitArm64FPSRQC(em asm.IREmitter, satMask string, lanes int, op asm.Op) error {
-	if !c.nativeAArch64 {
-		return fmt.Errorf("%w: arm64 %s with explicit FPCR/FPSR access requires a native AArch64 target to preserve FPSR.QC", asm.ErrProbeNeedsContext, op)
+// lowerNativeSaturatingNarrow keeps the vector result and the FPSR.QC
+// side effect on the same ordered instruction, including in callees that
+// never read FPSR themselves.
+func (c *arm64Ctx) lowerNativeSaturatingNarrow(spec asm.OpSpec, src, dst asm.Reg, srcSh, dstSh neonShape, high bool) error {
+	source, err := c.loadVReg(src)
+	if err != nil {
+		return err
 	}
-	bitsTy := fmt.Sprintf("i%d", lanes)
-	maskTy := fmt.Sprintf("<%d x i1>", lanes)
-	bits := em.Cast("bitcast", maskTy, satMask, bitsTy)
-	anySat := em.ICmp("ne", bitsTy, bits, "0")
-	// FPSR.QC is bit 27 (0x08000000). Use asm sideeffect + ~{memory} so the
-	// cumulative saturation update is ordered with MRS/MSR FPSR and cannot be
-	// dead-code-eliminated even when the vector destination is unused.
-	qcBit := em.Select(anySat, "i64", "134217728", "0")
-	tmp := c.newTmp()
-	fmt.Fprintf(c.b, "  %%%s = call i64 asm sideeffect \"mrs $0, fpsr\\0Aorr $0, $0, $1\\0Amsr fpsr, $0\", \"=&r,r,~{memory}\"(i64 %s)\n", tmp, qcBit)
-	return nil
+	const ty = "<16 x i8>"
+	args, constraints, srcOperand := ty+" "+source, "=w,w,~{memory}", 1
+	if high {
+		old, err := c.loadVReg(dst)
+		if err != nil {
+			return err
+		}
+		args, constraints, srcOperand = ty+" "+old+", "+args, "=w,0,w,~{memory}", 2
+	}
+	lane := map[int]string{8: "b", 16: "h", 32: "s", 64: "d"}
+	op := strings.ToLower(strings.TrimPrefix(string(spec.Op), "V"))
+	code := fmt.Sprintf("%s $0.%d%s, $%d.%d%s", op, dstSh.lanes, lane[dstSh.elemBits], srcOperand, srcSh.lanes, lane[srcSh.elemBits])
+	result := c.newTmp()
+	fmt.Fprintf(c.b, "  %%%s = call %s asm sideeffect %q, %q(%s)\n", result, ty, code, constraints, args)
+	return c.storeVReg(dst, "%"+result)
 }
 
 func neonSplatInt(sh neonShape, val int64) string {

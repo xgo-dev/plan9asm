@@ -295,27 +295,105 @@ func TestWindows386StdCallAdapter(t *testing.T) {
 	}
 }
 
-func TestI386IndirectCallRejectsDifferentIncomingStackExtents(t *testing.T) {
-	src := `
-TEXT ·icall(SB),NOSPLIT,$0-0
-	CMPL AX, $0
-	JE invoke
-	PUSHL $7
-invoke:
-	CALL *foo(SB)
+func TestI386IndirectTransferRejectsDifferentIncomingStackExtents(t *testing.T) {
+	for _, transfer := range []string{"CALL *foo(SB)", "JMP BX", "RET foo+8(SB)"} {
+		t.Run(transfer, func(t *testing.T) {
+			src := "TEXT ·icall(SB),NOSPLIT,$0-0\nCMPL AX, $0\nJE invoke\nPUSHL $7\ninvoke:\n" + transfer + "\nRET\n"
+			f, err := Parse(ArchAMD64, src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = Translate(f, Options{
+				Goarch: "386", TargetTriple: "i386-unknown-linux-gnu",
+				Sigs:       map[string]FuncSig{"icall": {Name: "icall", Ret: Void}},
+				ResolveSym: func(s string) string { return strings.TrimPrefix(s, "·") },
+			})
+			if !errors.Is(err, ErrProbeNeedsContext) || !strings.Contains(err.Error(), "outgoing stack size") {
+				t.Fatalf("ambiguous i386 argument extent: got %v", err)
+			}
+		})
+	}
+}
+
+func TestCrossArch386IndirectCallReturnWords(t *testing.T) {
+	const src = `TEXT wideCall(SB),NOSPLIT,$0-0
+	CALL *callback(SB)
+	RET
+
+TEXT highWord(SB),NOSPLIT,$0-0
+	PUSHL $3
+	CALL *argCallback(SB)
+	MOVL DX, AX
 	RET
 `
 	f, err := Parse(ArchAMD64, src)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = Translate(f, Options{
-		Goarch: "386", TargetTriple: "i386-unknown-linux-gnu",
-		Sigs:       map[string]FuncSig{"icall": {Name: "icall", Ret: Void}},
+	const triple = "i386-unknown-linux-gnu"
+	ir, err := Translate(f, Options{
+		Goarch: "386", TargetTriple: triple,
+		Sigs:       map[string]FuncSig{"wideCall": {Name: "wideCall", Ret: I64}, "highWord": {Name: "highWord", Ret: I32}},
 		ResolveSym: func(s string) string { return strings.TrimPrefix(s, "·") },
 	})
-	if !errors.Is(err, ErrProbeNeedsContext) || !strings.Contains(err.Error(), "outgoing stack size") {
-		t.Fatalf("ambiguous i386 argument extent: got %v", err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const harness = `
+extern unsigned long long wideCall(void);
+extern unsigned highWord(void);
+void *memset(void *dst, int value, __SIZE_TYPE__ count) {
+    volatile unsigned char *bytes = dst;
+    for (__SIZE_TYPE__ i = 0; i < count; ++i) bytes[i] = (unsigned char)value;
+    return dst;
+}
+static unsigned long long target(void) { return 0x1234567887654321ULL; }
+static unsigned long long with_arg(unsigned arg) { return arg == 3 ? target() : 0; }
+unsigned long long (*callback)(void) = target;
+unsigned long long (*argCallback)(unsigned) = with_arg;
+int main(void) {
+    if (wideCall() != 0x1234567887654321ULL) return 1;
+    if (highWord() != 0x12345678) return 2;
+    return 0;
+}
+`
+	runFreestandingDifferential(t, triple, ir, harness, "PLAN9ASM_TEST_I386_QEMU")
+}
+
+func TestX86CallArgumentByteAliases(t *testing.T) {
+	if findLLVM22Tool("opt") == "" {
+		t.Skip("opt not found")
+	}
+	const src = `TEXT byteCall(SB),NOSPLIT,$0-0
+	MOVQ $0x1325, CX
+	CALL callee(SB)
+	RET
+
+TEXT byteTailCall(SB),NOSPLIT,$0-0
+	MOVQ $0x2513, CX
+	RET tailCallee(SB)
+`
+	f, err := Parse(ArchAMD64, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ir, err := Translate(f, Options{
+		Goarch: "amd64", TargetTriple: "x86_64-unknown-linux-gnu",
+		Sigs: map[string]FuncSig{
+			"byteCall":     {Name: "byteCall", Ret: I64},
+			"byteTailCall": {Name: "byteTailCall", Ret: I64},
+			"callee":       {Name: "callee", Args: []LLVMType{I64}, ArgRegs: []Reg{"CL"}, Ret: I64},
+			"tailCallee":   {Name: "tailCallee", Args: []LLVMType{I64}, ArgRegs: []Reg{"CH"}, Ret: I64},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	optimized := runOptO2(t, ir)
+	for wrapper, callee := range map[string]string{"byteCall": "callee", "byteTailCall": "tailCallee"} {
+		if body := extractLLVMFuncBody(t, optimized, wrapper); !strings.Contains(body, "@"+callee+"(i64 37)") {
+			t.Errorf("expected byte argument 37 from %s:\n%s", wrapper, body)
+		}
 	}
 }
 
@@ -1136,6 +1214,33 @@ TEXT ·vsqxtn2_qc(SB),NOSPLIT,$0-16
 	MRS FPSR, R1
 	MOVD R1, ret+8(FP)
 	RET
+
+TEXT ·ordered_qc(SB),NOSPLIT,$0-16
+	MOVD in+0(FP), R0
+	MOVD out+8(FP), R1
+	VLD1 (R0), [V0.B16]
+	MSR ZR, FPSR
+	MRS FPSR, R2
+	VSQXTN V0.S4, V1.H4
+	MRS FPSR, R3
+	VST1 [V1.B16], (R1)
+	MOVD R2, 16(R1)
+	MOVD R3, 24(R1)
+	RET
+
+TEXT ·callee_qc(SB),NOSPLIT,$0-8
+	MOVD in+0(FP), R0
+	VLD1 (R0), [V0.B16]
+	VSQXTN V0.S4, V1.H4
+	RET
+
+TEXT ·caller_qc(SB),NOSPLIT,$0-16
+	MOVD in+0(FP), R0
+	MSR ZR, FPSR
+	BL ·callee_qc(SB)
+	MRS FPSR, R1
+	MOVD R1, ret+8(FP)
+	RET
 `
 	f, err := Parse(ArchARM64, src)
 	if err != nil {
@@ -1157,6 +1262,13 @@ TEXT ·vsqxtn2_qc(SB),NOSPLIT,$0-16
 		"vsqxtun_qc": mkSig("vsqxtun_qc"),
 		"vuqxtn_qc":  mkSig("vuqxtn_qc"),
 		"vsqxtn2_qc": mkSig("vsqxtn2_qc"),
+		"caller_qc":  mkSig("caller_qc"),
+		"callee_qc": {Name: "callee_qc", Args: []LLVMType{Ptr}, Ret: Void, Frame: FrameLayout{
+			Params: []FrameSlot{{Type: Ptr, Field: -1}},
+		}},
+		"ordered_qc": {Name: "ordered_qc", Args: []LLVMType{Ptr, Ptr}, Ret: Void, Frame: FrameLayout{
+			Params: []FrameSlot{{Type: Ptr, Field: -1}, {Offset: 8, Type: Ptr, Index: 1, Field: -1}},
+		}},
 	}
 
 	t.Run("non_aarch64_fails_closed", func(t *testing.T) {
@@ -1171,8 +1283,9 @@ TEXT ·vsqxtn2_qc(SB),NOSPLIT,$0-16
 		}
 	})
 
+	crossExec := os.Getenv("PLAN9ASM_CROSS_EXEC") == "1" || os.Getenv("PLAN9ASM_TEST_ARM64_QEMU") != ""
 	nativeTriple := "aarch64-unknown-linux-gnu"
-	if runtime.GOOS == "darwin" {
+	if runtime.GOOS == "darwin" && !crossExec {
 		nativeTriple = "arm64-apple-darwin"
 	}
 	ll, err := Translate(f, Options{
@@ -1184,35 +1297,17 @@ TEXT ·vsqxtn2_qc(SB),NOSPLIT,$0-16
 	if err != nil {
 		t.Fatalf("Translate(VSQXTN+FPSR on %s) error = %v", nativeTriple, err)
 	}
-	if !strings.Contains(ll, "mrs $0, fpsr") || !strings.Contains(ll, "134217728") {
-		t.Fatalf("expected ordered FPSR.QC update (0x08000000) in IR:\n%s", ll)
+	if !strings.Contains(ll, `asm sideeffect "sqxtn `) || !strings.Contains(ll, `asm sideeffect "sqxtn2 `) {
+		t.Fatalf("expected native narrowing instructions with FPSR.QC side effects:\n%s", ll)
 	}
 
-	if runtime.GOARCH != "arm64" || (runtime.GOOS != "darwin" && runtime.GOOS != "linux") {
-		return
-	}
-	llc := findLLVM22Tool("llc")
-	cc, err := exec.LookPath("cc")
-	if llc == "" || err != nil {
-		t.Skip("llc or cc not available for native arm64 FPSR.QC execution test")
-	}
-	dir := t.TempDir()
-	llPath := filepath.Join(dir, "qc.ll")
-	objPath := filepath.Join(dir, "qc.o")
-	cPath := filepath.Join(dir, "main.c")
-	binPath := filepath.Join(dir, "qc_test")
-	if err := os.WriteFile(llPath, []byte(ll), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := exec.Command(llc, "-mtriple="+nativeTriple, "-O2", "-filetype=obj", "-o", objPath, llPath).CombinedOutput(); err != nil {
-		t.Fatalf("llc failed: %v\n%s", err, out)
-	}
-	cDriver := `#include <stdint.h>
-#include <stdio.h>
+	const cDriver = `#include <stdint.h>
 extern uint64_t vsqxtn_qc(const int32_t *in);
 extern uint64_t vsqxtun_qc(const int32_t *in);
 extern uint64_t vuqxtn_qc(const uint32_t *in);
 extern uint64_t vsqxtn2_qc(const int32_t *in);
+extern uint64_t caller_qc(const int32_t *in);
+extern void ordered_qc(const int32_t *in, uint64_t *out);
 int main(void) {
     const uint64_t QC = 0x08000000ULL;
     int32_t sat_s[4] = {10, 40000, -5, 0};
@@ -1221,18 +1316,47 @@ int main(void) {
     int32_t ok_su[4] = {0, 65535, 100, 1};
     uint32_t sat_u[4] = {0, 65536, 1, 2};
     uint32_t ok_u[4]  = {0, 65535, 1, 2};
-    uint64_t g;
-    if ((g = vsqxtn_qc(sat_s) & QC) != QC) { fprintf(stderr, "vsqxtn sat=%#llx\n", (unsigned long long)g); return 1; }
-    if ((g = vsqxtn_qc(ok_s) & QC) != 0)   { fprintf(stderr, "vsqxtn ok=%#llx\n", (unsigned long long)g); return 2; }
-    if ((g = vsqxtun_qc(neg_s) & QC) != QC){ fprintf(stderr, "vsqxtun neg=%#llx\n", (unsigned long long)g); return 3; }
-    if ((g = vsqxtun_qc(ok_su) & QC) != 0) { fprintf(stderr, "vsqxtun ok=%#llx\n", (unsigned long long)g); return 4; }
-    if ((g = vuqxtn_qc(sat_u) & QC) != QC) { fprintf(stderr, "vuqxtn sat=%#llx\n", (unsigned long long)g); return 5; }
-    if ((g = vuqxtn_qc(ok_u) & QC) != 0)   { fprintf(stderr, "vuqxtn ok=%#llx\n", (unsigned long long)g); return 6; }
-    if ((g = vsqxtn2_qc(sat_s) & QC) != QC){ fprintf(stderr, "vsqxtn2 sat=%#llx\n", (unsigned long long)g); return 7; }
-    if ((g = vsqxtn2_qc(ok_s) & QC) != 0)  { fprintf(stderr, "vsqxtn2 ok=%#llx\n", (unsigned long long)g); return 8; }
+    if ((vsqxtn_qc(sat_s) & QC) != QC) return 1;
+    if ((vsqxtn_qc(ok_s) & QC) != 0) return 2;
+    if ((vsqxtun_qc(neg_s) & QC) != QC) return 3;
+    if ((vsqxtun_qc(ok_su) & QC) != 0) return 4;
+    if ((vuqxtn_qc(sat_u) & QC) != QC) return 5;
+    if ((vuqxtn_qc(ok_u) & QC) != 0) return 6;
+    if ((vsqxtn2_qc(sat_s) & QC) != QC) return 7;
+    if ((vsqxtn2_qc(ok_s) & QC) != 0) return 8;
+    uint64_t out[4] = {0};
+    ordered_qc(sat_s, out);
+    if ((out[2] & QC) != 0 || (out[3] & QC) != QC ||
+        (out[0] & 0xffffffffULL) != 0x7fff000aULL) {
+        return 9;
+    }
+    if ((caller_qc(sat_s) & QC) != QC || (caller_qc(ok_s) & QC) != 0) {
+        return 10;
+    }
     return 0;
 }
 `
+	if crossExec || runtime.GOOS == "linux" && runtime.GOARCH == "arm64" {
+		runFreestandingDifferential(t, nativeTriple, ll, cDriver, "PLAN9ASM_TEST_ARM64_QEMU")
+		return
+	}
+	if runtime.GOARCH != "arm64" || runtime.GOOS != "darwin" {
+		return
+	}
+	llc := findLLVM22Tool("llc")
+	cc, err := exec.LookPath("cc")
+	if llc == "" || err != nil {
+		t.Skip("llc or cc not available for native arm64 FPSR.QC execution test")
+	}
+	dir := t.TempDir()
+	objPath := filepath.Join(dir, "qc.o")
+	cPath := filepath.Join(dir, "main.c")
+	binPath := filepath.Join(dir, "qc_test")
+	compile := exec.Command(llc, "-mtriple="+nativeTriple, "-O2", "-filetype=obj", "-o", objPath, "-")
+	compile.Stdin = strings.NewReader(runOptO2(t, ll))
+	if out, err := compile.CombinedOutput(); err != nil {
+		t.Fatalf("llc failed: %v\n%s", err, out)
+	}
 	if err := os.WriteFile(cPath, []byte(cDriver), 0o644); err != nil {
 		t.Fatal(err)
 	}
