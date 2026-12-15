@@ -320,10 +320,35 @@ func TestCrossArch386IndirectCallReturnWords(t *testing.T) {
 	CALL *callback(SB)
 	RET
 
+TEXT replaceHigh(SB),NOSPLIT,$0-0
+	CALL *callback(SB)
+	MOVL $7, DX
+	RET
+
+TEXT incrementLow(SB),NOSPLIT,$0-0
+	CALL *callback(SB)
+	ADDL $1, AX
+	RET
+
 TEXT highWord(SB),NOSPLIT,$0-0
 	PUSHL $3
 	CALL *argCallback(SB)
 	MOVL DX, AX
+	RET
+
+TEXT movedStackArg(SB),NOSPLIT,$0-0
+	PUSHL $77
+	SUBL $4, SP
+	MOVL $1, 0(SP)
+	CALL *stackCallback(SB)
+	ADDL $4, SP
+	POPL CX
+	RET
+
+TEXT splitStackArg(SB),NOSPLIT,$4-0
+	MOVW $77, 0(SP)
+	MOVW $0, 2(SP)
+	CALL *arg32Callback(SB)
 	RET
 `
 	f, err := Parse(ArchAMD64, src)
@@ -333,7 +358,11 @@ TEXT highWord(SB),NOSPLIT,$0-0
 	const triple = "i386-unknown-linux-gnu"
 	ir, err := Translate(f, Options{
 		Goarch: "386", TargetTriple: triple,
-		Sigs:       map[string]FuncSig{"wideCall": {Name: "wideCall", Ret: I64}, "highWord": {Name: "highWord", Ret: I32}},
+		Sigs: map[string]FuncSig{
+			"wideCall": {Name: "wideCall", Ret: I64}, "highWord": {Name: "highWord", Ret: I32},
+			"replaceHigh": {Name: "replaceHigh", Ret: I64}, "incrementLow": {Name: "incrementLow", Ret: I64},
+			"movedStackArg": {Name: "movedStackArg", Ret: I32}, "splitStackArg": {Name: "splitStackArg", Ret: I32},
+		},
 		ResolveSym: func(s string) string { return strings.TrimPrefix(s, "·") },
 	})
 	if err != nil {
@@ -342,6 +371,10 @@ TEXT highWord(SB),NOSPLIT,$0-0
 	const harness = `
 extern unsigned long long wideCall(void);
 extern unsigned highWord(void);
+extern unsigned long long replaceHigh(void);
+extern unsigned long long incrementLow(void);
+extern unsigned movedStackArg(void);
+extern unsigned splitStackArg(void);
 void *memset(void *dst, int value, __SIZE_TYPE__ count) {
     volatile unsigned char *bytes = dst;
     for (__SIZE_TYPE__ i = 0; i < count; ++i) bytes[i] = (unsigned char)value;
@@ -351,13 +384,179 @@ static unsigned long long target(void) { return 0x1234567887654321ULL; }
 static unsigned long long with_arg(unsigned arg) { return arg == 3 ? target() : 0; }
 unsigned long long (*callback)(void) = target;
 unsigned long long (*argCallback)(unsigned) = with_arg;
+static unsigned second_if_first_one(unsigned a, unsigned b) { return a == 1 ? b : 0; }
+static unsigned identity(unsigned a) { return a; }
+unsigned (*stackCallback)(unsigned, unsigned) = second_if_first_one;
+unsigned (*arg32Callback)(unsigned) = identity;
 int main(void) {
     if (wideCall() != 0x1234567887654321ULL) return 1;
     if (highWord() != 0x12345678) return 2;
+    if (replaceHigh() != 0x0000000787654321ULL) return 3;
+    if (incrementLow() != 0x1234567887654322ULL) return 4;
+    if (movedStackArg() != 77) return 5;
+    if (splitStackArg() != 77) return 6;
     return 0;
 }
 `
 	runFreestandingDifferential(t, triple, ir, harness, "PLAN9ASM_TEST_I386_QEMU")
+}
+
+func TestCrossArchX86Win64IndirectStackArgs(t *testing.T) {
+	const src = `TEXT five(SB),NOSPLIT,$48-0
+	MOVQ $1, CX
+	MOVQ $2, DX
+	MOVQ $3, R8
+	MOVQ $4, R9
+	MOVQ $77, 32(SP)
+	CALL *fiveArgs(SB)
+	RET
+
+TEXT seven(SB),NOSPLIT,$64-0
+	MOVQ $1, CX
+	MOVQ $2, DX
+	MOVQ $3, R8
+	MOVQ $4, R9
+	MOVQ $33, 48(SP)
+	MOVQ $44, 40(SP)
+	MOVQ $55, 32(SP)
+	CALL *sevenArgs(SB)
+	RET
+`
+	f, err := Parse(ArchAMD64, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const windows = "x86_64-pc-windows-msvc"
+	ir, err := Translate(f, Options{
+		Goarch: "amd64", TargetTriple: windows,
+		Sigs:       map[string]FuncSig{"five": {Name: "five", Ret: I64}, "seven": {Name: "seven", Ret: I64}},
+		ResolveSym: func(s string) string { return strings.TrimPrefix(s, "·") },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifyLLVMWithTargetLLC(t, ir, windows)
+
+	// Preserve the Windows calling convention on the indirect calls when
+	// compiling the surrounding IR for the Linux execution harness.
+	const linux = "x86_64-unknown-linux-gnu"
+	ir = strings.Replace(ir, windows, linux, 1)
+	ir = strings.ReplaceAll(ir, "call i64 %", "call win64cc i64 %")
+	const harness = `
+typedef unsigned long long word;
+extern word five(void);
+extern word seven(void);
+void *memset(void *dst, int value, __SIZE_TYPE__ count) {
+    volatile unsigned char *bytes = dst;
+    for (__SIZE_TYPE__ i = 0; i < count; ++i) bytes[i] = (unsigned char)value;
+    return dst;
+}
+static __attribute__((ms_abi)) word read5(word a, word b, word c, word d, word e) {
+    return a == 1 && b == 2 && c == 3 && d == 4 ? e : 0;
+}
+static __attribute__((ms_abi)) word read7(word a, word b, word c, word d, word e, word f, word g) {
+    return a == 1 && b == 2 && c == 3 && d == 4 ? e * 10000 + f * 100 + g : 0;
+}
+word (__attribute__((ms_abi)) *fiveArgs)(word, word, word, word, word) = read5;
+word (__attribute__((ms_abi)) *sevenArgs)(word, word, word, word, word, word, word) = read7;
+int main(void) {
+    if (five() != 77) return 1;
+    if (seven() != 554433) return 2;
+    return 0;
+}
+`
+	runFreestandingDifferential(t, linux, ir, harness, "PLAN9ASM_TEST_X86_64_QEMU")
+}
+
+func TestCrossArchX86Win64StdCallAdapter(t *testing.T) {
+	const src = `TEXT runtime·asmstdcall(SB),NOSPLIT,$0-0
+	MOVQ 0(CX), AX
+	MOVQ 8(CX), CX
+	MOVQ 16(CX), SI
+	MOVQ 0x30(GS), DI
+	MOVL $0, 0x68(DI)
+	SUBQ $128, SP
+	CMPL CX, $16
+	CLD
+	REP; MOVSQ
+	CALL AX
+	MOVQ AX, 24(CX)
+	MOVQ X0, 32(CX)
+	MOVL 0x68(DI), AX
+	MOVQ AX, 40(CX)
+	RET
+`
+	f, err := Parse(ArchAMD64, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const windows = "x86_64-pc-windows-msvc"
+	const name = "runtime.asmstdcall"
+	opts := Options{
+		Goarch: "amd64", TargetTriple: windows,
+		Sigs:       map[string]FuncSig{name: {Name: name, Args: []LLVMType{Ptr}, Ret: Void}},
+		ResolveSym: func(string) string { return name },
+	}
+	ir, err := Translate(f, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifyLLVMWithTargetLLC(t, ir, windows)
+
+	const linux = "x86_64-unknown-linux-gnu"
+	ir = strings.Replace(ir, windows, linux, 1)
+	ir = strings.Replace(ir, "define void ", "define win64cc void ", 1)
+	const harness = `
+typedef unsigned long long word;
+struct call { void *fn; word n; const word *args; word r1, r2, error; };
+static word teb[14];
+extern __attribute__((ms_abi)) void invoke(struct call *) __asm__("runtime.asmstdcall");
+static __attribute__((ms_abi)) double callback(word a, double b, word c, word d, word e, word f, word g) {
+    if (a != 1 || b != 2.5 || c != 3 || d != 4 || e != 55 || f != 44 || g != 33 || teb[13] != 0)
+        return -1;
+    teb[13] = 77;
+    return 12.5;
+}
+static __attribute__((ms_abi)) word noargs(void) { return 123; }
+int main(void) {
+    teb[6] = (word)teb;
+    long status = 158; /* arch_prctl(ARCH_SET_GS, teb) */
+    __asm__ volatile("syscall" : "+a"(status) : "D"(0x1001), "S"(teb) : "rcx", "r11", "memory");
+    if (status != 0) return 1;
+    const word args[] = {1, 0x4004000000000000ULL, 3, 4, 55, 44, 33};
+    struct call mixed = {(void *)callback, 7, args, 0, 0, 0};
+    teb[13] = 42;
+    invoke(&mixed);
+    if (mixed.r2 != 0x4029000000000000ULL || mixed.error != 77) return 2;
+    struct call empty = {(void *)noargs, 0, 0, 0, 0, 99};
+    invoke(&empty);
+    if (empty.r1 != 123 || empty.error != 0) return 3;
+    return 0;
+}
+`
+	runFreestandingDifferential(t, linux, ir, harness, "PLAN9ASM_TEST_X86_64_QEMU")
+}
+
+func TestX86IndirectCallsRejectIncompleteStackArguments(t *testing.T) {
+	for _, tc := range []struct{ name, arch, triple, body string }{
+		{"i386-partial", "386", "i386-unknown-linux-gnu", "MOVW $77, 0(SP)\n"},
+		{"win64-gap", "amd64", "x86_64-pc-windows-msvc", "MOVQ $77, 40(SP)\n"},
+		{"win64-join", "amd64", "x86_64-pc-windows-msvc", "CMPQ AX, $0\nJE invoke\nMOVQ $77, 32(SP)\ninvoke:\n"},
+		{"win64-dynamic", "amd64", "x86_64-pc-windows-msvc", "SUBQ R8, SP\nMOVQ $77, 32(SP)\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := Parse(ArchAMD64, "TEXT testCall(SB),NOSPLIT,$0-0\n"+tc.body+"CALL *callback(SB)\nRET\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = Translate(f, Options{Goarch: tc.arch, TargetTriple: tc.triple, Sigs: map[string]FuncSig{
+				"testCall": {Name: "testCall", Ret: Void},
+			}})
+			if !errors.Is(err, ErrProbeNeedsContext) || !strings.Contains(err.Error(), "outgoing stack size") {
+				t.Fatalf("expected an outgoing stack size error, got %v", err)
+			}
+		})
+	}
 }
 
 func TestX86CallArgumentByteAliases(t *testing.T) {
@@ -653,8 +852,9 @@ var (
 )
 
 type partialInitState struct {
-	total int
-	init  map[int]bool
+	total  int
+	init   map[int]bool
+	vector bool
 }
 
 func cloneInitMap(m map[int]bool) map[int]bool {
@@ -684,12 +884,9 @@ func stripLLVMComment(line string) string {
 	return strings.TrimSpace(line)
 }
 
-func usesPartialSSA(expr string, partialVec, partialAgg map[string]partialInitState) bool {
+func usesPartialSSA(expr string, partial map[string]partialInitState) bool {
 	for _, tok := range reSSAToken.FindAllString(expr, -1) {
-		if _, ok := partialVec[tok]; ok {
-			return true
-		}
-		if _, ok := partialAgg[tok]; ok {
+		if _, ok := partial[tok]; ok {
 			return true
 		}
 	}
@@ -800,75 +997,121 @@ func parseInsertValueLine(line string) (dst, aggTy, base, valPart string, idx in
 	return dst, aggTy, base, valPart, idx, true
 }
 
-// auditMem2RegUndefPoison scans post-mem2reg LLVM IR for undef/poison leaks.
-// Rather than exempting insertelement/insertvalue by syntax alone, it tracks
-// per-function partially initialized vector lanes and aggregate fields and
-// flags any use (ret, store, call, arithmetic, or shuffle reading uninitialized
-// lanes) where an uninitialized lane or field can escape.
+type ssaInsert struct {
+	base, value  string
+	total, index int
+	vector       bool
+}
+
+func parseSSAInsert(line string) (string, ssaInsert) {
+	if m := reInsertElemLine.FindStringSubmatch(line); m != nil {
+		total, _ := strconv.Atoi(m[2])
+		index, err := strconv.Atoi(m[5])
+		if err != nil {
+			index = -1
+		}
+		return m[1], ssaInsert{strings.TrimSpace(m[3]), strings.TrimSpace(m[4]), total, index, true}
+	}
+	if dst, ty, base, value, index, ok := parseInsertValueLine(line); ok {
+		total, _ := countAggregateFields(ty)
+		return dst, ssaInsert{base, value, total, index, false}
+	}
+	return "", ssaInsert{}
+}
+
+// collectPartialSSA evaluates insertion chains by SSA dependency, independent
+// of where LLVM prints the defining blocks. Existing SSA cycles through phi
+// nodes are checked as uses during the later audit.
+func collectPartialSSA(definitions map[string]ssaInsert) (map[string]partialInitState, map[string]bool) {
+	partial := make(map[string]partialInitState)
+	invalid := make(map[string]bool)
+	seen := make(map[string]bool)
+	var visit func(string)
+	visit = func(name string) {
+		ins, exists := definitions[name]
+		if !exists || seen[name] {
+			return
+		}
+		seen[name] = true
+		for _, op := range []string{ins.base, ins.value} {
+			for _, ref := range reSSAToken.FindAllString(op, -1) {
+				visit(ref)
+			}
+		}
+		if ins.index < 0 || ins.index >= ins.total || reUndefPoisonWord.MatchString(ins.value) || usesPartialSSA(ins.value, partial) {
+			invalid[name] = true
+			return
+		}
+		var initialized map[int]bool
+		if ins.base == "poison" || ins.base == "undef" {
+			initialized = map[int]bool{ins.index: true}
+		} else if state, ok := partial[ins.base]; ok && state.total == ins.total && state.vector == ins.vector {
+			initialized = cloneInitMap(state.init)
+			initialized[ins.index] = true
+		} else if reUndefPoisonWord.MatchString(ins.base) || usesPartialSSA(ins.base, partial) {
+			invalid[name] = true
+		}
+		if initialized != nil && len(initialized) < ins.total {
+			partial[name] = partialInitState{ins.total, initialized, ins.vector}
+		}
+	}
+	for name := range definitions {
+		visit(name)
+	}
+	return partial, invalid
+}
+
+// auditMem2RegUndefPoison scans post-mem2reg IR for uses of undef/poison or
+// incompletely initialized SSA values. Each function has its own definitions.
 func auditMem2RegUndefPoison(ir string) []string {
 	var leaks []string
-	partialVec := make(map[string]partialInitState)
-	partialAgg := make(map[string]partialInitState)
-	resetFn := func() {
-		partialVec = make(map[string]partialInitState)
-		partialAgg = make(map[string]partialInitState)
+	lines := strings.Split(ir, "\n")
+	start := 0
+	for i, line := range lines {
+		line = stripLLVMComment(line)
+		if strings.HasPrefix(line, "define ") || line == "}" {
+			leaks = append(leaks, auditSSALines(lines[start:i], start)...)
+			start = i + 1
+		}
 	}
+	return append(leaks, auditSSALines(lines[start:], start)...)
+}
+
+func auditSSALines(lines []string, firstLine int) []string {
+	var leaks []string
+	definitions := make(map[string]ssaInsert)
+	inserts := make(map[int]string)
+	for index, raw := range lines {
+		if name, ins := parseSSAInsert(stripLLVMComment(raw)); name != "" {
+			definitions[name] = ins
+			inserts[index] = name
+		}
+	}
+	partial, invalid := collectPartialSSA(definitions)
 	laneInitialized := func(operand string, lane int) bool {
-		if operand == "poison" || operand == "undef" || reUndefPoisonWord.MatchString(operand) {
+		if reUndefPoisonWord.MatchString(operand) {
 			return false
 		}
-		if st, ok := partialVec[operand]; ok {
-			return st.init[lane]
-		}
-		if _, ok := partialAgg[operand]; ok {
-			return false
+		if state, ok := partial[operand]; ok {
+			return state.vector && state.init[lane]
 		}
 		return true
 	}
 
-	for lineNo, raw := range strings.Split(ir, "\n") {
+	for index, raw := range lines {
 		line := stripLLVMComment(raw)
 		if line == "" || strings.HasPrefix(line, "declare ") || strings.HasPrefix(line, "attributes #") ||
 			strings.HasPrefix(line, "target ") || strings.HasPrefix(line, "source_filename ") || strings.HasPrefix(line, "!") {
 			continue
 		}
-		if strings.HasPrefix(line, "define ") || line == "}" {
-			resetFn()
-			continue
-		}
-
-		// 1. Track insertelement lane initialization chains.
-		if m := reInsertElemLine.FindStringSubmatch(line); m != nil {
-			dst := m[1]
-			nLanes, err1 := strconv.Atoi(m[2])
-			base := strings.TrimSpace(m[3])
-			elemPart := strings.TrimSpace(m[4])
-			idx, err2 := strconv.Atoi(m[5])
-			if err1 == nil && err2 == nil && nLanes > 0 && idx >= 0 && idx < nLanes &&
-				!reUndefPoisonWord.MatchString(elemPart) && !usesPartialSSA(elemPart, partialVec, partialAgg) {
-				if base == "poison" || base == "undef" {
-					if nLanes > 1 {
-						partialVec[dst] = partialInitState{total: nLanes, init: map[int]bool{idx: true}}
-					}
-					continue
-				}
-				if st, ok := partialVec[base]; ok && st.total == nLanes {
-					next := cloneInitMap(st.init)
-					next[idx] = true
-					if len(next) < st.total {
-						partialVec[dst] = partialInitState{total: st.total, init: next}
-					}
-					continue
-				}
-				if !reUndefPoisonWord.MatchString(base) && !usesPartialSSA(base, partialVec, partialAgg) {
-					continue
-				}
+		if name, ok := inserts[index]; ok {
+			if invalid[name] {
+				leaks = append(leaks, fmt.Sprintf("line %d: %s", firstLine+index+1, line))
 			}
-			leaks = append(leaks, fmt.Sprintf("line %d: %s", lineNo+1, line))
 			continue
 		}
 
-		// 2. Validate shufflevector reads only provably initialized lanes.
+		// Validate shufflevector reads only provably initialized lanes.
 		if m := reShuffleVecLine.FindStringSubmatch(line); m != nil {
 			nLanes, err := strconv.Atoi(m[2])
 			op1 := strings.TrimSpace(m[3])
@@ -907,45 +1150,16 @@ func auditMem2RegUndefPoison(ir string) []string {
 			if safe {
 				continue
 			}
-			leaks = append(leaks, fmt.Sprintf("line %d: %s", lineNo+1, line))
+			leaks = append(leaks, fmt.Sprintf("line %d: %s", firstLine+index+1, line))
 			continue
 		}
 
-		// 3. Track insertvalue field initialization chains.
-		if dst, aggTy, base, valPart, idx, ok := parseInsertValueLine(line); ok {
-			nFields, okFields := countAggregateFields(aggTy)
-			if okFields && idx >= 0 && idx < nFields &&
-				!reUndefPoisonWord.MatchString(valPart) && !usesPartialSSA(valPart, partialVec, partialAgg) {
-				if base == "undef" || base == "poison" {
-					if nFields > 1 {
-						partialAgg[dst] = partialInitState{total: nFields, init: map[int]bool{idx: true}}
-					}
-					continue
-				}
-				if st, ok := partialAgg[base]; ok && st.total == nFields {
-					next := cloneInitMap(st.init)
-					next[idx] = true
-					if len(next) < st.total {
-						partialAgg[dst] = partialInitState{total: st.total, init: next}
-					}
-					continue
-				}
-				if !reUndefPoisonWord.MatchString(base) && !usesPartialSSA(base, partialVec, partialAgg) {
-					continue
-				}
-			}
-			leaks = append(leaks, fmt.Sprintf("line %d: %s", lineNo+1, line))
-			continue
-		}
-
-		// 4. Reject any other instruction referencing undef/poison or an
-		//    incompletely initialized vector/aggregate SSA value.
 		rhs := line
 		if eq := strings.Index(line, " = "); eq >= 0 {
 			rhs = line[eq+3:]
 		}
-		if reUndefPoisonWord.MatchString(rhs) || usesPartialSSA(rhs, partialVec, partialAgg) {
-			leaks = append(leaks, fmt.Sprintf("line %d: %s", lineNo+1, line))
+		if reUndefPoisonWord.MatchString(rhs) || usesPartialSSA(rhs, partial) {
+			leaks = append(leaks, fmt.Sprintf("line %d: %s", firstLine+index+1, line))
 		}
 	}
 	return leaks
@@ -1137,6 +1351,39 @@ entry:
 				t.Fatalf("unexpected leaks for valid IR %s: %v", tc.name, leaks)
 			}
 		})
+	}
+}
+
+func TestAuditMem2RegUndefPoisonBlockOrder(t *testing.T) {
+	opt := requireLLVM22Tool(t, "opt")
+	for _, tc := range []struct {
+		name, ty, instructions, result string
+		wantLeaks                      int
+	}{
+		{"vector_partial", "<2 x i32>", "%v = insertelement <2 x i32> poison, i32 %x, i32 0", "%v", 1},
+		{"aggregate_partial", "{ i32, i32 }", "%v = insertvalue { i32, i32 } undef, i32 %x, 0", "%v", 1},
+		{"vector_complete", "<2 x i32>", "%v = insertelement <2 x i32> poison, i32 %x, i32 0\n  %full = insertelement <2 x i32> %v, i32 5, i32 1", "%full", 0},
+	} {
+		for _, consumerFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/consumer_first=%t", tc.name, consumerFirst), func(t *testing.T) {
+				init := "init:\n  " + tc.instructions + "\n  br label %consume\n"
+				consume := "consume:\n  ret " + tc.ty + " " + tc.result + "\n"
+				blocks := init + consume
+				if consumerFirst {
+					blocks = consume + init
+				}
+				ir := "define " + tc.ty + " @test(i32 %x) {\nentry:\n  br label %init\n" + blocks + "}\n"
+				cmd := exec.Command(opt, "-S", "-passes=verify,mem2reg")
+				cmd.Stdin = strings.NewReader(ir)
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("verify,mem2reg: %v\n%s", err, out)
+				}
+				if leaks := auditMem2RegUndefPoison(string(out)); len(leaks) != tc.wantLeaks {
+					t.Fatalf("leaks: %v, want %d\n%s", leaks, tc.wantLeaks, out)
+				}
+			})
+		}
 	}
 }
 

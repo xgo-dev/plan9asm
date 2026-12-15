@@ -168,12 +168,37 @@ func (c *amd64Ctx) callIndirectAddr(addr string) error {
 		return c.call386Stack(fptr)
 	}
 	regs := amd64CArgumentRegs(c.targetTriple)
-	args := make([]string, 0, len(regs))
+	args := make([]string, 0, len(regs)+int(c.indirectStackWords))
 	for _, r := range regs {
 		args = append(args, "i64 "+c.loadRegOrZero(r))
 	}
+	if c.stackCallLayout().firstArg == win64ShadowSpace {
+		var err error
+		args, err = c.appendStackCallArgs(args, "i64")
+		if err != nil {
+			return err
+		}
+	}
 	ret := em.Call("i64", fptr, strings.Join(args, ", "))
 	return c.storeReg(asm.AX, ret)
+}
+
+func (c *amd64Ctx) appendStackCallArgs(args []string, ty string) ([]string, error) {
+	if c.indirectStackWords == 0 {
+		return args, nil
+	}
+	sp, err := c.loadReg(asm.SP)
+	if err != nil {
+		return nil, err
+	}
+	layout := c.stackCallLayout()
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	ptr := c.ptrFromAddrI64(sp)
+	for i := int64(0); i < c.indirectStackWords; i++ {
+		off := layout.firstArg + i*layout.wordSize
+		args = append(args, ty+" "+em.LoadAlign(ty, c.spOffsetPtr(em, ptr, off), 1))
+	}
+	return args, nil
 }
 
 func amd64CArgumentRegs(triple string) []asm.Reg {
@@ -414,6 +439,9 @@ func (c *amd64Ctx) callSym(symOp asm.Operand) error {
 			storeToSP(rs.Offset, rs.Type, "%"+ex)
 		}
 		return nil
+	}
+	if c.goarch == "386" && csig.Ret == asm.I64 {
+		return c.store386WideResult(res)
 	}
 	if v64, err := c.castScalarValue(csig.Ret, res, asm.I64); err == nil {
 		return c.storeReg(asm.AX, v64)

@@ -80,7 +80,7 @@ type amd64Ctx struct {
 	vspSlot            string // i64 virtual stack pointer (next free slot)
 	stackFrame         x86StackFrame
 	stackCallWords     map[int]int64
-	indirect386Words   int64
+	indirectStackWords int64
 	classicStackOffset int64
 	localStackSlot     string // byte-addressable backing storage for x86 SP references
 	classicFrame       string // contiguous classic Go ABI frame used by 386 FP addressing
@@ -416,8 +416,12 @@ func (c *amd64Ctx) scanUsedRegs() {
 		}
 	}
 
-	// Ensure a few common regs exist even if only used implicitly by helpers.
+	// Register-based i386 wide returns read the pair even if the assembly
+	// leaves the high word untouched after an indirect call.
 	markReg(asm.AX)
+	if c.goarch == "386" && c.sig.Ret == asm.I64 {
+		markReg(asm.DX)
+	}
 
 	// Ensure arg regs exist for ABIInternal-style stdlib asm. This matters for:
 	//   - functions like runtime·cmpstring<ABIInternal> that tail-call helpers
@@ -1631,6 +1635,9 @@ func (c *amd64Ctx) loadRetIntRegTyped(ord int, ty asm.LLVMType) (string, error) 
 	em := asm.NewIREmitter(c.b, c.newTmp)
 	switch ty {
 	case asm.I64:
+		if c.goarch == "386" && ord == 0 && c.sig.Ret == asm.I64 {
+			return c.load386WideResult(v)
+		}
 		return v, nil
 	case asm.I32, asm.I16, asm.I8, asm.I1:
 		return em.Trunc("i64", v, string(ty)), nil
