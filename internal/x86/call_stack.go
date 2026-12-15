@@ -313,7 +313,8 @@ func (c *amd64Ctx) legacyThreadCreateCall() int {
 	if c.goarch == "amd64" {
 		loadOp = "MOVQ"
 	}
-	if c.sig.Name != "_rt0_"+c.goarch+"_lib" {
+	windowsConstructor := c.goarch == "amd64" && c.sig.Name == "_rt0_amd64_windows_lib"
+	if c.sig.Name != "_rt0_"+c.goarch+"_lib" && !windowsConstructor {
 		return -1
 	}
 	hasTarget := false
