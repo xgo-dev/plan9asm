@@ -13,7 +13,7 @@ require (
 	github.com/dgryski/go-bits v0.0.0-20180113010104-bd8a69a71dc2
 	github.com/dgryski/go-marvin32 v0.0.0-20240117220238-0d39e8c5a8a9
 	github.com/golang/snappy v1.0.0
-	github.com/klauspost/compress v1.20.5
+	github.com/klauspost/compress v1.21.0
 	github.com/klauspost/cpuid v1.3.1
 	github.com/klauspost/cpuid/v2 v2.4.2
 	github.com/klauspost/reedsolomon v1.14.2
