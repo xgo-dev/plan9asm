@@ -78,3 +78,8 @@ func DeclarativeOpNames() []string {
 	}
 	return out
 }
+
+// AllOpSpecs returns all declarative OpSpecs across every arm64 lowering table.
+func AllOpSpecs() []asm.OpSpec {
+	return asm.CollectOpSpecs(OpTable, arm64ExtraScalarTable, arm64FPTable, arm64NEONTable, arm64M5ExtTable, arm64M6Table, arm64SVETable)
+}

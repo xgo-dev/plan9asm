@@ -39,6 +39,15 @@ func newAMD64CtxWithFuncForTest(t *testing.T, fn asm.Func, sig asm.FuncSig, sigs
 	return c, &b
 }
 
+// newLenientAMD64CtxWithFuncForTest is an explicit opt-in for synthetic
+// direct-helper tests that call lowerers on registers not present in fn.Instrs.
+func newLenientAMD64CtxWithFuncForTest(t *testing.T, fn asm.Func, sig asm.FuncSig, sigs map[string]asm.FuncSig) (*amd64Ctx, *strings.Builder) {
+	t.Helper()
+	c, b := newAMD64CtxWithFuncForTest(t, fn, sig, sigs)
+	c.strictAllocas = false
+	return c, b
+}
+
 func TestAMD64CtxHelperEdges(t *testing.T) {
 	fn := asm.Func{
 		Instrs: []asm.Instr{
@@ -568,7 +577,7 @@ func TestAMD64ArithmeticCoverage(t *testing.T) {
 			},
 		},
 	}
-	c, b := newAMD64CtxWithFuncForTest(t, fn, sig, nil)
+	c, b := newLenientAMD64CtxWithFuncForTest(t, fn, sig, nil)
 	mustLower := func(op asm.Op, ins asm.Instr) {
 		t.Helper()
 		if ok, term, err := c.lowerArith(op, ins); !ok || term || err != nil {
@@ -1152,7 +1161,7 @@ func TestAMD64FPMovCoverage(t *testing.T) {
 			},
 		},
 	}
-	c, b := newAMD64CtxWithFuncForTest(t, fn, sig, nil)
+	c, b := newLenientAMD64CtxWithFuncForTest(t, fn, sig, nil)
 	check := func(kind string, ins asm.Instr, ok bool, err error) {
 		t.Helper()
 		if err != nil {
@@ -1324,7 +1333,7 @@ func TestAMD64CmpBtCoverage(t *testing.T) {
 			Results: []asm.FrameSlot{{Offset: 8, Type: asm.I64, Index: 0}},
 		},
 	}
-	c, b := newAMD64CtxWithFuncForTest(t, asm.Func{}, sig, nil)
+	c, b := newLenientAMD64CtxWithFuncForTest(t, asm.Func{}, sig, nil)
 	for _, tc := range []struct {
 		r asm.Reg
 		v string
@@ -1417,7 +1426,7 @@ func TestAMD64MovSyscallAndCRC32Coverage(t *testing.T) {
 			Results: []asm.FrameSlot{{Offset: 8, Type: asm.I64, Index: 0}, {Offset: 16, Type: asm.I16, Index: 1}, {Offset: 24, Type: asm.I8, Index: 2}},
 		},
 	}
-	c, b := newAMD64CtxWithFuncForTest(t, asm.Func{}, sig, nil)
+	c, b := newLenientAMD64CtxWithFuncForTest(t, asm.Func{}, sig, nil)
 	for _, tc := range []struct {
 		r asm.Reg
 		v string
@@ -1497,7 +1506,7 @@ func TestAMD64MovSyscallAndCRC32Coverage(t *testing.T) {
 		t.Fatalf("MOVQ yreg dst = (%v, %v, %v)", ok, term, err)
 	}
 
-	cBadReg, _ := newAMD64CtxWithFuncForTest(t, asm.Func{}, sig, nil)
+	cBadReg, _ := newLenientAMD64CtxWithFuncForTest(t, asm.Func{}, sig, nil)
 	if ok, term, err := cBadReg.lowerMov("MOVB", asm.Instr{Raw: "MOVB BAD, ret+24(FP)", Args: []asm.Operand{{Kind: asm.OpReg, Reg: asm.Reg("BAD")}, {Kind: asm.OpFP, FPOffset: 24}}}); !ok || term || err != nil {
 		t.Fatalf("MOVB missing src reg = (%v, %v, %v)", ok, term, err)
 	}
@@ -1511,7 +1520,7 @@ func TestAMD64MovSyscallAndCRC32Coverage(t *testing.T) {
 		t.Fatalf("MOVL missing reg = (%v, %v, %v)", ok, term, err)
 	}
 
-	cBadMem, _ := newAMD64CtxWithFuncForTest(t, asm.Func{}, sig, nil)
+	cBadMem, _ := newLenientAMD64CtxWithFuncForTest(t, asm.Func{}, sig, nil)
 	if ok, term, err := cBadMem.lowerMov("MOVLQSX", asm.Instr{Raw: "MOVLQSX 8(BAD), SI", Args: []asm.Operand{{Kind: asm.OpMem, Mem: asm.MemRef{Base: asm.Reg("BAD"), Off: 8}}, {Kind: asm.OpReg, Reg: asm.SI}}}); !ok || term || err != nil {
 		t.Fatalf("MOVLQSX bad mem = (%v, %v, %v)", ok, term, err)
 	}
@@ -1544,7 +1553,7 @@ func TestAMD64MovSyscallAndCRC32Coverage(t *testing.T) {
 		t.Fatalf("MOVL bad dst unexpectedly succeeded")
 	}
 
-	sysc, sysb := newAMD64CtxWithFuncForTest(t, asm.Func{}, asm.FuncSig{Name: "example.sys", Ret: asm.Void}, nil)
+	sysc, sysb := newLenientAMD64CtxWithFuncForTest(t, asm.Func{}, asm.FuncSig{Name: "example.sys", Ret: asm.Void}, nil)
 	for _, tc := range []struct {
 		r asm.Reg
 		v string
@@ -1622,7 +1631,7 @@ func TestAMD64BranchCoverageDeep(t *testing.T) {
 	sigs := map[string]asm.FuncSig{
 		"example.tail": {Name: "example.tail", Args: []asm.LLVMType{asm.I64}, Ret: asm.I64},
 	}
-	c, b := newAMD64CtxWithFuncForTest(t, fn, asm.FuncSig{Name: "example.branch", Args: []asm.LLVMType{asm.I64}, Ret: asm.I64}, sigs)
+	c, b := newLenientAMD64CtxWithFuncForTest(t, fn, asm.FuncSig{Name: "example.branch", Args: []asm.LLVMType{asm.I64}, Ret: asm.I64}, sigs)
 	for _, tc := range []struct {
 		r asm.Reg
 		v string
@@ -1864,7 +1873,7 @@ func TestAMD64VectorAliasAndErrorCoverage(t *testing.T) {
 			Params: []asm.FrameSlot{{Offset: 0, Type: asm.I64, Index: 0}},
 		},
 	}
-	c, b := newAMD64CtxWithFuncForTest(t, fn, sig, nil)
+	c, b := newLenientAMD64CtxWithFuncForTest(t, fn, sig, nil)
 	for _, tc := range []struct {
 		r asm.Reg
 		v string
@@ -2082,7 +2091,7 @@ func TestAMD64CtxAliasAndFPFallbackCoverage(t *testing.T) {
 			},
 		},
 	}
-	c, b := newAMD64CtxWithFuncForTest(t, asm.Func{}, sig, nil)
+	c, b := newLenientAMD64CtxWithFuncForTest(t, asm.Func{}, sig, nil)
 
 	for _, tc := range []struct {
 		r asm.Reg
@@ -2205,7 +2214,7 @@ func TestAMD64EvalI64Coverage(t *testing.T) {
 			Params: []asm.FrameSlot{{Offset: 0, Type: asm.I64, Index: 0}},
 		},
 	}
-	c, b := newAMD64CtxWithFuncForTest(t, asm.Func{}, sig, nil)
+	c, b := newLenientAMD64CtxWithFuncForTest(t, asm.Func{}, sig, nil)
 	if err := c.storeReg(asm.AX, "17"); err != nil {
 		t.Fatalf("storeReg(AX) error = %v", err)
 	}
@@ -2252,7 +2261,7 @@ func TestAMD64EvalI64Coverage(t *testing.T) {
 }
 
 func TestAMD64VectorLoweringBranchCoverage(t *testing.T) {
-	c, _ := newAMD64CtxWithFuncForTest(t, asm.Func{}, asm.FuncSig{Name: "example.vectorEdges", Ret: asm.Void}, nil)
+	c, _ := newLenientAMD64CtxWithFuncForTest(t, asm.Func{}, asm.FuncSig{Name: "example.vectorEdges", Ret: asm.Void}, nil)
 	imm := func(v int64) asm.Operand { return asm.Operand{Kind: asm.OpImm, Imm: v} }
 	reg := func(r string) asm.Operand { return asm.Operand{Kind: asm.OpReg, Reg: asm.Reg(r)} }
 	ident := func(name string) asm.Operand { return asm.Operand{Kind: asm.OpIdent, Ident: name} }

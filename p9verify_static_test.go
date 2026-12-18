@@ -1,0 +1,1068 @@
+package plan9asm
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/xgo-dev/plan9asm/internal/arm64"
+)
+
+// TestP9VerifyLayer1ImplicitRegsAndKShift verifies the Layer 1 fail-closed
+// implicit-register allocation guarantees and KSHIFT imm8 >= width saturation.
+func TestP9VerifyLayer1ImplicitRegsAndKShift(t *testing.T) {
+	t.Run("v4fmaddps_allocates_4reg_group_and_preserves_y1", func(t *testing.T) {
+		src := `
+TEXT ·v4fma(SB),NOSPLIT,$0-16
+	MOVQ ptr+0(FP), SI
+	VMOVDQU (SI), Y1
+	V4FMADDPS 0(SI), Z0, Z4
+	VMOVDQU64 Z4, (SI)
+	RET
+`
+		f, err := Parse(ArchAMD64, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ll, err := Translate(f, Options{
+			TargetTriple: "x86_64-unknown-linux-gnu",
+			Goarch:       "amd64",
+			Sigs: map[string]FuncSig{
+				"v4fma": {
+					Name:  "v4fma",
+					Args:  []LLVMType{Ptr},
+					Ret:   Void,
+					Frame: FrameLayout{Params: []FrameSlot{{Offset: 0, Type: Ptr, Index: 0, Field: -1}}},
+				},
+			},
+			ResolveSym: func(s string) string { return strings.TrimPrefix(s, "·") },
+		})
+		if err != nil {
+			t.Fatalf("Translate(V4FMADDPS) error = %v", err)
+		}
+		for _, want := range []string{"%z0 = alloca <64 x i8>", "%z1 = alloca <64 x i8>", "%z2 = alloca <64 x i8>", "%z3 = alloca <64 x i8>"} {
+			if !strings.Contains(ll, want) {
+				t.Fatalf("missing %q in V4FMADDPS IR (4-reg group not allocated):\n%s", want, ll)
+			}
+		}
+	})
+
+	t.Run("maskmovou_and_vmaskmovdqu_allocate_implicit_di", func(t *testing.T) {
+		for _, op := range []string{"MASKMOVOU X0, X1", "VMASKMOVDQU X0, X1"} {
+			src := "TEXT ·mmov(SB),NOSPLIT,$0-8\n\t" + op + "\n\tRET\n"
+			f, err := Parse(ArchAMD64, src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ll, err := Translate(f, Options{
+				TargetTriple: "x86_64-unknown-linux-gnu",
+				Goarch:       "amd64",
+				Sigs:         map[string]FuncSig{"mmov": {Name: "mmov", Ret: Void}},
+				ResolveSym:   func(s string) string { return strings.TrimPrefix(s, "·") },
+			})
+			if err != nil {
+				t.Fatalf("Translate(%s) error = %v", op, err)
+			}
+			if !strings.Contains(ll, "%reg_DI = alloca i64") {
+				t.Fatalf("missing %%reg_DI alloca for %s:\n%s", op, ll)
+			}
+		}
+	})
+
+	t.Run("386_pushal_popal_allocates_all_8_gprs", func(t *testing.T) {
+		src := `
+TEXT ·saveall(SB),NOSPLIT,$0-0
+	PUSHAL
+	POPAL
+	RET
+`
+		f, err := Parse(ArchAMD64, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ll, err := Translate(f, Options{
+			TargetTriple: "i386-unknown-linux-gnu",
+			Goarch:       "386",
+			Sigs:         map[string]FuncSig{"saveall": {Name: "saveall", Ret: Void}},
+			ResolveSym:   func(s string) string { return strings.TrimPrefix(s, "·") },
+		})
+		if err != nil {
+			t.Fatalf("Translate(PUSHAL/POPAL) error = %v", err)
+		}
+		for _, reg := range []string{"AX", "CX", "DX", "BX", "SP", "BP", "SI", "DI"} {
+			want := "%reg_" + reg + " = alloca i64"
+			if !strings.Contains(ll, want) {
+				t.Fatalf("missing %q for PUSHAL/POPAL:\n%s", want, ll)
+			}
+		}
+	})
+
+	t.Run("kshiftlq_imm64_saturates_to_zero", func(t *testing.T) {
+		src := `
+TEXT ·ksh64(SB),NOSPLIT,$0-16
+	MOVQ a+0(FP), AX
+	KMOVQ AX, K1
+	KSHIFTLQ $64, K1, K2
+	KMOVQ K2, AX
+	MOVQ AX, ret+8(FP)
+	RET
+`
+		f, err := Parse(ArchAMD64, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ll, err := Translate(f, Options{
+			TargetTriple: "x86_64-unknown-linux-gnu",
+			Goarch:       "amd64",
+			Sigs: map[string]FuncSig{
+				"ksh64": {
+					Name: "ksh64",
+					Args: []LLVMType{I64},
+					Ret:  I64,
+					Frame: FrameLayout{
+						Params:  []FrameSlot{{Offset: 0, Type: I64, Index: 0, Field: -1}},
+						Results: []FrameSlot{{Offset: 8, Type: I64, Index: 0, Field: -1}},
+					},
+				},
+			},
+			ResolveSym: func(s string) string { return strings.TrimPrefix(s, "·") },
+		})
+		if err != nil {
+			t.Fatalf("Translate(KSHIFTLQ $64) error = %v", err)
+		}
+		if !strings.Contains(ll, "store i64 0, ptr %k2") {
+			t.Fatalf("expected KSHIFTLQ $64 to saturate K2 to 0, got:\n%s", ll)
+		}
+	})
+
+	t.Run("indirect_star_call_declares_extern_global", func(t *testing.T) {
+		src := "TEXT ·icall(SB),NOSPLIT,$0-0\n\tPUSHL $7\n\tCALL *foo(SB)\n\tPOPL CX\n\tRET\n"
+		f, err := Parse(ArchAMD64, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ll, err := Translate(f, Options{
+			TargetTriple: "i386-unknown-linux-gnu",
+			Goarch:       "386",
+			Sigs:         map[string]FuncSig{"icall": {Name: "icall", Ret: I32}},
+			ResolveSym:   func(s string) string { return strings.TrimPrefix(s, "·") },
+		})
+		if err != nil {
+			t.Fatalf("Translate(CALL *foo(SB)) error = %v", err)
+		}
+		if !strings.Contains(ll, "@foo = external global i8") || !strings.Contains(ll, "load ptr, ptr @foo") || !strings.Contains(ll, "call i32 ") {
+			t.Fatalf("expected @foo external global, indirect load, and i32 stack-arg call, got:\n%s", ll)
+		}
+		if opt := findLLVM22Tool("opt"); opt != "" {
+			cmd := exec.Command(opt, "-S", "-passes=default<O2>")
+			cmd.Stdin = strings.NewReader(ll)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("opt failed on 386 PUSHL $7; CALL *foo(SB): %v\n%s", err, out)
+			}
+			optIR := string(out)
+			if !strings.Contains(optIR, "(i32 7,") {
+				t.Fatalf("expected pushed arg 7 to be forwarded as first i32 call arg after optimization, got:\n%s", optIR)
+			}
+		}
+	})
+}
+
+type p9VerifyCorpusCase struct {
+	name   string
+	arch   Arch
+	goarch string
+	triple string
+	src    string
+	sigs   map[string]FuncSig
+}
+
+func p9VerifyMultiArchCorpus() []p9VerifyCorpusCase {
+	sig1 := func(name string, ty LLVMType, sz int64) FuncSig {
+		return FuncSig{
+			Name: name,
+			Args: []LLVMType{ty},
+			Ret:  ty,
+			Frame: FrameLayout{
+				Params:  []FrameSlot{{Offset: 0, Type: ty, Index: 0, Field: -1}},
+				Results: []FrameSlot{{Offset: sz, Type: ty, Index: 0, Field: -1}},
+			},
+		}
+	}
+	sig2 := func(name string, ty LLVMType, sz int64) FuncSig {
+		return FuncSig{
+			Name: name,
+			Args: []LLVMType{ty, ty},
+			Ret:  ty,
+			Frame: FrameLayout{
+				Params: []FrameSlot{
+					{Offset: 0, Type: ty, Index: 0, Field: -1},
+					{Offset: sz, Type: ty, Index: 1, Field: -1},
+				},
+				Results: []FrameSlot{{Offset: sz * 2, Type: ty, Index: 0, Field: -1}},
+			},
+		}
+	}
+	sig3 := func(name string, ty LLVMType, sz int64) FuncSig {
+		return FuncSig{
+			Name: name,
+			Args: []LLVMType{ty, ty, ty},
+			Ret:  ty,
+			Frame: FrameLayout{
+				Params: []FrameSlot{
+					{Offset: 0, Type: ty, Index: 0, Field: -1},
+					{Offset: sz, Type: ty, Index: 1, Field: -1},
+					{Offset: sz * 2, Type: ty, Index: 2, Field: -1},
+				},
+				Results: []FrameSlot{{Offset: sz * 3, Type: ty, Index: 0, Field: -1}},
+			},
+		}
+	}
+	return []p9VerifyCorpusCase{
+		{
+			name:   "amd64_rich",
+			arch:   ArchAMD64,
+			goarch: "amd64",
+			triple: "x86_64-unknown-linux-gnu",
+			src: `
+DATA ·tbl<>+0(SB)/8, $0x0123456789abcdef
+GLOBL ·tbl<>(SB), RODATA, $8
+
+TEXT ·alu64(SB),NOSPLIT,$0-24
+	MOVQ a+0(FP), AX
+	MOVQ b+8(FP), BX
+	ADDQ BX, AX
+	ADCQ $1, AX
+	SUBQ BX, AX
+	SBBQ $0, AX
+	ANDNQ BX, AX, CX
+	RORXQ $7, CX, DX
+	LZCNTQ DX, SI
+	TZCNTQ DX, DI
+	POPCNTQ DX, R8
+	ADDQ SI, R8
+	ADDQ DI, R8
+	MOVQ R8, ret+16(FP)
+	RET
+
+TEXT ·div64(SB),NOSPLIT,$0-16
+	MOVQ a+0(FP), AX
+	CQO
+	MOVQ $-7, CX
+	IDIVQ CX
+	MOVQ AX, ret+8(FP)
+	RET
+
+TEXT ·simd64(SB),NOSPLIT,$0-24
+	MOVQ a+0(FP), X0
+	MOVQ b+8(FP), X1
+	PADDQ X1, X0
+	PSLLQ $5, X0
+	PSHUFHW $0x1b, X0, X0
+	MOVQ X0, AX
+	KMOVQ AX, K1
+	KNOTW K1, K2
+	KSHIFTLQ $64, K2, K3
+	KMOVW K2, BX
+	XORQ BX, AX
+	MOVQ AX, ret+16(FP)
+	RET
+`,
+			sigs: map[string]FuncSig{
+				"alu64":  sig2("alu64", I64, 8),
+				"div64":  sig1("div64", I64, 8),
+				"simd64": sig2("simd64", I64, 8),
+			},
+		},
+		{
+			name:   "386_rich",
+			arch:   ArchAMD64,
+			goarch: "386",
+			triple: "i386-unknown-linux-gnu",
+			src: `
+TEXT ·alu32(SB),NOSPLIT,$0-12
+	MOVL a+0(FP), AX
+	MOVL b+4(FP), BX
+	ADDL BX, AX
+	ADCL $1, AX
+	ROLL $3, AX
+	RCRB $2, AL
+	BSWAPL AX
+	MOVL AX, ret+8(FP)
+	RET
+
+TEXT ·div32(SB),NOSPLIT,$0-8
+	MOVL a+0(FP), AX
+	CDQ
+	MOVL $-7, CX
+	IDIVL CX
+	MOVL AX, ret+4(FP)
+	RET
+`,
+			sigs: map[string]FuncSig{
+				"alu32": sig2("alu32", I32, 4),
+				"div32": sig1("div32", I32, 4),
+			},
+		},
+		{
+			name:   "arm64_rich",
+			arch:   ArchARM64,
+			goarch: "arm64",
+			triple: "aarch64-unknown-linux-gnu",
+			src: `
+TEXT ·arm64ops(SB),NOSPLIT,$0-32
+	MOVD a+0(FP), R0
+	MOVD b+8(FP), R1
+	MOVD c+16(FP), R2
+	MADD R0, R1, R2, R3
+	CMP R1, R0
+	CCMP EQ, R0, R2, $4
+	CSEL EQ, R3, R2, R4
+	CLZ R4, R5
+	RBIT R4, R6
+	REV R6, R7
+	ADD R5, R7, R8
+	VMOV R8, V0.D[0]
+	VMOV R4, V0.D[1]
+	VADD V0.B16, V0.B16, V1.B16
+	VREV64 V1.H8, V2.H8
+	VZIP1 V1.B16, V2.B16, V3.B16
+	VMOV V3.D[0], R9
+	MOVD R9, ret+24(FP)
+	RET
+`,
+			sigs: map[string]FuncSig{
+				"arm64ops": sig3("arm64ops", I64, 8),
+			},
+		},
+		{
+			name:   "arm_rich",
+			arch:   ArchARM,
+			goarch: "arm",
+			triple: "armv7-unknown-linux-gnueabihf",
+			src: `
+TEXT ·armops(SB),NOSPLIT,$0-16
+	MOVW a+0(FP), R0
+	MOVW b+4(FP), R1
+	MOVW c+8(FP), R2
+	MULAWT R0, R1, R2, R3
+	ADD R0<<R1, R3, R4
+	EOR R4->R2, R3, R5
+	BFI $8, $4, R1, R5
+	REV R5, R6
+	CLZ R6, R7
+	ADD R7, R6, R0
+	MOVW R0, ret+12(FP)
+	RET
+`,
+			sigs: map[string]FuncSig{
+				"armops": sig3("armops", I32, 4),
+			},
+		},
+		{
+			name:   "wasm_rich",
+			arch:   ArchWASM,
+			goarch: "wasm",
+			triple: "wasm32-unknown-unknown",
+			src: `
+TEXT ·wasmops(SB),NOSPLIT,$0-24
+	Get SP
+	I64Load a+0(FP)
+	I64Load b+8(FP)
+	I64Add
+	I64Clz
+	I64Load a+0(FP)
+	I64Rotl
+	I64Store ret+16(FP)
+	RET
+`,
+			sigs: map[string]FuncSig{
+				"wasmops": sig2("wasmops", I64, 8),
+			},
+		},
+	}
+}
+
+var (
+	reUndefPoisonWord = regexp.MustCompile(`\b(?:undef|poison)\b`)
+	reSSAToken        = regexp.MustCompile(`%[A-Za-z0-9_$.-]+`)
+	reInsertElemLine  = regexp.MustCompile(`^(%[A-Za-z0-9_$.-]+)\s*=\s*insertelement\s+<(\d+)\s+x\s+[^>]+>\s+([^,]+),\s*(.+),\s*i(?:32|64)\s+(\d+)$`)
+	reShuffleVecLine  = regexp.MustCompile(`^(%[A-Za-z0-9_$.-]+)\s*=\s*shufflevector\s+<(\d+)\s+x\s+[^>]+>\s+([^,]+),\s*(?:<[^>]+>\s+)?([^,]+),\s*<(\d+)\s+x\s+i32>\s*(zeroinitializer|<[^>]+>)$`)
+)
+
+type partialInitState struct {
+	total int
+	init  map[int]bool
+}
+
+func cloneInitMap(m map[int]bool) map[int]bool {
+	out := make(map[int]bool, len(m)+1)
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func stripLLVMComment(line string) string {
+	inQuote := false
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '"':
+			inQuote = !inQuote
+		case '\\':
+			if inQuote && i+1 < len(line) {
+				i++
+			}
+		case ';':
+			if !inQuote {
+				return strings.TrimSpace(line[:i])
+			}
+		}
+	}
+	return strings.TrimSpace(line)
+}
+
+func usesPartialSSA(expr string, partialVec, partialAgg map[string]partialInitState) bool {
+	for _, tok := range reSSAToken.FindAllString(expr, -1) {
+		if _, ok := partialVec[tok]; ok {
+			return true
+		}
+		if _, ok := partialAgg[tok]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func countAggregateFields(aggTy string) (int, bool) {
+	aggTy = strings.TrimSpace(aggTy)
+	if len(aggTy) < 2 {
+		return 0, false
+	}
+	switch aggTy[0] {
+	case '{':
+		if aggTy[len(aggTy)-1] != '}' {
+			return 0, false
+		}
+		inner := strings.TrimSpace(aggTy[1 : len(aggTy)-1])
+		if inner == "" {
+			return 0, false
+		}
+		depth := 0
+		fields := 1
+		for i := 0; i < len(inner); i++ {
+			switch inner[i] {
+			case '{', '[', '<', '(':
+				depth++
+			case '}', ']', '>', ')':
+				depth--
+			case ',':
+				if depth == 0 {
+					fields++
+				}
+			}
+		}
+		if depth != 0 {
+			return 0, false
+		}
+		return fields, true
+	case '[':
+		if aggTy[len(aggTy)-1] != ']' {
+			return 0, false
+		}
+		inner := strings.TrimSpace(aggTy[1 : len(aggTy)-1])
+		xPos := strings.Index(inner, " x ")
+		if xPos <= 0 {
+			return 0, false
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(inner[:xPos]))
+		if err != nil || n <= 0 {
+			return 0, false
+		}
+		return n, true
+	default:
+		return 0, false
+	}
+}
+
+func parseInsertValueLine(line string) (dst, aggTy, base, valPart string, idx int, ok bool) {
+	eq := strings.Index(line, " = insertvalue ")
+	if eq <= 0 {
+		return "", "", "", "", 0, false
+	}
+	dst = strings.TrimSpace(line[:eq])
+	if !strings.HasPrefix(dst, "%") {
+		return "", "", "", "", 0, false
+	}
+	rest := strings.TrimSpace(line[eq+len(" = insertvalue "):])
+	if len(rest) == 0 || (rest[0] != '{' && rest[0] != '[') {
+		return "", "", "", "", 0, false
+	}
+	depth := 0
+	endTy := -1
+	for i := 0; i < len(rest); i++ {
+		switch rest[i] {
+		case '{', '[', '<', '(':
+			depth++
+		case '}', ']', '>', ')':
+			depth--
+			if depth == 0 {
+				endTy = i
+			}
+		}
+		if endTy >= 0 {
+			break
+		}
+	}
+	if endTy < 0 {
+		return "", "", "", "", 0, false
+	}
+	aggTy = strings.TrimSpace(rest[:endTy+1])
+	afterTy := strings.TrimSpace(rest[endTy+1:])
+	firstComma := strings.IndexByte(afterTy, ',')
+	if firstComma <= 0 {
+		return "", "", "", "", 0, false
+	}
+	base = strings.TrimSpace(afterTy[:firstComma])
+	afterBase := strings.TrimSpace(afterTy[firstComma+1:])
+	lastComma := strings.LastIndexByte(afterBase, ',')
+	if lastComma <= 0 {
+		return "", "", "", "", 0, false
+	}
+	valPart = strings.TrimSpace(afterBase[:lastComma])
+	idxStr := strings.TrimSpace(afterBase[lastComma+1:])
+	idx, err := strconv.Atoi(idxStr)
+	if err != nil || idx < 0 {
+		return "", "", "", "", 0, false
+	}
+	return dst, aggTy, base, valPart, idx, true
+}
+
+// auditMem2RegUndefPoison scans post-mem2reg LLVM IR for undef/poison leaks.
+// Rather than exempting insertelement/insertvalue by syntax alone, it tracks
+// per-function partially initialized vector lanes and aggregate fields and
+// flags any use (ret, store, call, arithmetic, or shuffle reading uninitialized
+// lanes) where an uninitialized lane or field can escape.
+func auditMem2RegUndefPoison(ir string) []string {
+	var leaks []string
+	partialVec := make(map[string]partialInitState)
+	partialAgg := make(map[string]partialInitState)
+	resetFn := func() {
+		partialVec = make(map[string]partialInitState)
+		partialAgg = make(map[string]partialInitState)
+	}
+	laneInitialized := func(operand string, lane int) bool {
+		if operand == "poison" || operand == "undef" || reUndefPoisonWord.MatchString(operand) {
+			return false
+		}
+		if st, ok := partialVec[operand]; ok {
+			return st.init[lane]
+		}
+		if _, ok := partialAgg[operand]; ok {
+			return false
+		}
+		return true
+	}
+
+	for lineNo, raw := range strings.Split(ir, "\n") {
+		line := stripLLVMComment(raw)
+		if line == "" || strings.HasPrefix(line, "declare ") || strings.HasPrefix(line, "attributes #") ||
+			strings.HasPrefix(line, "target ") || strings.HasPrefix(line, "source_filename ") || strings.HasPrefix(line, "!") {
+			continue
+		}
+		if strings.HasPrefix(line, "define ") || line == "}" {
+			resetFn()
+			continue
+		}
+
+		// 1. Track insertelement lane initialization chains.
+		if m := reInsertElemLine.FindStringSubmatch(line); m != nil {
+			dst := m[1]
+			nLanes, err1 := strconv.Atoi(m[2])
+			base := strings.TrimSpace(m[3])
+			elemPart := strings.TrimSpace(m[4])
+			idx, err2 := strconv.Atoi(m[5])
+			if err1 == nil && err2 == nil && nLanes > 0 && idx >= 0 && idx < nLanes &&
+				!reUndefPoisonWord.MatchString(elemPart) && !usesPartialSSA(elemPart, partialVec, partialAgg) {
+				if base == "poison" || base == "undef" {
+					if nLanes > 1 {
+						partialVec[dst] = partialInitState{total: nLanes, init: map[int]bool{idx: true}}
+					}
+					continue
+				}
+				if st, ok := partialVec[base]; ok && st.total == nLanes {
+					next := cloneInitMap(st.init)
+					next[idx] = true
+					if len(next) < st.total {
+						partialVec[dst] = partialInitState{total: st.total, init: next}
+					}
+					continue
+				}
+				if !reUndefPoisonWord.MatchString(base) && !usesPartialSSA(base, partialVec, partialAgg) {
+					continue
+				}
+			}
+			leaks = append(leaks, fmt.Sprintf("line %d: %s", lineNo+1, line))
+			continue
+		}
+
+		// 2. Validate shufflevector reads only provably initialized lanes.
+		if m := reShuffleVecLine.FindStringSubmatch(line); m != nil {
+			nLanes, err := strconv.Atoi(m[2])
+			op1 := strings.TrimSpace(m[3])
+			op2 := strings.TrimSpace(m[4])
+			maskStr := strings.TrimSpace(m[6])
+			safe := err == nil && nLanes > 0
+			if safe {
+				if maskStr == "zeroinitializer" {
+					safe = laneInitialized(op1, 0)
+				} else {
+					inner := strings.TrimSuffix(strings.TrimPrefix(maskStr, "<"), ">")
+					parts := strings.Split(inner, ",")
+					for _, part := range parts {
+						tok := strings.TrimSpace(part)
+						if reUndefPoisonWord.MatchString(tok) {
+							safe = false
+							break
+						}
+						var idx int
+						if _, err := fmt.Sscanf(tok, "i32 %d", &idx); err != nil || idx < 0 || idx >= 2*nLanes {
+							safe = false
+							break
+						}
+						if idx < nLanes {
+							if !laneInitialized(op1, idx) {
+								safe = false
+								break
+							}
+						} else if !laneInitialized(op2, idx-nLanes) {
+							safe = false
+							break
+						}
+					}
+				}
+			}
+			if safe {
+				continue
+			}
+			leaks = append(leaks, fmt.Sprintf("line %d: %s", lineNo+1, line))
+			continue
+		}
+
+		// 3. Track insertvalue field initialization chains.
+		if dst, aggTy, base, valPart, idx, ok := parseInsertValueLine(line); ok {
+			nFields, okFields := countAggregateFields(aggTy)
+			if okFields && idx >= 0 && idx < nFields &&
+				!reUndefPoisonWord.MatchString(valPart) && !usesPartialSSA(valPart, partialVec, partialAgg) {
+				if base == "undef" || base == "poison" {
+					if nFields > 1 {
+						partialAgg[dst] = partialInitState{total: nFields, init: map[int]bool{idx: true}}
+					}
+					continue
+				}
+				if st, ok := partialAgg[base]; ok && st.total == nFields {
+					next := cloneInitMap(st.init)
+					next[idx] = true
+					if len(next) < st.total {
+						partialAgg[dst] = partialInitState{total: st.total, init: next}
+					}
+					continue
+				}
+				if !reUndefPoisonWord.MatchString(base) && !usesPartialSSA(base, partialVec, partialAgg) {
+					continue
+				}
+			}
+			leaks = append(leaks, fmt.Sprintf("line %d: %s", lineNo+1, line))
+			continue
+		}
+
+		// 4. Reject any other instruction referencing undef/poison or an
+		//    incompletely initialized vector/aggregate SSA value.
+		rhs := line
+		if eq := strings.Index(line, " = "); eq >= 0 {
+			rhs = line[eq+3:]
+		}
+		if reUndefPoisonWord.MatchString(rhs) || usesPartialSSA(rhs, partialVec, partialAgg) {
+			leaks = append(leaks, fmt.Sprintf("line %d: %s", lineNo+1, line))
+		}
+	}
+	return leaks
+}
+
+// TestP9VerifyPostMem2RegNoUndefPoison translates a multi-arch corpus across
+// all 5 architectures, runs `opt -S -passes=verify,mem2reg`, and fails if any
+// uninitialized alloca or missing-register undef/poison value leaks into SSA.
+func TestP9VerifyPostMem2RegNoUndefPoison(t *testing.T) {
+	opt := findLLVM22Tool("opt")
+	if opt == "" {
+		t.Skip("opt not found in PATH")
+	}
+	for _, tc := range p9VerifyMultiArchCorpus() {
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := Parse(tc.arch, tc.src)
+			if err != nil {
+				t.Fatalf("Parse(%s) error = %v", tc.name, err)
+			}
+			ll, err := Translate(f, Options{
+				TargetTriple: tc.triple,
+				Goarch:       tc.goarch,
+				Sigs:         tc.sigs,
+				ResolveSym:   func(s string) string { return strings.TrimPrefix(s, "·") },
+			})
+			if err != nil {
+				t.Fatalf("Translate(%s) error = %v", tc.name, err)
+			}
+			cmd := exec.Command(opt, "-S", "-passes=verify,mem2reg")
+			cmd.Stdin = strings.NewReader(ll)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("opt -passes=verify,mem2reg failed: %v\n%s", err, out)
+			}
+			if leaks := auditMem2RegUndefPoison(string(out)); len(leaks) > 0 {
+				t.Fatalf("post-mem2reg undef/poison leaks detected in %s:\n%s", tc.name, strings.Join(leaks, "\n"))
+			}
+		})
+	}
+}
+
+// stripModuleTempHeader removes only the `; ModuleID = ...` and
+// `source_filename = ...` lines populated from parseIRModule's temp filename.
+func stripModuleTempHeader(ll string) string {
+	lines := strings.Split(ll, "\n")
+	out := make([]string, 0, len(lines))
+	for _, ln := range lines {
+		if strings.HasPrefix(ln, "; ModuleID = ") || strings.HasPrefix(ln, "source_filename = ") {
+			continue
+		}
+		out = append(out, ln)
+	}
+	return strings.Join(out, "\n")
+}
+
+// TestP9VerifyTranslationDeterminism20x translates the full 5-architecture
+// corpus 20 consecutive times and verifies 100% byte-for-byte identical IR
+// (catching any nondeterministic Go map iteration leaking into emitted LLVM IR).
+func TestP9VerifyTranslationDeterminism20x(t *testing.T) {
+	for _, tc := range p9VerifyMultiArchCorpus() {
+		t.Run(tc.name, func(t *testing.T) {
+			var baselineRaw, baselineMod string
+			for iter := 0; iter < 20; iter++ {
+				f, err := Parse(tc.arch, tc.src)
+				if err != nil {
+					t.Fatalf("iter %d Parse error = %v", iter, err)
+				}
+				opts := Options{
+					TargetTriple: tc.triple,
+					Goarch:       tc.goarch,
+					Sigs:         tc.sigs,
+					ResolveSym:   func(s string) string { return strings.TrimPrefix(s, "·") },
+				}
+				raw, err := translateIRText(f, opts)
+				if err != nil {
+					t.Fatalf("iter %d translateIRText error = %v", iter, err)
+				}
+				ll, err := Translate(f, opts)
+				if err != nil {
+					t.Fatalf("iter %d Translate error = %v", iter, err)
+				}
+				norm := stripModuleTempHeader(ll)
+				if iter == 0 {
+					baselineRaw = raw
+					baselineMod = norm
+				} else {
+					if raw != baselineRaw {
+						t.Fatalf("nondeterministic raw IR on iter %d for %s (len %d vs baseline %d)", iter, tc.name, len(raw), len(baselineRaw))
+					}
+					if norm != baselineMod {
+						t.Fatalf("nondeterministic module IR on iter %d for %s (len %d vs baseline %d)", iter, tc.name, len(norm), len(baselineMod))
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestAuditMem2RegUndefPoisonCatchesPartialInit(t *testing.T) {
+	badCases := []struct {
+		name string
+		ir   string
+	}{
+		{
+			name: "partial_vector_returned",
+			ir: `define <4 x i32> @f(i32 %x) {
+entry:
+  %v0 = insertelement <4 x i32> poison, i32 %x, i32 0
+  ret <4 x i32> %v0
+}
+`,
+		},
+		{
+			name: "partial_struct_returned",
+			ir: `define { i64, i64 } @f(i64 %a) {
+entry:
+  %s0 = insertvalue { i64, i64 } undef, i64 %a, 0
+  ret { i64, i64 } %s0
+}
+`,
+		},
+		{
+			name: "partial_vector_shuffled_uninitialized_lane",
+			ir: `define <4 x i32> @f(i32 %x) {
+entry:
+  %v0 = insertelement <4 x i32> poison, i32 %x, i32 0
+  %s = shufflevector <4 x i32> %v0, <4 x i32> poison, <4 x i32> <i32 0, i32 1, i32 0, i32 1>
+  ret <4 x i32> %s
+}
+`,
+		},
+		{
+			name: "partial_vector_used_in_arithmetic",
+			ir: `define <2 x i64> @f(i64 %x) {
+entry:
+  %v0 = insertelement <2 x i64> undef, i64 %x, i32 0
+  %z = add <2 x i64> %v0, %v0
+  ret <2 x i64> %z
+}
+`,
+		},
+	}
+	for _, tc := range badCases {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			if leaks := auditMem2RegUndefPoison(tc.ir); len(leaks) == 0 {
+				t.Fatalf("expected auditMem2RegUndefPoison to report leak for %s, got 0 leaks", tc.name)
+			}
+		})
+	}
+
+	goodCases := []struct {
+		name string
+		ir   string
+	}{
+		{
+			name: "splat_via_zeroinitializer",
+			ir: `define <4 x i32> @f(i32 %x) {
+entry:
+  %v0 = insertelement <4 x i32> poison, i32 %x, i32 0
+  %s = shufflevector <4 x i32> %v0, <4 x i32> poison, <4 x i32> zeroinitializer
+  ret <4 x i32> %s
+}
+`,
+		},
+		{
+			name: "complete_vector_init",
+			ir: `define <2 x i64> @f(i64 %a, i64 %b) {
+entry:
+  %v0 = insertelement <2 x i64> poison, i64 %a, i32 0
+  %v1 = insertelement <2 x i64> %v0, i64 %b, i32 1
+  ret <2 x i64> %v1
+}
+`,
+		},
+		{
+			name: "complete_struct_init",
+			ir: `define { ptr, i64 } @f(ptr %p, i64 %n) {
+entry:
+  %s0 = insertvalue { ptr, i64 } undef, ptr %p, 0
+  %s1 = insertvalue { ptr, i64 } %s0, i64 %n, 1
+  ret { ptr, i64 } %s1
+}
+`,
+		},
+	}
+	for _, tc := range goodCases {
+		t.Run("accept_"+tc.name, func(t *testing.T) {
+			if leaks := auditMem2RegUndefPoison(tc.ir); len(leaks) > 0 {
+				t.Fatalf("unexpected leaks for valid IR %s: %v", tc.name, leaks)
+			}
+		})
+	}
+}
+
+func TestSynthesizeARM64OpDiffCoverageAndIndependentDest(t *testing.T) {
+	cases := synthesizeARM64OpDiffCases(arm64.AllOpSpecs())
+	counts := make(map[string]int)
+	byBase := make(map[string][]opDiffCase)
+	for _, tc := range cases {
+		base := tc.opName
+		if dot := strings.IndexByte(base, '.'); dot >= 0 {
+			base = base[:dot]
+		}
+		counts[base]++
+		byBase[base] = append(byBase[base], tc)
+	}
+	required := []string{
+		"VZIP1", "VZIP2", "VTRN1", "VTRN2", "VUZP1", "VUZP2",
+		"VBIT", "VBIF", "VBSL",
+		"VSQXTN", "VSQXTN2", "VSQXTUN", "VSQXTUN2", "VUQXTN", "VUQXTN2",
+		"VSXTL", "VSXTL2", "VUXTL", "VUXTL2",
+		"VSMULL", "VSMULL2", "VUMULL", "VUMULL2",
+		"VSMLAL", "VSMLAL2", "VUMLAL", "VUMLAL2",
+		"VSHRN", "VSHRN2", "VFCVTL", "VFCVTL2", "VFCVTN", "VFCVTN2",
+	}
+	for _, op := range required {
+		if counts[op] == 0 {
+			t.Errorf("synthesizeARM64OpDiffCases generated 0 cases for %s", op)
+		}
+	}
+	for _, op := range []string{"VBIT", "VBIF", "VBSL"} {
+		for _, tc := range byBase[op] {
+			if strings.Contains(tc.body, "VMOV\tV0.B16, V2.B16") {
+				t.Errorf("%s diff case %s initializes V2 as a copy of V0; old dest must be independent", op, tc.name)
+			}
+			if !strings.Contains(tc.body, "VNOT\tV2.B16, V2.B16") {
+				t.Errorf("%s diff case %s missing independent V2 initialization:\n%s", op, tc.name, tc.body)
+			}
+		}
+	}
+}
+
+func TestARM64SaturatingNarrowingFPSRQC(t *testing.T) {
+	src := `TEXT ·vsqxtn_qc(SB),NOSPLIT,$0-16
+	MOVD in+0(FP), R0
+	VLD1 (R0), [V0.B16]
+	MSR ZR, FPSR
+	VSQXTN V0.S4, V1.H4
+	MRS FPSR, R1
+	MOVD R1, ret+8(FP)
+	RET
+
+TEXT ·vsqxtun_qc(SB),NOSPLIT,$0-16
+	MOVD in+0(FP), R0
+	VLD1 (R0), [V0.B16]
+	MSR ZR, FPSR
+	VSQXTUN V0.S4, V1.H4
+	MRS FPSR, R1
+	MOVD R1, ret+8(FP)
+	RET
+
+TEXT ·vuqxtn_qc(SB),NOSPLIT,$0-16
+	MOVD in+0(FP), R0
+	VLD1 (R0), [V0.B16]
+	MSR ZR, FPSR
+	VUQXTN V0.S4, V1.H4
+	MRS FPSR, R1
+	MOVD R1, ret+8(FP)
+	RET
+
+TEXT ·vsqxtn2_qc(SB),NOSPLIT,$0-16
+	MOVD in+0(FP), R0
+	VLD1 (R0), [V0.B16]
+	MSR ZR, FPSR
+	VSQXTN2 V0.S4, V1.H8
+	MRS FPSR, R1
+	MOVD R1, ret+8(FP)
+	RET
+`
+	f, err := Parse(ArchARM64, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mkSig := func(name string) FuncSig {
+		return FuncSig{
+			Name: name,
+			Args: []LLVMType{Ptr},
+			Ret:  I64,
+			Frame: FrameLayout{
+				Params:  []FrameSlot{{Offset: 0, Type: Ptr, Index: 0, Field: -1}},
+				Results: []FrameSlot{{Offset: 8, Type: I64, Index: 0, Field: -1}},
+			},
+		}
+	}
+	sigs := map[string]FuncSig{
+		"vsqxtn_qc":  mkSig("vsqxtn_qc"),
+		"vsqxtun_qc": mkSig("vsqxtun_qc"),
+		"vuqxtn_qc":  mkSig("vuqxtn_qc"),
+		"vsqxtn2_qc": mkSig("vsqxtn2_qc"),
+	}
+
+	t.Run("non_aarch64_fails_closed", func(t *testing.T) {
+		_, err := Translate(f, Options{
+			TargetTriple: "x86_64-unknown-linux-gnu",
+			Goarch:       "arm64",
+			Sigs:         sigs,
+			ResolveSym:   func(s string) string { return strings.TrimPrefix(s, "·") },
+		})
+		if err == nil || !errors.Is(err, ErrProbeNeedsContext) {
+			t.Fatalf("non-AArch64 VSQXTN+FPSR error = %v, want ErrProbeNeedsContext", err)
+		}
+	})
+
+	nativeTriple := "aarch64-unknown-linux-gnu"
+	if runtime.GOOS == "darwin" {
+		nativeTriple = "arm64-apple-darwin"
+	}
+	ll, err := Translate(f, Options{
+		TargetTriple: nativeTriple,
+		Goarch:       "arm64",
+		Sigs:         sigs,
+		ResolveSym:   func(s string) string { return strings.TrimPrefix(s, "·") },
+	})
+	if err != nil {
+		t.Fatalf("Translate(VSQXTN+FPSR on %s) error = %v", nativeTriple, err)
+	}
+	if !strings.Contains(ll, "mrs $0, fpsr") || !strings.Contains(ll, "134217728") {
+		t.Fatalf("expected ordered FPSR.QC update (0x08000000) in IR:\n%s", ll)
+	}
+
+	if runtime.GOARCH != "arm64" || (runtime.GOOS != "darwin" && runtime.GOOS != "linux") {
+		return
+	}
+	llc := findLLVM22Tool("llc")
+	cc, err := exec.LookPath("cc")
+	if llc == "" || err != nil {
+		t.Skip("llc or cc not available for native arm64 FPSR.QC execution test")
+	}
+	dir := t.TempDir()
+	llPath := filepath.Join(dir, "qc.ll")
+	objPath := filepath.Join(dir, "qc.o")
+	cPath := filepath.Join(dir, "main.c")
+	binPath := filepath.Join(dir, "qc_test")
+	if err := os.WriteFile(llPath, []byte(ll), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(llc, "-mtriple="+nativeTriple, "-O2", "-filetype=obj", "-o", objPath, llPath).CombinedOutput(); err != nil {
+		t.Fatalf("llc failed: %v\n%s", err, out)
+	}
+	cDriver := `#include <stdint.h>
+#include <stdio.h>
+extern uint64_t vsqxtn_qc(const int32_t *in);
+extern uint64_t vsqxtun_qc(const int32_t *in);
+extern uint64_t vuqxtn_qc(const uint32_t *in);
+extern uint64_t vsqxtn2_qc(const int32_t *in);
+int main(void) {
+    const uint64_t QC = 0x08000000ULL;
+    int32_t sat_s[4] = {10, 40000, -5, 0};
+    int32_t ok_s[4]  = {10, 32767, -32768, 0};
+    int32_t neg_s[4] = {10, -1, 5, 0};
+    int32_t ok_su[4] = {0, 65535, 100, 1};
+    uint32_t sat_u[4] = {0, 65536, 1, 2};
+    uint32_t ok_u[4]  = {0, 65535, 1, 2};
+    uint64_t g;
+    if ((g = vsqxtn_qc(sat_s) & QC) != QC) { fprintf(stderr, "vsqxtn sat=%#llx\n", (unsigned long long)g); return 1; }
+    if ((g = vsqxtn_qc(ok_s) & QC) != 0)   { fprintf(stderr, "vsqxtn ok=%#llx\n", (unsigned long long)g); return 2; }
+    if ((g = vsqxtun_qc(neg_s) & QC) != QC){ fprintf(stderr, "vsqxtun neg=%#llx\n", (unsigned long long)g); return 3; }
+    if ((g = vsqxtun_qc(ok_su) & QC) != 0) { fprintf(stderr, "vsqxtun ok=%#llx\n", (unsigned long long)g); return 4; }
+    if ((g = vuqxtn_qc(sat_u) & QC) != QC) { fprintf(stderr, "vuqxtn sat=%#llx\n", (unsigned long long)g); return 5; }
+    if ((g = vuqxtn_qc(ok_u) & QC) != 0)   { fprintf(stderr, "vuqxtn ok=%#llx\n", (unsigned long long)g); return 6; }
+    if ((g = vsqxtn2_qc(sat_s) & QC) != QC){ fprintf(stderr, "vsqxtn2 sat=%#llx\n", (unsigned long long)g); return 7; }
+    if ((g = vsqxtn2_qc(ok_s) & QC) != 0)  { fprintf(stderr, "vsqxtn2 ok=%#llx\n", (unsigned long long)g); return 8; }
+    return 0;
+}
+`
+	if err := os.WriteFile(cPath, []byte(cDriver), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(cc, "-O2", cPath, objPath, "-o", binPath).CombinedOutput(); err != nil {
+		t.Fatalf("cc failed: %v\n%s", err, out)
+	}
+	if out, err := exec.Command(binPath).CombinedOutput(); err != nil {
+		t.Fatalf("native arm64 FPSR.QC test failed: %v\n%s", err, out)
+	}
+}
