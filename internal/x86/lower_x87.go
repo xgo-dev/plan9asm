@@ -36,10 +36,6 @@ func (c *amd64Ctx) computeX87SWCWInit() []bool {
 	if n == 0 {
 		return inInit
 	}
-	blockByName := make(map[string]int, n)
-	for i, blk := range c.blocks {
-		blockByName[blk.name] = i
-	}
 	visited := make([]bool, n)
 	visited[0] = true
 	inInit[0] = false
@@ -67,35 +63,6 @@ func (c *amd64Ctx) computeX87SWCWInit() []bool {
 				inQueue[next] = true
 			}
 		}
-	}
-
-	resolveTarget := func(bi, ii int, opnd asm.Operand) (int, bool) {
-		switch opnd.Kind {
-		case asm.OpIdent:
-			idx, ok := blockByName[opnd.Ident]
-			return idx, ok
-		case asm.OpLabel:
-			idx, ok := blockByName[opnd.Sym]
-			return idx, ok
-		case asm.OpReg:
-			idx, ok := blockByName[string(opnd.Reg)]
-			return idx, ok
-		case asm.OpSym:
-			s := strings.TrimSpace(opnd.Sym)
-			if strings.HasPrefix(s, "*") || strings.HasSuffix(s, "(SB)") {
-				return -1, false
-			}
-			s = strings.TrimSuffix(s, "<>")
-			idx, ok := blockByName[s]
-			return idx, ok
-		case asm.OpMem:
-			if strings.EqualFold(string(opnd.Mem.Base), "PC") {
-				tgt := c.blockBase[bi] + ii + int(opnd.Mem.Off)
-				idx, ok := c.blockByIdx[tgt]
-				return idx, ok
-			}
-		}
-		return -1, false
 	}
 
 	for len(queue) > 0 {
@@ -129,14 +96,14 @@ func (c *amd64Ctx) computeX87SWCWInit() []bool {
 			case op == "JMP":
 				terminated = true
 				if len(ins.Args) == 1 {
-					if tgt, ok := resolveTarget(bi, ii, ins.Args[0]); ok {
+					if tgt, ok := c.localBranchBlock(bi, ii, ins.Args[0]); ok {
 						enqueue(tgt, cur)
 					}
 				}
 			case isX86CondJumpOp(op):
 				terminated = true
 				if len(ins.Args) == 1 {
-					if tgt, ok := resolveTarget(bi, ii, ins.Args[0]); ok {
+					if tgt, ok := c.localBranchBlock(bi, ii, ins.Args[0]); ok {
 						enqueue(tgt, cur)
 					}
 				}

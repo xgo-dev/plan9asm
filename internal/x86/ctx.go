@@ -71,6 +71,7 @@ type amd64Ctx struct {
 	flagsAFSlot        string // Auxiliary Carry Flag (AF) — bit 4 of RFLAGS
 	flagsIDSlot        string // CPUID availability bit preserved by PUSHFL/POPFL/PUSHFQ/POPFQ
 	flagsWritten       bool
+	strictAllocas      bool   // fail closed if lowering touches a register not allocated by scanUsedRegs
 	allowSPWrite       bool   // current instruction has an explicitly modeled 386 SP destination
 	directionSlot      string // x86 DF, used by MOVS/STOS/SCAS instructions
 	repeatPrefix       string // pending REP/REPN prefix for the following instruction
@@ -78,6 +79,8 @@ type amd64Ctx struct {
 	vstackSlot         string // [64 x i64] virtual stack for PUSHQ/POPQ
 	vspSlot            string // i64 virtual stack pointer (next free slot)
 	stackFrame         x86StackFrame
+	stackCallWords     map[int]int64
+	indirectStackWords int64
 	classicStackOffset int64
 	localStackSlot     string // byte-addressable backing storage for x86 SP references
 	classicFrame       string // contiguous classic Go ABI frame used by 386 FP addressing
@@ -211,15 +214,51 @@ var x86ImplicitRegBits = []struct {
 }
 
 var x86ExtraImplicitRegs = map[string][]asm.Reg{
-	"REP":    {asm.CX},
-	"REPN":   {asm.CX},
-	"LEAVEW": {asm.BP, asm.SP},
-	"LEAVEL": {asm.BP, asm.SP},
-	"LEAVEQ": {asm.BP, asm.SP},
-	"PUSHAL": x86RegisterSaveOrder[:],
-	"POPAL":  x86RegisterSaveOrder[:],
-	"PUSHAW": x86RegisterSaveOrder[:],
-	"POPAW":  x86RegisterSaveOrder[:],
+	"REP":     {asm.CX},
+	"REPN":    {asm.CX},
+	"LEAVEW":  {asm.BP, asm.SP},
+	"LEAVEL":  {asm.BP, asm.SP},
+	"LEAVEQ":  {asm.BP, asm.SP},
+	"SYSCALL": {asm.AX, asm.DI, asm.SI, asm.DX, asm.Reg("R10"), asm.Reg("R8"), asm.Reg("R9"), asm.CX, asm.Reg("R11"), asm.SP},
+	"PUSHAL":  x86RegisterSaveOrder[:],
+	"POPAL":   x86RegisterSaveOrder[:],
+	"PUSHAW":  x86RegisterSaveOrder[:],
+	"POPAW":   x86RegisterSaveOrder[:],
+}
+
+func (c *amd64Ctx) isKnownBlock(name string) bool {
+	for _, blk := range c.blocks {
+		if blk.name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *amd64Ctx) isIndirectControlTransfer(op string, ins asm.Instr) bool {
+	if len(ins.Args) != 1 || (op != "CALL" && op != "JMP" && op != "RET") {
+		return false
+	}
+	arg := ins.Args[0]
+	if op == "RET" && arg.Kind != asm.OpSym {
+		return false
+	}
+	switch arg.Kind {
+	case asm.OpSym:
+		s := strings.TrimSpace(arg.Sym)
+		if strings.HasPrefix(s, "*") {
+			return op != "RET"
+		}
+		base, off, ok := asm.ParseSBRef(s)
+		return ok && base != "" && off != 0
+	case asm.OpReg:
+		return op == "CALL" || !c.isKnownBlock(string(arg.Reg))
+	case asm.OpMem:
+		return op == "CALL" || !strings.EqualFold(string(arg.Mem.Base), "PC")
+	case asm.OpImm:
+		return op == "JMP"
+	}
+	return false
 }
 
 func (c *amd64Ctx) scanUsedRegs() {
@@ -293,9 +332,39 @@ func (c *amd64Ctx) scanUsedRegs() {
 			for _, r := range x86ExtraImplicitRegs[op] {
 				markReg(r)
 			}
+			baseOp := op
+			if dot := strings.IndexByte(baseOp, '.'); dot >= 0 {
+				baseOp = baseOp[:dot]
+			}
+			switch baseOp {
+			case "V4FMADDPS", "V4FMADDSS", "V4FNMADDPS", "V4FNMADDSS", "VP4DPWSSD", "VP4DPWSSDS":
+				args, _, _ := x86StripEVEXMask(ins.Args)
+				if len(args) >= 2 {
+					for _, r := range x86Expand4RegGroup(args[1]) {
+						markReg(r)
+					}
+				}
+			}
 			if len(ins.Args) == 1 && (op == "IMULW" || op == "IMULL" || op == "IMULQ") {
 				markReg(asm.AX)
 				markReg(asm.DX)
+			}
+			if (op == "CALL" || op == "JMP") && len(ins.Args) == 1 && ins.Args[0].Kind == asm.OpSym {
+				s := strings.TrimSpace(ins.Args[0].Sym)
+				if strings.HasPrefix(s, "*") {
+					inner := strings.TrimSpace(strings.TrimPrefix(s, "*"))
+					if !strings.HasSuffix(inner, "(SB)") {
+						markReg(asm.Reg(strings.ToUpper(inner)))
+					}
+				} else if op == "CALL" && strings.HasSuffix(s, "(SB)") {
+					if csig, ok := c.sigs[c.resolve(strings.TrimSuffix(s, "(SB)"))]; ok {
+						if fields, ok := asm.ParseLiteralStructFields(csig.Ret); ok && asm.LiteralFieldsAllScalar(fields) {
+							for i := 0; i < len(fields) && i < len(x86GoABIRegs); i++ {
+								markReg(x86GoABIRegs[i])
+							}
+						}
+					}
+				}
 			}
 			if explicit, mask, ok := x86PackedString(asm.Op(op)); ok {
 				if explicit {
@@ -317,10 +386,21 @@ func (c *amd64Ctx) scanUsedRegs() {
 				}
 			}
 			if c.goarch == "386" {
+				if c.isIndirectControlTransfer(op, ins) {
+					markReg(asm.SP)
+					markReg(asm.AX)
+				}
 				switch op {
 				case "PUSHL", "POPL", "PUSHFL", "POPFL", "PUSHAL", "POPAL", "PUSHAW", "POPAW",
 					"PUSHW", "POPW", "PUSHFW", "POPFW", "LEAVEL", "LEAVEW", "ADJSP":
 					markReg(asm.SP)
+				case "INT":
+					if linux, _ := syscallTarget("386", c.targetTriple); !linux || !is386Int80(ins) {
+						break
+					}
+					for _, r := range []asm.Reg{asm.AX, asm.BX, asm.CX, asm.DX, asm.SI, asm.DI, asm.BP} {
+						markReg(r)
+					}
 				}
 			} else {
 				switch op {
@@ -336,8 +416,12 @@ func (c *amd64Ctx) scanUsedRegs() {
 		}
 	}
 
-	// Ensure a few common regs exist even if only used implicitly by helpers.
+	// Register-based i386 wide returns read the pair even if the assembly
+	// leaves the high word untouched after an indirect call.
 	markReg(asm.AX)
+	if c.goarch == "386" && c.sig.Ret == asm.I64 {
+		markReg(asm.DX)
+	}
 
 	// Ensure arg regs exist for ABIInternal-style stdlib asm. This matters for:
 	//   - functions like runtime·cmpstring<ABIInternal> that tail-call helpers
@@ -601,6 +685,7 @@ func (c *amd64Ctx) emitEntryAllocas() error {
 				return err
 			}
 		}
+		c.strictAllocas = true
 		return nil
 	}
 	em := asm.NewIREmitter(c.b, c.newTmp)
@@ -629,6 +714,7 @@ func (c *amd64Ctx) emitEntryAllocas() error {
 			return err
 		}
 	}
+	c.strictAllocas = true
 	return nil
 }
 
@@ -788,6 +874,7 @@ func (c *amd64Ctx) stackOffsetRange() (minOff, maxOff int64) {
 					maxOff = end
 				}
 			}
+
 			if strings.EqualFold(string(ins.Op), "CALL") && len(ins.Args) == 1 && ins.Args[0].Kind == asm.OpSym && c.resolve != nil && c.sigs != nil {
 				raw := strings.TrimSpace(ins.Args[0].Sym)
 				if strings.HasSuffix(raw, "(SB)") {
@@ -1068,6 +1155,16 @@ func amd64ByteRegBase(r asm.Reg) (base asm.Reg, shift uint, ok bool) {
 	return base, 0, true
 }
 
+// loadRegOrZero reads an integer register when allocated in the function, or
+// yields 0 when forwarding untouched ABI call/return registers.
+func (c *amd64Ctx) loadRegOrZero(r asm.Reg) string {
+	slot, ok := c.regSlot[r]
+	if !ok {
+		return "0"
+	}
+	return asm.NewIREmitter(c.b, c.newTmp).Load("i64", slot)
+}
+
 func (c *amd64Ctx) loadReg(r asm.Reg) (string, error) {
 	if mIdx, ok := amd64ParseMReg(r); ok && c.usedX87 {
 		c.resetX87TopForMMX()
@@ -1086,6 +1183,9 @@ func (c *amd64Ctx) loadReg(r asm.Reg) (string, error) {
 	}
 	slot, ok := c.regSlot[r]
 	if !ok {
+		if c.strictAllocas {
+			return "", fmt.Errorf("x86: read of unallocated register %s (missing from scanUsedRegs)", r)
+		}
 		return "0", nil
 	}
 	return em.Load("i64", slot), nil
@@ -1126,9 +1226,14 @@ func (c *amd64Ctx) storeRegUnchecked(r asm.Reg, v string) error {
 		r = base
 		v = c.insertSubRegI64(cur, em.Bin("and", "i64", v, "255"), 0xff, shift)
 	}
-	if slot, ok := c.regSlot[r]; ok {
-		em.Store("i64", v, slot)
+	slot, ok := c.regSlot[r]
+	if !ok {
+		if c.strictAllocas {
+			return fmt.Errorf("x86: write to unallocated register %s (missing from scanUsedRegs)", r)
+		}
+		return nil
 	}
+	em.Store("i64", v, slot)
 	return nil
 }
 
@@ -1194,6 +1299,9 @@ func (c *amd64Ctx) loadVecSlot(r asm.Reg, prefix byte, bytes int, slots map[int]
 	vecTy := fmt.Sprintf("<%d x i8>", bytes)
 	slot, ok := slots[idx]
 	if !ok {
+		if c.strictAllocas {
+			return "", fmt.Errorf("x86: read of unallocated %c register %s (missing from scanUsedRegs)", prefix, r)
+		}
 		return vecTy + " zeroinitializer", nil
 	}
 	return asm.NewIREmitter(c.b, c.newTmp).Load(vecTy, slot), nil
@@ -1206,6 +1314,9 @@ func (c *amd64Ctx) storeVecSlot(r asm.Reg, prefix byte, bytes int, slots map[int
 	}
 	slot, ok := slots[idx]
 	if !ok {
+		if c.strictAllocas {
+			return fmt.Errorf("x86: write to unallocated %c register %s (missing from scanUsedRegs)", prefix, r)
+		}
 		return nil
 	}
 	if c.zeroUpperVector && bytes < 64 {
@@ -1222,6 +1333,9 @@ func (c *amd64Ctx) loadX(r asm.Reg) (string, error) {
 	}
 	slot, ok := c.xRegSlot[idx]
 	if !ok {
+		if c.strictAllocas {
+			return "", fmt.Errorf("x86: read of unallocated X register %s (missing from scanUsedRegs)", r)
+		}
 		return "<16 x i8> zeroinitializer", nil
 	}
 	return asm.NewIREmitter(c.b, c.newTmp).Load("<16 x i8>", slot), nil
@@ -1250,6 +1364,9 @@ func (c *amd64Ctx) loadK(r asm.Reg) (string, error) {
 	}
 	slot, ok := c.kRegSlot[idx]
 	if !ok {
+		if c.strictAllocas {
+			return "", fmt.Errorf("x86: read of unallocated K register %s (missing from scanUsedRegs)", r)
+		}
 		return "0", nil
 	}
 	return asm.NewIREmitter(c.b, c.newTmp).Load("i64", slot), nil
@@ -1260,9 +1377,14 @@ func (c *amd64Ctx) storeK(r asm.Reg, v string) error {
 	if !ok {
 		return fmt.Errorf("not a K reg: %s", r)
 	}
-	if slot, ok := c.kRegSlot[idx]; ok {
-		asm.NewIREmitter(c.b, c.newTmp).Store("i64", v, slot)
+	slot, ok := c.kRegSlot[idx]
+	if !ok {
+		if c.strictAllocas {
+			return fmt.Errorf("x86: write to unallocated K register %s (missing from scanUsedRegs)", r)
+		}
+		return nil
 	}
+	asm.NewIREmitter(c.b, c.newTmp).Store("i64", v, slot)
 	return nil
 }
 
@@ -1503,6 +1625,9 @@ func (c *amd64Ctx) loadRetIntRegTyped(ord int, ty asm.LLVMType) (string, error) 
 	if !ok {
 		return asm.LLVMZeroValue(ty), nil
 	}
+	if _, allocated := c.regSlot[r]; !allocated {
+		return asm.LLVMZeroValue(ty), nil
+	}
 	v, err := c.loadReg(r)
 	if err != nil {
 		return "", err
@@ -1510,6 +1635,9 @@ func (c *amd64Ctx) loadRetIntRegTyped(ord int, ty asm.LLVMType) (string, error) 
 	em := asm.NewIREmitter(c.b, c.newTmp)
 	switch ty {
 	case asm.I64:
+		if c.goarch == "386" && ord == 0 && c.sig.Ret == asm.I64 {
+			return c.load386WideResult(v)
+		}
 		return v, nil
 	case asm.I32, asm.I16, asm.I8, asm.I1:
 		return em.Trunc("i64", v, string(ty)), nil
@@ -1526,6 +1654,9 @@ func (c *amd64Ctx) loadRetIntRegTyped(ord int, ty asm.LLVMType) (string, error) 
 
 func (c *amd64Ctx) loadRetFloatRegTyped(ord int, ty asm.LLVMType) (string, error) {
 	if ord < 0 || ord > 31 {
+		return asm.LLVMZeroValue(ty), nil
+	}
+	if _, allocated := c.xRegSlot[ord]; !allocated {
 		return asm.LLVMZeroValue(ty), nil
 	}
 	xv, err := c.loadX(asm.Reg(fmt.Sprintf("X%d", ord)))
@@ -1595,10 +1726,12 @@ func (c *amd64Ctx) addrFromPlainMem(mem asm.MemRef) (addrI64 string, err error) 
 			return "", err
 		}
 		cur = em.PtrToInt(base, "i64")
-	} else {
+	} else if mem.Base != "" {
 		if cur, err = c.loadReg(mem.Base); err != nil {
 			return "", err
 		}
+	} else {
+		cur = "0"
 	}
 	if mem.Index != "" {
 		idx, err := c.loadReg(mem.Index)

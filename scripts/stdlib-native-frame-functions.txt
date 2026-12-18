@@ -7,6 +7,7 @@ arm:reflect.methodValueCall
 arm64:reflect.makeFuncStub
 arm64:reflect.methodValueCall
 amd64:runtime.debugCallV2
+windows/amd64:runtime.sigtramp$local
 linux/arm:runtime.vdsoCall
 linux/arm64:runtime.walltime
 linux/arm64:runtime.nanotime1

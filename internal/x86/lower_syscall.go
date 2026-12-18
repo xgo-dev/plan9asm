@@ -36,6 +36,12 @@ func syscallTarget(goarch, targetTriple string) (linux, bsd bool) {
 	return false, false
 }
 
+// is386Int80 recognizes the software interrupt used by the Linux i386 ABI.
+func is386Int80(ins asm.Instr) bool {
+	return strings.EqualFold(string(ins.Op), "INT") && len(ins.Args) == 1 &&
+		ins.Args[0].Kind == asm.OpImm && ins.Args[0].ImmRaw == "" && ins.Args[0].Imm == 0x80
+}
+
 func (c *amd64Ctx) lowerSyscall(op asm.Op, ins asm.Instr) (ok bool, terminated bool, err error) {
 	switch op {
 	case "INT":
@@ -43,7 +49,7 @@ func (c *amd64Ctx) lowerSyscall(op asm.Op, ins asm.Instr) (ok bool, terminated b
 			return true, false, fmt.Errorf("x86 INT expects an immediate vector: %q", ins.Raw)
 		}
 		vector := ins.Args[0].Imm
-		if vector == 0x80 && c.goarch == "386" {
+		if c.goarch == "386" && is386Int80(ins) {
 			if linux, _ := syscallTarget(c.goarch, c.targetTriple); !linux {
 				return true, false, fmt.Errorf("%w: 386 INT $0x80 requires a Linux target triple: %q", asm.ErrProbeNeedsContext, ins.Raw)
 			}

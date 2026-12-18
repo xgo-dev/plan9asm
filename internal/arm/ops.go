@@ -541,17 +541,23 @@ func (c *armCtx) lowerARMDeclarativeMulDiv(spec asm.OpSpec, cond string, setFlag
 		if err != nil {
 			return err
 		}
-		out := em.Trunc("i64", em.Bin("ashr", "i64", em.Bin("mul", "i64", em.SExt("i32", a, "i64"), em.SExt("i32", b, "i64")), "32"), "i32")
-		if spec.LLVMOp != "mmul" {
+		prod := em.Bin("mul", "i64", em.SExt("i32", a, "i64"), em.SExt("i32", b, "i64"))
+		var out string
+		if spec.LLVMOp == "mmul" {
+			out = em.Trunc("i64", em.Bin("ashr", "i64", prod, "32"), "i32")
+		} else {
 			acc, err := c.eval32(ins.Args[2], false)
 			if err != nil {
 				return err
 			}
+			// ARMv7 SMMLA/SMMLS: Rd = ((Ra << 32) +/- SInt(Rn)*SInt(Rm))<63:32>.
+			// Doing +/- in 64-bit preserves the bit-31 borrow on SMMLS whenever low32(prod) != 0.
+			accHi := em.Bin("shl", "i64", em.SExt("i32", acc, "i64"), "32")
 			op := "sub"
 			if spec.LLVMOp == "mmula" {
 				op = "add"
 			}
-			out = em.Bin(op, "i32", acc, out)
+			out = em.Trunc("i64", em.Bin("lshr", "i64", em.Bin(op, "i64", accHi, prod), "32"), "i32")
 		}
 		return c.selectRegWrite(ins.Args[want-1].Reg, cond, out)
 
@@ -902,4 +908,9 @@ func (c *armCtx) lowerARMMOVFOrD(op, cond string, postInc bool, ins asm.Instr) e
 	default:
 		return fmt.Errorf("arm %s unsupported dst: %q", op, ins.Raw)
 	}
+}
+
+// AllOpSpecs returns all declarative OpSpecs registered in the ARM OpTable.
+func AllOpSpecs() []asm.OpSpec {
+	return asm.CollectOpSpecs(OpTable)
 }

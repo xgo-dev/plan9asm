@@ -27,12 +27,11 @@ func (c *amd64Ctx) lowerBranch(bi int, ii int, op asm.Op, ins asm.Instr, emitBr 
 			if err != nil {
 				return true, false, err
 			}
-			return true, false, c.callIndirectAddr(em.LoadAlign("i64", c.ptrFromAddrI64(addr), 1))
+			return true, false, c.callIndirectAddr(em.PtrToInt(em.LoadAlign("ptr", c.ptrFromAddrI64(addr), 1), "i64"))
 		case asm.OpSym:
 			s := strings.TrimSpace(ins.Args[0].Sym)
 			if strings.HasPrefix(s, "*") {
-				reg := asm.Reg(strings.ToUpper(strings.TrimSpace(strings.TrimPrefix(s, "*"))))
-				addr, err := c.loadReg(reg)
+				addr, err := c.indirectStarTargetAddr(s)
 				if err != nil {
 					return true, false, err
 				}
@@ -84,8 +83,7 @@ func (c *amd64Ctx) lowerBranch(bi int, ii int, op asm.Op, ins asm.Instr, emitBr 
 	case asm.OpSym:
 		s := strings.TrimSpace(ins.Args[0].Sym)
 		if op == "JMP" && strings.HasPrefix(s, "*") {
-			reg := asm.Reg(strings.ToUpper(strings.TrimSpace(strings.TrimPrefix(s, "*"))))
-			addr, err := c.loadReg(reg)
+			addr, err := c.indirectStarTargetAddr(s)
 			if err != nil {
 				return true, false, err
 			}
@@ -110,7 +108,7 @@ func (c *amd64Ctx) lowerBranch(bi int, ii int, op asm.Op, ins asm.Instr, emitBr 
 			if err != nil {
 				return true, false, err
 			}
-			return true, true, c.tailCallIndirectAddrAndRet(em.LoadAlign("i64", c.ptrFromAddrI64(addr), 1))
+			return true, true, c.tailCallIndirectAddrAndRet(em.PtrToInt(em.LoadAlign("ptr", c.ptrFromAddrI64(addr), 1), "i64"))
 		}
 		fallthrough
 	case asm.OpImm:
@@ -150,18 +148,65 @@ func (c *amd64Ctx) lowerBranch(bi int, ii int, op asm.Op, ins asm.Instr, emitBr 
 	return true, true, emitCondBr(cond, target, c.blocks[bi+1].name)
 }
 
+func (c *amd64Ctx) indirectStarTargetAddr(s string) (string, error) {
+	inner := strings.TrimSpace(strings.TrimPrefix(s, "*"))
+	if strings.HasSuffix(inner, "(SB)") {
+		p, err := c.ptrFromSB(inner)
+		if err != nil {
+			return "", err
+		}
+		em := asm.NewIREmitter(c.b, c.newTmp)
+		return em.PtrToInt(em.LoadAlign("ptr", p, 1), "i64"), nil
+	}
+	return c.loadReg(asm.Reg(strings.ToUpper(inner)))
+}
+
 func (c *amd64Ctx) callIndirectAddr(addr string) error {
 	em := asm.NewIREmitter(c.b, c.newTmp)
-	fptr := em.IntToPtr("i64", addr)
-	di, _ := c.loadReg(asm.DI)
-	si, _ := c.loadReg(asm.SI)
-	dx, _ := c.loadReg(asm.DX)
-	cx, _ := c.loadReg(asm.CX)
-	r8, _ := c.loadReg(asm.Reg("R8"))
-	r9, _ := c.loadReg(asm.Reg("R9"))
-	// Model as a generic C-ABI style call carrying register arguments.
-	ret := em.Call("i64", fptr, fmt.Sprintf("i64 %s, i64 %s, i64 %s, i64 %s, i64 %s, i64 %s", di, si, dx, cx, r8, r9))
+	fptr := c.ptrFromAddrI64(addr)
+	if c.goarch == "386" {
+		return c.call386Stack(fptr)
+	}
+	regs := amd64CArgumentRegs(c.targetTriple)
+	args := make([]string, 0, len(regs)+int(c.indirectStackWords))
+	for _, r := range regs {
+		args = append(args, "i64 "+c.loadRegOrZero(r))
+	}
+	if c.stackCallLayout().firstArg == win64ShadowSpace {
+		var err error
+		args, err = c.appendStackCallArgs(args, "i64")
+		if err != nil {
+			return err
+		}
+	}
+	ret := em.Call("i64", fptr, strings.Join(args, ", "))
 	return c.storeReg(asm.AX, ret)
+}
+
+func (c *amd64Ctx) appendStackCallArgs(args []string, ty string) ([]string, error) {
+	if c.indirectStackWords == 0 {
+		return args, nil
+	}
+	sp, err := c.loadReg(asm.SP)
+	if err != nil {
+		return nil, err
+	}
+	layout := c.stackCallLayout()
+	em := asm.NewIREmitter(c.b, c.newTmp)
+	ptr := c.ptrFromAddrI64(sp)
+	for i := int64(0); i < c.indirectStackWords; i++ {
+		off := layout.firstArg + i*layout.wordSize
+		args = append(args, ty+" "+em.LoadAlign(ty, c.spOffsetPtr(em, ptr, off), 1))
+	}
+	return args, nil
+}
+
+func amd64CArgumentRegs(triple string) []asm.Reg {
+	if isWindowsTriple(triple) {
+		return []asm.Reg{asm.CX, asm.DX, "R8", "R9"}
+	}
+	return []asm.Reg{asm.DI, asm.SI, asm.DX, asm.CX, "R8", "R9"}
+
 }
 
 func (c *amd64Ctx) tailCallIndirectAddrAndRet(addr string) error {
@@ -169,6 +214,14 @@ func (c *amd64Ctx) tailCallIndirectAddrAndRet(addr string) error {
 		return err
 	}
 	return c.lowerRET()
+}
+
+// loadCallArg requires the registers explicitly assigned by a signature.
+func (c *amd64Ctx) loadCallArg(r asm.Reg, explicit bool) (string, error) {
+	if explicit {
+		return c.loadReg(r)
+	}
+	return c.loadRegOrZero(r), nil
 }
 
 func (c *amd64Ctx) castI64RegToArg(v string, to asm.LLVMType) (string, error) {
@@ -206,11 +259,8 @@ func (c *amd64Ctx) structArgFromSequentialRegs(aggTy asm.LLVMType, regs []asm.Re
 		if *regCursor >= len(regs) {
 			return "", fmt.Errorf("aggregate arg %s exceeds integer argument registers", aggTy)
 		}
-		value, err := c.loadReg(regs[*regCursor])
+		value := c.loadRegOrZero(regs[*regCursor])
 		*regCursor = *regCursor + 1
-		if err != nil {
-			return "", err
-		}
 		field, err := c.castI64RegToArg(value, fieldTy)
 		if err != nil {
 			return "", err
@@ -327,9 +377,9 @@ func (c *amd64Ctx) callSym(symOp asm.Operand) error {
 				r = x86GoABIRegs[regCursor]
 				regCursor++
 			}
-			v, err := c.loadReg(r)
+			v, err := c.loadCallArg(r, len(csig.ArgRegs) != 0)
 			if err != nil {
-				return err
+				return fmt.Errorf("amd64 call %q: %w", callee, err)
 			}
 			value, err := c.castI64RegToArg(v, argTy)
 			if err != nil {
@@ -390,6 +440,9 @@ func (c *amd64Ctx) callSym(symOp asm.Operand) error {
 		}
 		return nil
 	}
+	if c.goarch == "386" && csig.Ret == asm.I64 {
+		return c.store386WideResult(res)
+	}
 	if v64, err := c.castScalarValue(csig.Ret, res, asm.I64); err == nil {
 		return c.storeReg(asm.AX, v64)
 	}
@@ -439,6 +492,10 @@ func (c *amd64Ctx) tailCallAndRet(symOp asm.Operand) error {
 		csig.Name = callee
 	}
 	callee = asm.FuncSigSymbol(callee, csig)
+	explicit := len(csig.ArgRegs) != 0
+	if explicit && len(csig.ArgRegs) < len(csig.Args) {
+		return fmt.Errorf("amd64 tailcall %q: %d argument registers for %d arguments", callee, len(csig.ArgRegs), len(csig.Args))
+	}
 
 	useLLVMArgs := len(csig.ArgRegs) == 0 && len(csig.Args) == len(c.sig.Args) && csig.Ret == c.sig.Ret
 	for j := 0; useLLVMArgs && j < len(csig.Args); j++ {
@@ -446,7 +503,7 @@ func (c *amd64Ctx) tailCallAndRet(symOp asm.Operand) error {
 			useLLVMArgs = false
 		}
 	}
-	sysV := []asm.Reg{asm.DI, asm.SI, asm.DX, asm.CX, asm.Reg("R8"), asm.Reg("R9")}
+	argRegs := amd64CArgumentRegs("")
 	args := make([]string, 0, len(csig.Args))
 	for i, toTy := range csig.Args {
 		if useLLVMArgs {
@@ -461,16 +518,16 @@ func (c *amd64Ctx) tailCallAndRet(symOp asm.Operand) error {
 			continue
 		}
 		var r asm.Reg
-		if i < len(csig.ArgRegs) {
+		if explicit {
 			r = csig.ArgRegs[i]
-		} else if i < len(sysV) {
-			r = sysV[i]
+		} else if i < len(argRegs) {
+			r = argRegs[i]
 		} else {
 			return fmt.Errorf("amd64 tailcall: missing arg reg for %q arg %d", callee, i)
 		}
-		v, err := c.loadReg(r)
+		v, err := c.loadCallArg(r, explicit)
 		if err != nil {
-			return err
+			return fmt.Errorf("amd64 tailcall %q: %w", callee, err)
 		}
 		val, err := c.castI64RegToArg(v, toTy)
 		if err != nil {

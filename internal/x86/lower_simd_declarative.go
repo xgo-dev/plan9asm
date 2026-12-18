@@ -766,8 +766,9 @@ func (c *amd64Ctx) lowerX86KMask(spec asm.OpSpec, ins asm.Instr) error {
 		if err != nil {
 			return err
 		}
-		amt := ins.Args[0].Imm & 63
-		if uint16(amt) >= spec.Width {
+		// Intel SDM: KSHIFTL*/KSHIFTR* saturate to 0 for any imm8[7:0] >= width.
+		amt := uint16(uint8(ins.Args[0].Imm))
+		if amt >= spec.Width {
 			return c.storeK(ins.Args[2].Reg, "0")
 		}
 		sv := src
